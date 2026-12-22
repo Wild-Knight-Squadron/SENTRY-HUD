@@ -47,8 +47,8 @@ let hudMode = MODE_PLAY;
 let followTimer = null;
 let gameFound = false;
 
-function rendererUrl(file) {
-  return "file://" + path.join(__dirname, "..", "renderer", file);
+function rendererPath(file) {
+  return path.join(__dirname, "..", "renderer", file);
 }
 
 function createControlWindow() {
@@ -65,7 +65,7 @@ function createControlWindow() {
       sandbox: true,
     },
   });
-  controlWindow.loadFile(rendererUrl("settings.html"));
+  controlWindow.loadFile(rendererPath("settings.html"));
   controlWindow.on("closed", () => { controlWindow = null; });
   return controlWindow;
 }
@@ -97,7 +97,7 @@ function createOverlayWindow() {
     },
   });
   overlayWindow.setMenuBarVisibility(false);
-  overlayWindow.loadFile(rendererUrl("overlay.html"));
+  overlayWindow.loadFile(rendererPath("overlay.html"));
   overlayWindow.webContents.once("did-finish-load", () => {
     applyMode(hudMode);
     if (gameFound) overlayWindow.show();
