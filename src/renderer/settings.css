@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+:root {
+  color-scheme: dark;
+}
+body {
+  margin: 0;
+  background: #0b1420;
+  color: #cdeef7;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.panel {
+  max-width: 720px;
+  margin: 32px auto;
+  padding: 0 24px;
+}
+h1 {
+  font-size: 22px;
+  letter-spacing: 0.04em;
+  color: #7de3ff;
+}
+.tagline {
+  color: #9fc6d4;
+}
+section {
+  margin-top: 24px;
+}
+h2 {
+  font-size: 15px;
+  color: #7de3ff;
+}
+li {
+  margin: 6px 0;
+}

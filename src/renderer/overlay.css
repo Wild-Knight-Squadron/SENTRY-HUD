@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* In-game overlay window: transparent background, tags styled like
+   SENTRY Overlay name tags (cyan plate, dark translucent background).
+   Everything here is pointer-events: none; the host window decides
+   click-through per mode. */
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+body {
+  pointer-events: none;
+}
+#hud-stage {
+  position: absolute;
+  inset: 0;
+}
+.sou-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.sou-tag {
+  position: absolute;
+  pointer-events: none;
+  min-width: 64px;
+  max-width: 220px;
+  padding: 2px 6px;
+  border-radius: 2px;
+  border: 1px solid rgba(0, 180, 216, 0.7);
+  background: rgba(8, 20, 32, 0.55);
+  color: #cdeef7;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  letter-spacing: 0.04em;
+  animation: sou-fade-in 120ms ease-out;
+}
+.sou-tag[data-tone="good"] {
+  border-color: rgba(67, 160, 71, 0.7);
+}
+.sou-tag[data-tone="bad"] {
+  border-color: rgba(230, 57, 70, 0.7);
+}
+.sou-name {
+  font-size: 14px;
+  line-height: 1.25;
+  color: #7de3ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sou-tag[data-tone="bad"] .sou-name {
+  color: #ffb4b8;
+}
+.sou-lines {
+  margin-top: 2px;
+}
+.sou-line {
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sou-line[data-tone="good"] { color: #43a047; }
+.sou-line[data-tone="bad"] { color: #ff5252; }
+.sou-line[data-tone="neutral"] { color: #40c4ff; }
+@keyframes sou-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <title>SENTRY-HUD</title>
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <main class="panel">
+    <h1>SENTRY-HUD</h1>
+    <p class="tagline">Lightweight SENTRY heads-up display for Star Citizen player lookups.</p>
+    <section>
+      <h2>Status</h2>
+      <ul id="status-list">
+        <li>HUD-1 scaffold: app shell only. Name reading, lookups, contacts and
+          reputation arrive in later build steps.</li>
+      </ul>
+    </section>
+    <section>
+      <h2>Mode</h2>
+      <p>The in-game overlay is click-through in play mode. Interact mode is
+        added in a later step; until then the overlay always ignores the mouse.</p>
+    </section>
+  </main>
+</body>
+</html>
