@@ -97,6 +97,29 @@ body {
   display: none !important;
 }
 
+/* HUD-6 (ticket 1417): the "Add reputation report" action. Shown in
+   interact mode only, under the account chip; clickable (the window takes
+   the mouse in interact mode). */
+.overlay-rep-open {
+  position: absolute;
+  top: 30px;
+  left: 8px;
+  padding: 3px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 180, 216, 0.45);
+  background: rgba(13, 27, 42, 0.85);
+  color: #7de3ff;
+  font-family: "Share Tech Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 5;
+}
+.overlay-rep-open[hidden] {
+  display: none !important;
+}
+
 /* HUD-4: raised opacity of the contacts widgets in interact mode (the
    play-mode look is the dimmer default; interact mode makes the widgets
    readable while they are being arranged). */

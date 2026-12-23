@@ -47,6 +47,13 @@ const FIELD_FIELDS = [
   { id: "enlisted", label: "Enlisted", source: "profile" },
   { id: "location", label: "Location", source: "profile" },
   { id: "fluency", label: "Fluency", source: "profile" },
+  // HUD-6 (ticket 1417): the public reputation extension point. These two
+  // fields are fed from the public reputation view (GET /api/v1/public/
+  // reputation/citizens/{handle}) carried on the tag payload as repView;
+  // when the API does not return them (flag off, not live) the tag simply
+  // shows no reputation line - basic lookups never depend on this.
+  { id: "reputation", label: "Reputation", source: "reputation" },
+  { id: "tags", label: "Top tags", source: "reputation" },
 ];
 const FIELD_IDS = FIELD_FIELDS.map((f) => f.id);
 const DEFAULT_FIELDS = ["mainOrg"];

@@ -45,6 +45,8 @@
   const done = document.getElementById("hud-done");
   // HUD-5: the account status chip (interact mode only, read-only).
   const accountEl = document.getElementById("hud-account");
+  // HUD-6: the "Add reputation report" action (interact mode only).
+  const repOpenEl = document.getElementById("hud-rep-open");
 
   function hostSize() {
     return { width: window.innerWidth || 1, height: window.innerHeight || 1 };
@@ -66,6 +68,9 @@
     if (badge) badge.hidden = !interact;
     if (done) done.hidden = !interact;
     if (accountEl) accountEl.hidden = !interact || !accountSignedIn;
+    // HUD-6: the report action needs interact mode AND a confirmed contact
+    // tag to report on (the last ready tag).
+    if (repOpenEl) repOpenEl.hidden = !interact || !lastReportTarget;
   }
 
   // HUD-4: leave interact mode through the main process (the single entry
@@ -74,6 +79,34 @@
     if (mode !== "interact") return;
     if (window.sentryHud && typeof window.sentryHud.exitInteract === "function") {
       window.sentryHud.exitInteract().catch(() => { /* never throw in the UI */ });
+    }
+  }
+
+  // HUD-6: the contact the report action targets: the last tag whose
+  // lookup resolved (a confirmed citizen handle). Junk payloads never set
+  // it; a missing handle keeps the action hidden.
+  let lastReportTarget = null;
+
+  function updateReportTarget() {
+    let target = null;
+    for (let i = tags.length - 1; i >= 0; i -= 1) {
+      const t = tags[i];
+      if (t && t.state === "ready" && t.display) {
+        target = { type: "citizen", id: t.display, display: t.display };
+        break;
+      }
+    }
+    const changed = JSON.stringify(target) !== JSON.stringify(lastReportTarget);
+    lastReportTarget = target;
+    if (changed) applyChrome(mode);
+  }
+
+  // HUD-6: open the reputation report window through the main process (the
+  // window is a step-4 auxiliary window: invisible outside interact mode).
+  function openReport() {
+    if (!lastReportTarget) return;
+    if (window.sentryHud && typeof window.sentryHud.openReport === "function") {
+      window.sentryHud.openReport(lastReportTarget).catch(() => { /* never throw in the UI */ });
     }
   }
 
@@ -102,6 +135,7 @@
           lines,
         };
       });
+    updateReportTarget();
     repaint();
   }
 
@@ -158,6 +192,10 @@
   // HUD-4: Done button and Esc leave interact mode (main-process entry).
   if (done && typeof done.addEventListener === "function") {
     done.addEventListener("click", exitInteract);
+  }
+  // HUD-6: the "Add reputation report" action opens the report window.
+  if (repOpenEl && typeof repOpenEl.addEventListener === "function") {
+    repOpenEl.addEventListener("click", openReport);
   }
   if (typeof window.addEventListener === "function") {
     window.addEventListener("keydown", (event) => {

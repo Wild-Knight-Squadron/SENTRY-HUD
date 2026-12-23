@@ -54,4 +54,9 @@ contextBridge.exposeInMainWorld("sentryHud", {
     if (typeof callback !== "function") return;
     ipcRenderer.on("hud:device-signin", (_event, payload) => callback(payload));
   },
+  // HUD-6 (ticket 1417): open the reputation report window for one
+  // confirmed contact target { type, id, display }. The report window is
+  // a step-4 auxiliary window (invisible outside interact mode); the
+  // credential never passes through this bridge.
+  openReport: (target) => ipcRenderer.invoke("rep:open-report", target),
 });
