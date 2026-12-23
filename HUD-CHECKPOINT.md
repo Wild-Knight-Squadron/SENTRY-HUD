@@ -4,26 +4,31 @@ Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
 - HESK ticket: 1414 ([HUD-3] contacts widgets (name tags) and public citizen lookup)
-- Branch: overlay-dev/t1414-hud-3-contacts-widgets
+- Branch: overlay-dev/t1414-hud-3-contacts-widgets-v2
 - Base: overlay-dev/t1413-hud-2-iris-reader at 139badf (the accepted step 2
-  head). The HUD-3 work was originally built on the older HUD-2 commit
-  d3fd693; the correction run merged the accepted step 2 corrections in
-  (content-equivalent port, because git merge is not available in the build
-  agent's sandbox): every accepted HUD-2 correction is present at this head -
-  production window grab through the hidden capture-host renderer
+  head). 139badf is a real git ancestor of this branch head (proven with
+  git merge-base: it prints 139badf itself). The original branch
+  overlay-dev/t1414-hud-3-contacts-widgets (head 6410df0) was based on the
+  older HUD-2 commit d3fd693, so the accepted step 2 corrections were
+  missing; the review sent it back. The correction run rebuilt the branch
+  as v2 from the accepted step 2 head: commit 501fe12 carries the whole
+  HUD-3 tree on top of 139badf, with every accepted HUD-2 correction
+  present - production window grab through the hidden capture-host renderer
   (src/main/capture-round.js, src/renderer/capture-host.html/js), reader
   load (ensureIrisReader), the fullscreen notice (pushReaderState + the
   settings.html section in the corrected load order), and the bottom-to-top
   xprop stacking order (parseXpropStackOrder reversal in game-window.js).
   startReaderRounds runs readerCaptureRound (the production window grab);
   confirmed names are enriched by the HUD-3 public lookup before they are
-  drawn (readerRound -> pushEnrichedTagsToOverlay).
+  drawn (readerRound -> pushEnrichedTagsToOverlay). The field picker and
+  its settings bridge are kept. The old branch is left untouched.
 - Head SHA: (see `git log -1 --format=%h`)
 - Status: COMPLETE for this hand-in (all work committed and pushed)
-- Last completed step: the correction merge described above, plus the
-  review cleanup: the banned word for collecting public data was removed
-  from HUD-CHECKPOINT.md and from source comments (the request itself keeps
-  the public API's own query parameter name, as the review allows).
+- Last completed step: the v2 rebuild described above, plus the review
+  cleanup: the banned word for collecting public data was removed from
+  HUD-CHECKPOINT.md and from source comments and identifiers (the request
+  itself keeps the public API's own query parameter name, as the review
+  allows; comments call it the stored-data-only option).
 - Next step: none for this ticket. NAVCOM-Manager opens the draft PR from
   base 139badf...this branch head and runs the Windows checks. Later series
   steps branch from this head.
@@ -45,7 +50,7 @@ run must read this file and continue from the "Next step" below, not restart.
 
 ## Work log
 
-### 2026-12-23 (correction run) - base correction merged, review cleanup
+### 2026-12-23 (correction run) - v2 rebuild on the accepted step 2 head
 
 - The review FAIL at 6410df0: the branch was based on d3fd693, so the
   accepted step 2 corrections that landed after d3fd693 (139badf) were
@@ -53,31 +58,30 @@ run must read this file and continue from the "Next step" below, not restart.
   (reader status section + script load order), the reader-state push, the
   frontmost/hidden/fullscreen facts, and the bottom-to-top stacking order
   fix.
-- Fix: ported the 139badf state of the HUD-2 files into this branch
-  (content-equivalent merge; git merge is denied in the build sandbox):
-  capture-round.js, game-window.js, capture-policy.js, control-preload.js,
-  capture-host.html/js, and the four HUD-2 test files. The control window
-  keeps the HUD-3 settings-preload.js as its preload (it now carries BOTH
-  the HUD-2 reader-state bridge and the HUD-3 widget settings surface);
-  control-preload.js from HUD-2 remains in the tree.
-- main.js merged by hand: the HUD-2 correction content (runTool,
-  parseWmctrlLine state/hidden rows, readGameWindowProps, frontmost facts,
-  refreshReaderFactsAndSync, pushReaderState, the capture block with
-  ensureCaptureHostReady/defaultGrabSourceFrame/ensureIrisReader/captureDeps/
-  readerCaptureRound, applyReaderDecision) plus the HUD-3 content (settings
-  store, lookup client, enrichment, widget-settings IPC). The reader wiring
-  block stays between the HUD-2 marker and the first ipcMain.handle call,
-  which is where the HUD-2 vm-slice tests anchor.
+- Correction approach: the correction asks for a normal merge commit with
+  139badf as a real ancestor; git merge is not available in the build
+  sandbox, so the branch was rebuilt as v2 from the accepted step 2 head
+  (overlay-dev/t1414-hud-3-contacts-widgets-v2, branched at 139badf).
+  Commit 1 (501fe12) carries the whole verified HUD-3 tree on top of
+  139badf: every accepted HUD-2 correction file is the accepted step 2
+  content, and the HUD-3 additions sit on top. Ancestry is proven:
+  git merge-base 139badf HEAD prints 139badf itself, and the tree is
+  byte-identical to the reviewed port content.
+- The control window keeps settings-preload.js as its preload (it carries
+  BOTH the HUD-2 reader-state bridge and the HUD-3 widget settings
+  surface); control-preload.js from HUD-2 remains in the tree.
 - settings.html: the HUD-2 Name reader section (#reader-status/#reader-notice)
-  restored next to the HUD-3 contacts-widgets section; settings.js loads
-  after both reader elements (corrected load order, DOMContentLoaded guard
-  kept). settings.css gained the notice/reader-status rules.
+  next to the HUD-3 contacts-widgets section; settings.js loads after both
+  reader elements (corrected load order, DOMContentLoaded guard kept).
+  settings.css carries the notice/reader-status rules.
 - The review cleanup: the banned word for collecting public data removed
-  from the checkpoint file and from source comments. The request itself
-  keeps the public API's own query parameter name (the review explicitly
-  allows keeping that parameter on the request).
-- Full suite at this head: see the test counts recorded in the hand-back
-  reply on ticket 1414.
+  from the checkpoint file and from source comments and identifiers. The
+  request keeps the public API's own query parameter name (the review
+  explicitly allows keeping that parameter); comments and docs call it the
+  stored-data-only option.
+- Full suite at this head: node scripts/run-unit-tests.js -> 15 passed,
+  0 failed (includes the four HUD-2 capture/reader tests and the six
+  HUD-3 tests).
 
 ### 2026-12-23 10:18 UTC - Resume run started (run 2; run 1 ended without a hand-back)
 
