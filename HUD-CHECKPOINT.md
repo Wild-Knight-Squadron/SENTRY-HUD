@@ -10,11 +10,12 @@ run must read this file and continue from the "Next step" below, not restart.
   139badf). The original step 3 branch (6410df0, based on d3fd693) was sent
   back by the review; the v2 rebuild is the accepted step 3.
 - Head SHA: (see `git log -1 --format=%h`)
-- Status: COMPLETE for the correction-2 hand-in (all work committed and pushed)
+- Status: COMPLETE for the correction-3 hand-in (all work committed and pushed)
 - Last completed step: HUD-4 interact mode + review correction 1 (widget
   drag/arrange with persisted positions) + review correction 2 (the drop
-  round-trip: the widget stays where the player releases it; see the work
-  log below).
+  round-trip: the widget stays where the player releases it) + review
+  correction 3 (CSP-safe placement: the drawn widget really reaches its
+  stored place; see the work log below).
 - Next step: none for this ticket. NAVCOM-Manager opens the draft PR from
   base 758227f...this branch head, runs the Windows checks, and brings
   these corrections into the step 5 branch (overlay-dev/t1416-hud-5-signin,
@@ -34,6 +35,50 @@ run must read this file and continue from the "Next step" below, not restart.
 - Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
+
+### 2026-12-23 - HUD-4 correction 3: CSP-safe widget positions (ticket 1415)
+
+The review (reply of 2026-12-23 13:57 UTC) found that the player still
+could not see the widgets arranged: the overlay page ships
+Content-Security-Policy style-src 'self', the browser REFUSES the inline
+style attributes the render wrote ("Refused to apply inline style"), so
+after every repaint the visible plate sat at left 0/top 0 even though the
+attribute said the stored place, and the grab offset read the (empty)
+style attribute and treated the start as the host origin. Fixed on this
+same branch (style-src 'self' kept, no inline style attribute anywhere):
+
+- packages/sentry-overlay-ui: tagHtml no longer emits any style attribute
+  (the tag markup carries identity only; the info-block offset travels as
+  data-left/data-top/data-max-width attributes). New pure export
+  placeTagNode(node, placed) applies one placed box through the CSSOM
+  (node.style.left/top = ...), which style-src 'self' allows; render
+  applies every placed box through it right after insertion (the cfg
+  seam cfg.applyPlacement lets a host or a stub DOM swap the applier).
+- src/renderer/overlay.js: new drawnBox(node) reads the position that is
+  ACTUALLY drawn (getBoundingClientRect - the visible box - with a CSSOM
+  fallback for stub nodes); new applyBox(node, left, top) writes every
+  drag position through the CSSOM (pointermove preview and the final
+  pointerup application). The grab offset is read from drawnBox, so it is
+  taken from the drawn place, not from a style attribute the page refuses;
+  reportDrop inverts the drawn box through the module inverse (the
+  coordinate-system fix from correction 2 is unchanged).
+- packages/sentry-overlay-ui/README.md: the cfg contract documents
+  applyPlacement and the CSP rule (no style attributes; CSSOM placement).
+- tests (test_hud4_interact_mode.js extended): (1) markup carries no style
+  attribute in either mode (the browser would refuse it) while the tag is
+  still drawn and draggable; (2) placeTagNode writes the CSSOM (tag box
+  and info-block offset); (3) the drop round-trip block now reads the
+  repaint's drawn place through the CSSOM-applied node (the review's
+  visible-box reading) - the drop place is kept and the raw-pointer
+  defect still fails; (4) the drag-wiring block proves the grab offset is
+  taken from the drawn place (widget drawn at 289/348, grab at 339/378 ->
+  offset 50/30, the widget follows pointer minus offset); (5) a source
+  gate keeps style-src 'self' in overlay.html and the README documents
+  the CSP-safe placement. The review's Electron-visible-box check (the
+  name plate's bounding rectangle stays at the drop place after the
+  repaint) is NAVCOM's - the unit tests read the CSSOM-applied box and
+  the rect-based grab, which is the same data the visible box reports.
+  Suite 16 passed / 0 failed.
 
 ### 2026-12-23 - HUD-4 correction 2: the drop round-trip (ticket 1415)
 
