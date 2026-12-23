@@ -82,11 +82,15 @@ const root = path.join(__dirname, "..");
   vm.createContext(sandbox);
   vm.runInContext(preloadSrc, sandbox);
   assert.ok(exposed && exposed.key === "sentryHud");
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags"]);
+  // HUD-3 added onWidgetSettings (hud:widget-settings) alongside onTags.
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings"]);
   // The onTags callback registers exactly one listener, on hud:tags.
   assert.deepStrictEqual(channels, []); // nothing registers until onTags runs
   exposed.api.onTags(() => {});
   assert.deepStrictEqual(channels, ["hud:tags"]);
+  // The onWidgetSettings callback registers on hud:widget-settings.
+  exposed.api.onWidgetSettings(() => {});
+  assert.deepStrictEqual(channels, ["hud:tags", "hud:widget-settings"]);
   console.log("overlay-preload.js: narrow bridge: ok");
 }
 

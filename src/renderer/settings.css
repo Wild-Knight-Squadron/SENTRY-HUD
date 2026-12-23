@@ -31,3 +31,58 @@ h2 {
 li {
   margin: 6px 0;
 }
+/* HUD-3: contacts widget field picker. */
+.cw-row {
+  display: block;
+  margin: 10px 0;
+}
+.cw-row label {
+  margin-right: 14px;
+}
+.cw-label {
+  display: inline-block;
+  min-width: 96px;
+  color: #9fc6d4;
+}
+h3 {
+  font-size: 13px;
+  color: #7de3ff;
+  margin: 14px 0 4px;
+}
+.cw-list {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0;
+}
+.cw-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 1px solid rgba(0, 180, 216, 0.35);
+  border-radius: 2px;
+  margin: 3px 0;
+  background: rgba(8, 20, 32, 0.55);
+}
+.cw-item-name {
+  flex: 1;
+}
+.cw-item button {
+  background: rgba(0, 180, 216, 0.15);
+  color: #cdeef7;
+  border: 1px solid rgba(0, 180, 216, 0.5);
+  border-radius: 2px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.cw-empty {
+  color: #9fc6d4;
+  font-style: italic;
+}
+.cw-error {
+  margin-top: 10px;
+  padding: 6px 10px;
+  border: 1px solid rgba(230, 57, 70, 0.7);
+  border-radius: 2px;
+  color: #ffb4b8;
+}
