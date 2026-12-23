@@ -13,16 +13,15 @@ run must read this file and continue from the "Next step" below, not restart.
   HUD-4 head is a real ancestor (`git merge-base --is-ancestor 14947b6
   HEAD` passes; git merge itself is not runnable in this environment).
 - Head SHA: see git log (checkpoint commits follow each step).
-- Status: IN PROGRESS (step 1 done; packaging steps next)
-- Last completed step: Step 1 - the accepted HUD-4 fixes (widget moving,
-  drop round trip through the anchor inverse, CSP-safe placement) are
-  contained in this branch together with all HUD-5..HUD-8 features. The
-  suite runs 20/20 including the full HUD-4 drag/placement tests.
-- Next step: Step 2 - the packaging path (electron-builder config, pack:win
-  zip x64, pack:linux AppImage x64, runtime files incl. IRIS models/native/
-  fonts/packages, unsigned, Azure Trusted Signing placeholder); then Step 3
-  README build instructions; then Step 4 build the Linux AppImage and
-  report artifact names/sizes/hashes.
+- Status: IN PROGRESS (steps 1-3 done; builds next)
+- Last completed step: Step 3 - packaging path committed
+  (electron-builder.yml, scripts/after-pack.js license hook, pack:win /
+  pack:linux scripts, electron-builder devDependency + lockfile) and the
+  README "Development builds" section added; unit suite 20/20 green.
+- Next step: Step 4 - build the Linux AppImage with npm run pack:linux,
+  confirm the packaged app starts, report artifact names/sizes/hashes;
+  the Windows zip cannot be built on this Linux-only host (reported
+  plainly in the hand-back).
 - Tests run and results: `node scripts/run-unit-tests.js` -> 20 passed,
   0 failed (all HUD-1..HUD-8 tests including the HUD-4 correction tests).
 - Open questions: none.
@@ -32,6 +31,36 @@ run must read this file and continue from the "Next step" below, not restart.
 - Commit state: step 1 committed; checkpoint pushed with it.
 
 ## Work log
+
+### 2026-12-23 - HUD-9 steps 2-3: packaging path + build docs (GitHub issue 1)
+
+- electron-builder.yml (new): appId com.wildknightsquadron.sentry-hud,
+  productName SENTRY HUD. Development builds only: Windows zip x64 and
+  Linux AppImage x64; no deb/rpm/other targets. Unsigned
+  (forceCodeSigning false, no automatic certificate discovery, no
+  SignPath); a clearly marked AZURE TRUSTED SIGNING placeholder block is
+  left in the win section for Joe's later setup. License notices (LICENSE,
+  NOTICE, THIRD-PARTY-NOTICES.md) are copied into resources/ with every
+  package via extraResources and checked by scripts/after-pack.js, which
+  fails the build when one is missing.
+- files: src/**, packages/** (the UI code and the bundled OFL fonts),
+  package.json; the Rust toolchain output native/** is excluded from the
+  package (the IRIS models are compiled into iris.wasm at build time via
+  include_bytes!, so the runtime only needs the wasm artifact). iris.wasm
+  is kept out of the asar (asarUnpack) so its path stays stable on both
+  platforms and the reader can load it next to the main module.
+- package.json: electron-builder added as a devDependency; pack:win
+  (CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win zip --x64)
+  and pack:linux (electron-builder --linux AppImage --x64). Lockfile
+  committed with the change.
+- Settings and saved state stay under app.getPath("userData") (already
+  the case: settings-store.js), outside the install folder, so updates do
+  not wipe them - same as Overlay. The HUD has no debug-log or
+  debug-upload settings, so the Overlay development-release rule has
+  nothing to match here; no telemetry sharing was added.
+- README.md: a "Development builds" section with the exact commands and
+  the unsigned/notice/userData notes. Public and clean.
+- Tests: node scripts/run-unit-tests.js -> 20 passed, 0 failed.
 
 ### 2026-12-23 - HUD-9 step 1: accepted HUD-4 merge content (GitHub issue 1)
 

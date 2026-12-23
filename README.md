@@ -60,6 +60,35 @@ npm test
 
 Runs the unit tests in `scripts/` (synthetic fixtures only).
 
+## Development builds
+
+Development builds ship as an unsigned Windows zip (x64) and an unsigned
+Linux AppImage (x64). Both are unsigned on purpose: no code-signing
+certificate is required to build them.
+
+```bash
+npm ci
+
+# Linux AppImage (x64), output in dist/
+npm run pack:linux
+
+# Windows zip (x64), output in dist/
+npm run pack:win
+```
+
+Notes:
+
+- On Windows, run `pack:win` in a normal shell. It disables automatic
+  code-signing certificate discovery for the unsigned build.
+- The license notices (LICENSE, NOTICE, THIRD-PARTY-NOTICES.md) travel
+  with every package; a build hook fails the build when one is missing.
+- User settings and saved state are stored per user, outside the install
+  folder, so updating a build does not wipe them.
+- The IRIS name-reading models are compiled into the reader module at
+  build time; no model files need to be shipped next to the app.
+- Code signing (Microsoft Azure Trusted Signing) is added later; until
+  then both builds stay unsigned.
+
 ## License
 
 GPL-3.0-only. See [LICENSE](LICENSE). Third-party notices are in
