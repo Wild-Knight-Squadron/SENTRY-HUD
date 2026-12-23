@@ -35,7 +35,7 @@
     tags = list
       .filter((t) => t && typeof t === "object")
       .filter((t) => typeof t.display === "string" && t.display.length > 0)
-      .filter((t) => Number.isFinite(Number(t.x)) && Number.isFinite(Number(t.y)))
+      .filter((t) => Number.isFinite(Number(t.x)) && t.x !== "" && Number.isFinite(Number(t.y)) && t.y !== "")
       .map((t) => ({
         id: String(t.id == null ? t.display : t.id),
         display: t.display,

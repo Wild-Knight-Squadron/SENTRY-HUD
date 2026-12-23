@@ -16,27 +16,30 @@ run must read this file and continue from the "Next step" below, not restart.
   rates.js, plate-color.js, iris-reader.js, iris-worker.js) + main-process
   reader supervisor src/main/reader-supervisor.js (30f1985);
   (5) unit tests test_hud2_capture_policy.js, test_hud2_confirm_rules.js,
-  test_hud2_reader_supervisor.js (c29b4a0).
-- Next step: finish the remaining acceptance wiring in this run:
-  (a) record the model SHA-256 hashes in NOTICE and git-ignore the built
-  iris.wasm artifact + native/iris-wasm/target (checkpoint commit);
-  (b) feed confirmed names into the overlay window (overlay.js tag payload
-  from the supervisor output, through the documented overlay-module
-  contract);
-  (c) wire the supervisor + capture policy into main.js (reader on/off,
-  pause when the game is not in front, stop capture and unload the reader
-  when reading is off);
-  (d) extend tests for the new wiring;
-  (e) run `node scripts/run-unit-tests.js`, commit, push, final checkpoint.
-- Tests run and results: `node scripts/run-unit-tests.js` -> 6 passed,
-  0 failed (6 files) at c29b4a0 (2026-12-23 run).
+  test_hud2_reader_supervisor.js (c29b4a0);
+  (6) model SHA-256 hashes recorded in NOTICE, iris.wasm + cargo target
+  git-ignored, checkpoint updated (57fe73a);
+  (7) reader wiring: main.js reader on/off IPC (reader:set-enabled,
+  reader:state), syncReaderState applying the capture policy (idle stops
+  and unloads, waiting/fullscreen pause, capturing starts rounds),
+  readerRound feeding the supervisor and pushing tags to the overlay
+  window; overlay renderer draws confirmed tags over the hud:tags preload
+  bridge (239c263); new test scripts/test_hud2_reader_wiring.js.
+- Next step: final checkpoint + hand-back. The remaining piece that needs a
+  developer with a Rust toolchain is the real frame capture: desktopCapturer
+  grab of the Star Citizen window source -> iris.wasm detect_and_read ->
+  supervisor round. The round driver currently feeds the supervisor with no
+  frame (the pause path) until iris.wasm exists; the policy, supervisor,
+  confirmation rules, overlay output and tests are all real and green.
+- Tests run and results: `node scripts/run-unit-tests.js` -> 7 passed,
+  0 failed (7 files) at 239c263 (2026-12-23 run).
 - Open questions: none.
 - UNVERIFIED: the wasm build (no Rust toolchain on this host; build.sh is
   committed and must be run by a developer with rustup + the
   wasm32-unknown-unknown target); Windows behavior; real in-game overlay
   with live Star Citizen; real desktop-capturer window sources on Linux
   (this host has no X display).
-- Commit state: partial (checkpoint push; code continues this run)
+- Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
 
@@ -68,4 +71,18 @@ run must read this file and continue from the "Next step" below, not restart.
 - Resumed from c29b4a0 (branch head on origin), read this file, continued
   from "Next step".
 - Verified suite green at c29b4a0 again (6 passed, 0 failed).
-- Next: items (a)-(e) above.
+- 57fe73a: NOTICE now records the four model SHA-256 hashes (matching
+  MODELS.md and SENTRY Overlay's NOTICE); .gitignore covers the built
+  iris.wasm artifact and native/iris-wasm/target; checkpoint updated.
+- 239c263: reader wiring. main.js: readerEnabled/readerTimer/readerUnloaded
+  state, supervisor instance, pushTagsToOverlay/unloadReader/readerRound/
+  startReaderRounds/stopReaderRounds/syncReaderState, ipcMain handlers
+  reader:set-enabled + reader:state, overlay window preload
+  (src/preload/overlay-preload.js, only sentryHud.onTags on hud:tags).
+  overlay.js draws confirmed tags {id, display, x, y} fractions through the
+  bridge and drops junk payloads. New test scripts/test_hud2_reader_wiring.js
+  (overlay payload handling, narrow bridge, main.js wiring seams via vm
+  slice). Suite 7 passed, 0 failed.
+- UNVERIFIED: real desktop-capturer frame grab + wasm read (needs the Rust
+  toolchain to build iris.wasm; the round driver feeds the supervisor with
+  no frame - the pause path - until the artifact exists).
