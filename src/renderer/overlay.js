@@ -129,12 +129,13 @@
   // placement consumes, inverted from the widget's drop top-left through
   // the module's positionForTopLeft (the inverse of the anchor mapping in
   // layoutTag). The drop top-left is the last preview position (the final
-  // pointermove), so the widget stays exactly where the player released it
-  // on the next repaint, after interact mode ends and after the app
-  // restarts, instead of jumping by the anchor offset. Without a placed box
-  // from the render hook (never in the real build: every drawn tag carries
-  // one) the preview fraction itself is reported as a fallback. Never throws.
-  function reportDrop(node, entry, ev) {
+  // pointermove, applied by finish), so the widget stays exactly where the
+  // player released it on the next repaint, after interact mode ends and
+  // after the app restarts, instead of jumping by the anchor offset.
+  // Without a placed box from the render hook (never in the real build:
+  // every drawn tag carries one) the preview fraction itself is reported
+  // as a fallback. Never throws.
+  function reportDrop(node, entry) {
     if (mode !== "interact") return; // play mode: widgets are never movable
     if (!window.sentryHud || typeof window.sentryHud.moveWidget !== "function") return;
     const size = hostSize();

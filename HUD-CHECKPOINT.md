@@ -10,13 +10,15 @@ run must read this file and continue from the "Next step" below, not restart.
   139badf). The original step 3 branch (6410df0, based on d3fd693) was sent
   back by the review; the v2 rebuild is the accepted step 3.
 - Head SHA: (see `git log -1 --format=%h`)
-- Status: COMPLETE for the correction hand-in (all work committed and pushed)
-- Last completed step: HUD-4 interact mode + the review correction (widget
-  drag/arrange with persisted positions; see the work log below).
+- Status: COMPLETE for the correction-2 hand-in (all work committed and pushed)
+- Last completed step: HUD-4 interact mode + review correction 1 (widget
+  drag/arrange with persisted positions) + review correction 2 (the drop
+  round-trip: the widget stays where the player releases it; see the work
+  log below).
 - Next step: none for this ticket. NAVCOM-Manager opens the draft PR from
-  base 758227f...this branch head, runs the Windows checks, and brings this
-  correction into the step 5 branch (overlay-dev/t1416-hud-5-signin, which
-  started from the pre-correction head b6a5d31) with a normal merge.
+  base 758227f...this branch head, runs the Windows checks, and brings
+  these corrections into the step 5 branch (overlay-dev/t1416-hud-5-signin,
+  which started from the pre-correction head b6a5d31) with a normal merge.
 - Tests run and results: `node scripts/run-unit-tests.js` -> 16 passed /
   0 failed at this head (base 758227f had 15; one new HUD-4 test file; the
   reader-wiring test was retargeted for the new moveWidget bridge entry).
@@ -32,6 +34,48 @@ run must read this file and continue from the "Next step" below, not restart.
 - Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
+
+### 2026-12-23 - HUD-4 correction 2: the drop round-trip (ticket 1415)
+
+The review (reply of 2026-12-23 12:54 UTC) found that the widget did not
+stay where the player dropped it: the drag stored the raw pointer position
+as the tag position, and the next repaint treated it as the detected point
+and re-applied the anchor (default "right": left = px - nameWidth - gap,
+top = py - nameHeight/2), so the widget jumped by the anchor offset (the
+review measured ~95px left / ~10px up). Fixed on this same branch:
+
+- packages/sentry-overlay-ui: new pure export positionForTopLeft(placed,
+  host, left, top) - the inverse of layoutTag's point->box mapping. Given
+  the placed box (anchor, nameWidth, nameHeight, gap) and a desired
+  top-left, it returns the { x, y } anchor-point fractions that layoutTag
+  would place the box at exactly that top-left, clamped into the
+  placement's own valid point range (so the stored fraction can never be
+  re-clamped into a different place). Works for every anchor; verified by
+  a round-trip test over all eight anchors.
+- src/renderer/overlay.js: the drag now keeps the grab offset (the pointer
+  position relative to the widget's top-left, read from the placed box at
+  pointerdown), so the widget stays under the pointer while dragging
+  instead of jumping to it. The drop is reported through the module
+  inverse (positionForTopLeft of the widget's last preview top-left), NOT
+  the raw pointer position, so the stored position round-trips through the
+  current anchor and layout: the repaint draws the widget at the same
+  top-left the drag preview showed. The final pointer position is applied
+  at pointerup too, so a click-drag-release without an intervening
+  pointermove still drops at the release point. The render hook entry now
+  carries the placed box (entry.placed) the inverse needs.
+- packages/sentry-overlay-ui/README.md: the onTag entry shape and the
+  positionForTopLeft export are documented.
+- tests (test_hud4_interact_mode.js extended): (1) positionForTopLeft is
+  the exact inverse of layoutTag for every anchor (round trip keeps
+  left/top); (2) the full review scenario - SynthPilotA at the review's
+  start position, grabbed with a keep-the-offset drag, dropped at a known
+  point: the reported position is the anchor-inverse fraction and the
+  repaint draws the widget at the same top-left the preview showed (the
+  default right anchor included), while the raw-pointer fraction (the old
+  defect) is asserted to NOT keep the place. The drag-wiring block now
+  also asserts the grab offset is kept (the widget follows pointer minus
+  offset) and the reported drop is the anchor fraction, not the pointer.
+  Suite 16 passed / 0 failed.
 
 ### 2026-12-23 - HUD-4 correction: widget drag + persisted positions (ticket 1415)
 
