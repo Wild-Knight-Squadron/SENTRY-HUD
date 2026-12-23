@@ -299,6 +299,21 @@ const _pending = [];
   const restoreBlock = mainSrc.slice(restoreStart, restoreStart + 900);
   assert.ok(restoreBlock.includes("clearAuth"), "a stale stored book must be cleared");
 
+  // The device-code sign-in broadcasts the user code + verification display
+  // (never the poll token, the pickup or the session token), and clears
+  // them when the flow finishes, is cancelled or fails.
+  const deviceBroadcast = mainSrc.indexOf("function broadcastDeviceSignIn(info)");
+  assert.ok(deviceBroadcast > 0, "main.js must broadcast the device sign-in display");
+  const deviceBlock = mainSrc.slice(deviceBroadcast, mainSrc.indexOf("// Persist the current account book"));
+  assert.ok(deviceBlock.includes("hud:device-signin"), "the control window gets the hud:device-signin channel");
+  assert.ok(!deviceBlock.includes("poll") && !deviceBlock.includes("pickup") && !deviceBlock.includes("token"),
+    "the device-signin broadcast must carry only the display values, never a secret");
+  assert.ok(mainSrc.includes('broadcastDeviceSignIn({'), "the flow must send the code + address while it runs");
+  assert.ok(mainSrc.includes("broadcastDeviceSignIn(null); // the code + address disappear with the flow"),
+    "the code + address must be cleared when the flow ends");
+  assert.ok(mainSrc.indexOf("broadcastDeviceSignIn(null)") > mainSrc.indexOf("const finish = (payload) =>"),
+    "finish() must clear the device display");
+
   // vm slice: the HUD-5 block (from its marker to the first ipcMain.handle
   // after it) runs with stubbed deps; drive sign-in/sign-out through the
   // seams with a mocked fetch and fake safeStorage.
@@ -335,8 +350,9 @@ const _pending = [];
 
   const controlWindow = {
     isDestroyed: () => false,
-    webContents: { send: () => {} },
+    webContents: { send: (channel, payload) => { controlSends.push([channel, payload]); } },
   };
+  const controlSends = [];
   const overlayWindow = {
     isDestroyed: () => false,
     webContents: { send: () => {} },
@@ -363,7 +379,7 @@ const _pending = [];
   };
   vm.createContext(sandbox);
   vm.runInContext(block, sandbox);
-  vm.runInContext("this.authAccountPayload = authAccountPayload; this.persistAccount = persistAccount; this.restoreAccount = restoreAccount; this.startNavcomSignIn = startNavcomSignIn; this.startApiKeySignIn = startApiKeySignIn;", sandbox);
+  vm.runInContext("this.authAccountPayload = authAccountPayload; this.persistAccount = persistAccount; this.restoreAccount = restoreAccount; this.startNavcomSignIn = startNavcomSignIn; this.startApiKeySignIn = startApiKeySignIn; this.broadcastDeviceSignIn = broadcastDeviceSignIn;", sandbox);
 
   // restoreAccount with no stored book -> signed out.
   const initial = sandbox.restoreAccount();
@@ -375,6 +391,19 @@ const _pending = [];
     assert.strictEqual(result.account.signedIn, true);
     assert.strictEqual(result.account.method, "navcom-id");
     assert.strictEqual(result.account.handle, "SynthPilotA");
+    // The user code + verification display are sent while the flow runs
+    // (shown in the control window) and cleared when it finishes. Only
+    // the display values travel - never the poll token or the pickup.
+    const deviceSends = controlSends.filter(([ch]) => ch === "hud:device-signin");
+    assert.ok(deviceSends.length >= 2, "the device display must be sent while the flow runs and cleared after");
+    const shown = deviceSends[deviceSends.length - 2][1];
+    assert.strictEqual(shown.userCode, "ABCD-1234");
+    assert.strictEqual(shown.verificationDisplay, "navcom.ai/device");
+    assert.ok(!JSON.stringify(shown).includes("P".repeat(40)), "the poll token must never be sent");
+    assert.ok(!JSON.stringify(shown).includes("one-time-pickup"), "the pickup must never be sent");
+    const cleared = deviceSends[deviceSends.length - 1][1];
+    assert.strictEqual(cleared.userCode, "");
+    assert.strictEqual(cleared.verificationDisplay, "");
     // The persisted book is the ciphertext book (never the plain token).
     assert.ok(savedBases.length > 0);
     const lastBook = savedBases[savedBases.length - 1];
@@ -511,10 +540,13 @@ const _pending = [];
   const cancelBtn = el("account-cancel");
   const deviceRow = el("account-device");
   const deviceCode = el("account-device-code");
+  const deviceUrlRow = el("account-device-url");
+  const deviceUrlText = el("account-device-url-text");
   const errorEl = el("account-error");
   const modeBtn = el("mode-toggle");
   let accountBridge = null;
   let accountCb = null;
+  let deviceCb = null;
   const calls = [];
   const sandbox = {
     window: {
@@ -531,6 +563,7 @@ const _pending = [];
         signOut: () => { calls.push("signout"); return Promise.resolve({ ok: true, account: { method: "none", signedIn: false, handle: "" } }); },
         cancelSignIn: () => { calls.push("cancel"); return Promise.resolve({ ok: true }); },
         onAccount: (cb) => { accountCb = cb; },
+        onDeviceSignIn: (cb) => { deviceCb = cb; },
       },
     },
     document: {
@@ -543,6 +576,8 @@ const _pending = [];
         if (id === "account-cancel") return cancelBtn;
         if (id === "account-device") return deviceRow;
         if (id === "account-device-code") return deviceCode;
+        if (id === "account-device-url") return deviceUrlRow;
+        if (id === "account-device-url-text") return deviceUrlText;
         if (id === "account-error") return errorEl;
         if (id === "mode-toggle") return modeBtn;
         if (id === "reader-notice") return el("reader-notice");
@@ -563,11 +598,27 @@ const _pending = [];
     // Sign in with NAVCOM-ID: the button routes through the bridge and the
     // status repaints from the resolved account.
     navcomBtn.fire("click");
+    // While the flow runs the main process sends the user code and the
+    // verification display address; the control window shows them.
+    assert.ok(typeof deviceCb === "function", "the account bridge must expose onDeviceSignIn");
+    deviceCb({ userCode: "ABCD-1234", verificationDisplay: "navcom.ai/device" });
+    assert.strictEqual(deviceRow.hidden, false, "the Code row shows while sign-in runs");
+    assert.strictEqual(deviceCode.textContent, "ABCD-1234", "the user code shows during sign-in");
+    assert.strictEqual(deviceUrlRow.hidden, false, "the verification address row shows while sign-in runs");
+    assert.strictEqual(deviceUrlText.textContent, "navcom.ai/device", "the verification address shows during sign-in");
     return Promise.resolve().then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => {
       assert.deepStrictEqual(calls, ["navcom"]);
       assert.ok(statusEl.textContent.includes("SynthPilotA"));
       assert.strictEqual(signOutBtn.hidden, false, "Sign out appears when signed in");
       assert.strictEqual(navcomBtn.hidden, true, "the active method is hidden");
+      // The code and address are hidden when sign-in finishes.
+      assert.strictEqual(deviceRow.hidden, true, "the Code row hides after sign-in");
+      assert.strictEqual(deviceUrlRow.hidden, true, "the verification address hides after sign-in");
+      assert.strictEqual(deviceCode.textContent, "");
+      assert.strictEqual(deviceUrlText.textContent, "");
+      // A late device-signin payload after the flow ended never shows.
+      deviceCb({ userCode: "EFGH-5678", verificationDisplay: "navcom.ai/device" });
+      assert.strictEqual(deviceRow.hidden, true, "a post-flow payload must not show the code");
       // The API key path: a valid key is checked once and cleared after.
       apiKeyInput.value = API_KEY;
       apiKeyBtn.fire("click");

@@ -21,7 +21,10 @@
  *   resolves the final account payload, signInApiKey(key) -> checks the
  *   key once and resolves the account payload, signOut() -> clears the
  *   session and resolves the account payload, onAccount(cb) -> subscribes
- *   to hud:account broadcasts.
+ *   to hud:account broadcasts, onDeviceSignIn(cb) -> subscribes to
+ *   hud:device-signin (the user code + verification display address shown
+ *   while a NAVCOM-ID device-code sign-in runs; never a token, pickup or
+ *   poll value).
  * No other main-process surface is exposed (nodeIntegration false,
  * contextIsolation true, sandbox true).
  */
@@ -61,5 +64,13 @@ contextBridge.exposeInMainWorld("sentryHudAccount", {
   onAccount: (callback) => {
     if (typeof callback !== "function") return;
     ipcRenderer.on("hud:account", (_event, payload) => callback(payload));
+  },
+  // While a NAVCOM-ID device-code sign-in runs, the main process sends the
+  // user code and the verification display address here ({ userCode,
+  // verificationDisplay }); an empty payload clears them. Never a poll
+  // token, a pickup or a session token.
+  onDeviceSignIn: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:device-signin", (_event, payload) => callback(payload));
   },
 });

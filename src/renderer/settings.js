@@ -89,6 +89,8 @@
     const cancelBtn = document.getElementById("account-cancel");
     const deviceRow = document.getElementById("account-device");
     const deviceCode = document.getElementById("account-device-code");
+    const deviceUrlRow = document.getElementById("account-device-url");
+    const deviceUrlText = document.getElementById("account-device-url-text");
     const errorEl = document.getElementById("account-error");
     if (!accountStatusEl && !navcomBtn) return false;
 
@@ -122,14 +124,36 @@
       if (cancelBtn) cancelBtn.hidden = !busy;
       if (deviceRow) deviceRow.hidden = !busy || !lastDeviceCode;
       if (deviceCode) deviceCode.textContent = lastDeviceCode;
+      if (deviceUrlRow) deviceUrlRow.hidden = !busy || !lastDeviceUrl;
+      if (deviceUrlText) deviceUrlText.textContent = lastDeviceUrl;
     }
 
     let lastDeviceCode = "";
+    let lastDeviceUrl = "";
 
-    function setBusy(next, code) {
-      busy = Boolean(next);
-      lastDeviceCode = busy ? String(code || "") : "";
+    // The main process sends the user code + verification display address
+    // while a NAVCOM-ID device-code sign-in runs (never a poll token, a
+    // pickup or a session token); an empty payload clears the row.
+    function applyDeviceSignIn(payload) {
+      const p = payload && typeof payload === "object" ? payload : {};
+      lastDeviceCode = busy ? String(p.userCode || "") : "";
+      lastDeviceUrl = busy ? String(p.verificationDisplay || "") : "";
       if (deviceCode) deviceCode.textContent = lastDeviceCode;
+      if (deviceUrlText) deviceUrlText.textContent = lastDeviceUrl;
+      if (deviceRow) deviceRow.hidden = !busy || !lastDeviceCode;
+      if (deviceUrlRow) deviceUrlRow.hidden = !busy || !lastDeviceUrl;
+    }
+
+    function setBusy(next) {
+      busy = Boolean(next);
+      if (!busy) {
+        lastDeviceCode = "";
+        lastDeviceUrl = "";
+        if (deviceCode) deviceCode.textContent = "";
+        if (deviceUrlText) deviceUrlText.textContent = "";
+        if (deviceRow) deviceRow.hidden = true;
+        if (deviceUrlRow) deviceUrlRow.hidden = true;
+      }
     }
 
     function finishSignIn(result) {
@@ -140,6 +164,9 @@
 
     if (typeof bridge.onAccount === "function") {
       bridge.onAccount((payload) => { applyAccount(payload); });
+    }
+    if (typeof bridge.onDeviceSignIn === "function") {
+      bridge.onDeviceSignIn((payload) => { applyDeviceSignIn(payload); });
     }
     Promise.resolve(bridge.status()).then(applyAccount).catch(() => { applyAccount({ signedIn: false }); });
 

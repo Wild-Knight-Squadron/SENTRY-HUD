@@ -8,11 +8,14 @@ run must read this file and continue from the "Next step" below, not restart.
 - Base: overlay-dev/t1415-hud-4-interact-mode at b6a5d31 (the accepted HUD-4
   head). HUD-5 branches from the HUD-4 head; the HUD-4 branch itself is
   unchanged.
-- Head SHA: 88e157d
+- Head SHA: (see git log; updated at every checkpoint)
 - Status: COMPLETE for this hand-in (all work committed and pushed)
-- Last completed step: HUD-5 optional sign-in (see work log below).
+- Last completed step: HUD-5 correction - the NAVCOM-ID device-code flow now
+  shows the user code and the verification address in the control window.
 - Next step: none for this ticket. NAVCOM-Manager opens the draft PR from
-  base b6a5d31...this branch head and runs the Windows checks.
+  base b6a5d31...this branch head and runs the Windows checks. The HUD-4
+  correction (branch overlay-dev/t1415-hud-4-interact-mode) must be brought
+  into this branch with a normal merge when it is accepted.
 - Tests run and results: `node scripts/run-unit-tests.js` -> 17 passed, 0
   failed, 17 files. The suite includes the new HUD-5 test
   (test_hud5_signin.js) plus the HUD-1..HUD-4 tests.
@@ -25,6 +28,32 @@ run must read this file and continue from the "Next step" below, not restart.
 - Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
+
+### 2026-12-23 - HUD-5 correction: device-code display in the control window
+
+- Review finding (staff 14): the NAVCOM-ID device-code sign-in never showed
+  the user code or the verification address - the Account section had a
+  Code row that stayed hidden because nothing sent it from the main process.
+- main.js: new broadcastDeviceSignIn(info) sends { userCode,
+  verificationDisplay } on hud:device-signin to the control + overlay
+  windows; startNavcomSignIn sends it right after /device/start succeeds and
+  finish() always clears it (flow end, cancel or failure). The poll token,
+  the pickup and the session token are never sent (source-level assertions
+  in the test).
+- settings-preload.js / overlay-preload.js: sentryHudAccount.onDeviceSignIn
+  (control window) and sentryHud.onDeviceSignIn (overlay) subscribe to
+  hud:device-signin.
+- settings.html: new "Verify at" row (#account-device-url /
+  #account-device-url-text) next to the Code row.
+- settings.js: bindAccount wires onDeviceSignIn; the code + address show
+  while sign-in runs and hide when it finishes, is cancelled or fails; a
+  late payload after the flow ended never shows.
+- test_hud5_signin.js: extended - the settings.js block asserts the code and
+  address are shown during NAVCOM-ID sign-in and hidden afterwards (plus the
+  late-payload case); the main.js block asserts the broadcast carries only
+  the display values (no poll/pickup/token) and that finish() clears them;
+  the vm slice drives the real mocked flow and records the hud:device-signin
+  sends (shown then cleared).
 
 ### 2026-12-23 - HUD-5 optional sign-in (ticket 1416)
 

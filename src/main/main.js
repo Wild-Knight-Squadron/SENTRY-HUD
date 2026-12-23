@@ -889,6 +889,25 @@ function broadcastAccount() {
   }
 }
 
+// While a NAVCOM-ID device-code sign-in runs, the control window shows the
+// user code and the verification address (like SENTRY Overlay does). Only
+// those two display values are sent - never the poll token, the pickup or
+// the session token. An empty payload clears the row when the flow ends,
+// is cancelled or fails.
+function broadcastDeviceSignIn(info) {
+  const payload = info && typeof info === "object" ? info : {};
+  const out = {
+    userCode: typeof payload.userCode === "string" ? payload.userCode : "",
+    verificationDisplay: typeof payload.verificationDisplay === "string" ? payload.verificationDisplay : "",
+  };
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send("hud:device-signin", out);
+  }
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send("hud:device-signin", out);
+  }
+}
+
 // Persist the current account book (method/handle + safeStorage ciphertext
 // only). The plain credential is never written.
 function persistAccount() {
@@ -939,6 +958,7 @@ function startNavcomSignIn() {
       try { if (poller) poller.stop(); } catch { /* already stopped */ }
       poller = null;
       activeSignIn = null;
+      broadcastDeviceSignIn(null); // the code + address disappear with the flow
       resolve(payload);
     };
     activeSignIn = {
@@ -959,6 +979,10 @@ function startNavcomSignIn() {
         finish({ ok: false, error: err === "cancelled" ? "cancelled" : navcomSignin.deviceStatusText(err), account: authAccountPayload() });
         return;
       }
+      broadcastDeviceSignIn({
+        userCode: started.userCode,
+        verificationDisplay: started.verificationDisplay,
+      });
       openVerification(started.verificationUriComplete || started.verificationUri);
       const mine = navcomSignin.createDevicePoller({
         apiBase: ACCOUNT_API_BASE,

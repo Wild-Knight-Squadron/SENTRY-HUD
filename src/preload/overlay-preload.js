@@ -48,4 +48,10 @@ contextBridge.exposeInMainWorld("sentryHud", {
     if (typeof callback !== "function") return;
     ipcRenderer.on("hud:account", (_event, payload) => callback(payload));
   },
+  // The device-code user + verification display while a NAVCOM-ID
+  // sign-in runs (never a token, pickup or poll value); empty clears it.
+  onDeviceSignIn: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:device-signin", (_event, payload) => callback(payload));
+  },
 });
