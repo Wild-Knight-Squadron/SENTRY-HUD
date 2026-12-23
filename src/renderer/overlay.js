@@ -41,6 +41,16 @@
  * through the current anchor and layout: the widget stays exactly at the
  * drop place after the repaint, after interact mode ends and after the app
  * restarts, instead of jumping by the anchor offset.
+ *
+ * HUD-4 correction 3 (CSP-safe positions): the overlay page ships
+ * Content-Security-Policy style-src 'self', so the browser REFUSES inline
+ * style attributes (style="left:490px;top:294px" is dropped after every
+ * repaint and the plate sits at the host origin). Every position this
+ * script writes (the drag preview, the drop) now goes through the CSSOM
+ * (node.style.left = ...), which style-src 'self' allows, and the grab
+ * offset is read from the position that is ACTUALLY drawn
+ * (getBoundingClientRect, with a CSSOM fallback) instead of an inline
+ * style attribute. style-src 'self' stays untouched.
  */
 "use strict";
 
@@ -70,6 +80,38 @@
     return { width: window.innerWidth || 1, height: window.innerHeight || 1 };
   }
 
+  // HUD-4 correction 3: the position that is ACTUALLY drawn for a tag
+  // element. The page ships Content-Security-Policy style-src 'self', so
+  // the browser refuses inline style attributes; the visible place is
+  // read from the element's own bounding rectangle (what the player sees)
+  // and falls back to the CSSOM values this script itself wrote (the drag
+  // preview sets those through the CSSOM). Never returns junk.
+  function drawnBox(node) {
+    if (!node) return null;
+    if (typeof node.getBoundingClientRect === "function") {
+      try {
+        const rect = node.getBoundingClientRect();
+        if (rect && Number.isFinite(rect.left) && Number.isFinite(rect.top)) {
+          return { left: rect.left, top: rect.top };
+        }
+      } catch { /* the fallback below covers it */ }
+    }
+    const left = node.style ? parseFloat(node.style.left) : NaN;
+    const top = node.style ? parseFloat(node.style.top) : NaN;
+    if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+    return { left, top };
+  }
+
+  // HUD-4 correction 3: write one position through the CSSOM. Inline style
+  // attributes are refused by the page's Content-Security-Policy
+  // (style-src 'self'); element.style assignments are allowed, so every
+  // position this script writes goes through here.
+  function applyBox(node, left, top) {
+    if (!node || !node.style) return;
+    node.style.left = left + "px";
+    node.style.top = top + "px";
+  }
+
   // HUD-4 correction: bind one draggable tag element. pointerdown starts
   // the drag and keeps the grab offset (the pointer position relative to
   // the widget's top-left), so the widget stays under the pointer while
@@ -86,11 +128,15 @@
       dragging = true;
       // Keep the grab offset: where the pointer is inside the widget when
       // it is picked up, so the widget does not jump to the pointer and
-      // stays under it for the whole drag.
-      const left = parseFloat(node.style && node.style.left);
-      const top = parseFloat(node.style && node.style.top);
-      grab.x = (ev.clientX || 0) - (Number.isFinite(left) ? left : 0);
-      grab.y = (ev.clientY || 0) - (Number.isFinite(top) ? top : 0);
+      // stays under it for the whole drag. The offset is read from the
+      // position that is ACTUALLY drawn (drawnBox: the bounding rectangle,
+      // CSSOM fallback), NOT from an inline style attribute - the page's
+      // Content-Security-Policy (style-src 'self') refuses those, so a
+      // style attribute read would always be empty and the grab would
+      // treat the start as the host origin.
+      const box = drawnBox(node) || { left: 0, top: 0 };
+      grab.x = (ev.clientX || 0) - box.left;
+      grab.y = (ev.clientY || 0) - box.top;
       if (typeof node.setPointerCapture === "function" && ev.pointerId !== undefined) {
         try { node.setPointerCapture(ev.pointerId); } catch { /* capture is best-effort */ }
       }
@@ -101,8 +147,7 @@
       const size = hostSize();
       const left = Math.min(size.width, Math.max(0, Math.round((ev.clientX || 0) - grab.x)));
       const top = Math.min(size.height, Math.max(0, Math.round((ev.clientY || 0) - grab.y)));
-      node.style.left = left + "px";
-      node.style.top = top + "px";
+      applyBox(node, left, top);
     });
     const finish = (ev) => {
       if (!dragging) return;
@@ -114,8 +159,7 @@
         const size = hostSize();
         const left = Math.min(size.width, Math.max(0, Math.round(ev.clientX - grab.x)));
         const top = Math.min(size.height, Math.max(0, Math.round(ev.clientY - grab.y)));
-        node.style.left = left + "px";
-        node.style.top = top + "px";
+        applyBox(node, left, top);
       }
       reportDrop(node, entry);
     };
@@ -139,10 +183,12 @@
     if (mode !== "interact") return; // play mode: widgets are never movable
     if (!window.sentryHud || typeof window.sentryHud.moveWidget !== "function") return;
     const size = hostSize();
-    const left = parseFloat(node && node.style && node.style.left);
-    const top = parseFloat(node && node.style && node.style.top);
-    const boxLeft = Number.isFinite(left) ? left : 0;
-    const boxTop = Number.isFinite(top) ? top : 0;
+    // The drop top-left is the last preview position (drawnBox reads the
+    // CSSOM values the drag preview wrote). Never a style attribute: the
+    // page's Content-Security-Policy refuses those.
+    const box = drawnBox(node) || { left: 0, top: 0 };
+    const boxLeft = box.left;
+    const boxTop = box.top;
     const placed = entry && entry.placed;
     const mod = window.SentryOverlayUi;
     let x;
@@ -171,6 +217,10 @@
       gapPx: widgetCfg.gapPx,
       overrides: positions,
       onTag: bindDraggable,
+      // HUD-4 correction 3: the module applies every placed box through the
+      // CSSOM after insertion (placeTagNode); style-src 'self' on this page
+      // refuses inline style attributes, so the default (no applier) is
+      // what keeps the drawn widget at its stored place.
     };
   }
 

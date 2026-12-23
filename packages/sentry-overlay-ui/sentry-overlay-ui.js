@@ -28,6 +28,14 @@
  * (or cfg.onTagMove) at the end of each render so the host can bind drag
  * listeners (dragging in play mode is the host's gate: the window is
  * click-through, so no drag event can reach a tag there).
+ *
+ * HUD-4 correction 3 (CSP-safe placement): the overlay page ships
+ * Content-Security-Policy style-src 'self', so the browser REFUSES inline
+ * style attributes. tagHtml therefore emits no style attribute; render
+ * applies every placed box through the CSSOM after insertion (placeTagNode),
+ * which style-src 'self' allows, so the drawn widget is really at its
+ * stored place (inline style attributes were dropped and the plate sat at
+ * the host origin). Hosts keep style-src 'self'.
  */
 
 (function (root, factory) {
@@ -192,18 +200,51 @@
   }
 
   function tagHtml(tag, placed, interact) {
+    // HUD-4 correction 3: NO inline style attribute anywhere. The overlay
+    // page ships Content-Security-Policy style-src 'self' and the browser
+    // refuses inline style attributes; the positions are applied through
+    // the CSSOM after insertion (placeTagNode), which style-src 'self'
+    // allows. The tag markup carries identity only.
     const info = placed.lines.length
-      ? `<div class="sou-info" style="left:${placed.blockLeft - placed.left}px;top:${placed.blockTop - placed.top}px;max-width:${placed.blockLineWidth}px">`
+      ? `<div class="sou-info" data-left="${placed.blockLeft - placed.left}" data-top="${placed.blockTop - placed.top}" data-max-width="${placed.blockLineWidth}">`
         + placed.lines.map((l) => `<div class="sou-line" data-tone="${escapeHtml(l.tone)}">${escapeHtml(l.text)}</div>`).join("")
         + `</div>`
       : "";
     // HUD-4: in interact mode every tag is a drag handle; in play mode the
     // element stays fully inert (the window is click-through anyway).
     const dragAttr = interact ? ' data-draggable="1"' : "";
-    return `<div class="sou-tag" data-id="${escapeHtml(tag.id)}" style="left:${placed.left}px;top:${placed.top}px" data-tone="${escapeHtml(tag.tone)}"${dragAttr}>`
+    return `<div class="sou-tag" data-id="${escapeHtml(tag.id)}" data-tone="${escapeHtml(tag.tone)}"${dragAttr}>`
       + `<div class="sou-name">${escapeHtml(tag.name)}</div>`
       + info
       + `</div>`;
+  }
+
+  // HUD-4 correction 3: apply one placed box through the CSSOM after the
+  // tag element has been inserted. style-src 'self' refuses inline style
+  // ATTRIBUTES but allows the CSSOM (element.style.left = ...), so this is
+  // the only way the drawn widget can reach its stored place on a page
+  // like this. The info block offset travels as data attributes (the
+  // inline style attribute the browser refuses) and is applied here too.
+  // Returns true when the tag's own position was applied; never throws.
+  function placeTagNode(node, placed) {
+    if (!node || typeof node.style !== "object" || !node.style || !placed) return false;
+    const left = Math.round(Number(placed.left)) || 0;
+    const top = Math.round(Number(placed.top)) || 0;
+    node.style.left = left + "px";
+    node.style.top = top + "px";
+    // The info block offset: also through the CSSOM (data attributes carry
+    // the values the inline style attribute used to carry).
+    const query = typeof node.querySelectorAll === "function" ? node.querySelectorAll.bind(node) : null;
+    const info = query ? query(".sou-info")[0] : null;
+    if (info && typeof info.style === "object") {
+      const dataLeft = Number(info.getAttribute ? info.getAttribute("data-left") : NaN);
+      const dataTop = Number(info.getAttribute ? info.getAttribute("data-top") : NaN);
+      const dataMax = Number(info.getAttribute ? info.getAttribute("data-max-width") : NaN);
+      if (Number.isFinite(dataLeft)) info.style.left = dataLeft + "px";
+      if (Number.isFinite(dataTop)) info.style.top = dataTop + "px";
+      if (Number.isFinite(dataMax)) info.style.maxWidth = dataMax + "px";
+    }
+    return true;
   }
 
   // HUD-4 correction: the inverse of layoutTag's point->box mapping. Given
@@ -313,7 +354,10 @@
     }
 
     // Draw the payload into stage. cfg: { anchor, layout, gapPx, overrides,
-    // onTag, onTagMove } placement options (HUD-3) + HUD-4 drag hooks.
+    // applyPlacement, onTag, onTagMove } placement options (HUD-3) + HUD-4
+    // drag hooks. cfg.applyPlacement defaults to the module's own
+    // placeTagNode (CSSOM); the host may pass its own (stub DOM tests).
+    // The module itself never moves a widget.
     // payload.mode: "interact" draws the sample contacts widgets (made-up
     // names) on top of the payload tags; play mode draws only the payload.
     // cfg.overrides ({ id -> {x, y} }) replaces a tag's position before
@@ -345,6 +389,19 @@
         return tagHtml(t, placed, interact);
       }).join("");
       el.innerHTML = html;
+      // HUD-4 correction 3: apply every placed box through the CSSOM right
+      // after insertion (the inline style attribute would be refused by
+      // the overlay page's style-src 'self'). The host can swap the applier
+      // (cfg.applyPlacement); the module default is placeTagNode.
+      const applyPlacement = typeof opts.applyPlacement === "function"
+        ? opts.applyPlacement
+        : placeTagNode;
+      if (typeof el.querySelectorAll === "function") {
+        placedTags.forEach((entry) => {
+          const node = el.querySelectorAll('.sou-tag[data-id="' + cssEscape(entry.tag.id) + '"]')[0];
+          if (node) applyPlacement(node, entry.placed);
+        });
+      }
       if (interact) {
         const onTag = typeof opts.onTag === "function" ? opts.onTag : null;
         const onTagMove = typeof opts.onTagMove === "function" ? opts.onTagMove : null;
@@ -378,6 +435,7 @@
     modeOf,
     applyPositionOverride,
     positionForTopLeft,
+    placeTagNode,
     cssEscape,
     SAMPLE_TAGS,
     TONES,

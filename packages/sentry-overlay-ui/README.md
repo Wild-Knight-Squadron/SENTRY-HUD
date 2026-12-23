@@ -54,6 +54,14 @@ gapPx }` plus the HUD-4 correction drag hooks:
   result: left/top/anchor/nameWidth/nameHeight/gap/...), which the host
   needs to invert the anchor mapping when reporting a drag drop.
 - `onTagMove(tagEl, ev)`: optional pointermove hook per draggable tag.
+- `applyPlacement(node, placed)`: optional applier for one placed box after
+  the tag element is inserted. The module default (`placeTagNode`) writes
+  the position through the CSSOM (`node.style.left/top = ...`) because the
+  SENTRY-HUD overlay page ships `Content-Security-Policy style-src 'self'`,
+  which REFUSES inline style attributes: a `style="left:..."` attribute is
+  dropped by the browser and the plate sits at the host origin. The
+  module therefore emits NO style attribute at all and the host keeps
+  `style-src 'self'`.
 
 `SentryOverlayUi.positionForTopLeft(placed, host, left, top)` (pure)
 inverts the anchor mapping: it returns the `{ x, y }` anchor-point

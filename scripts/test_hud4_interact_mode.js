@@ -28,6 +28,15 @@
  *   position round-trips through the current anchor and layout: the drawn
  *   top-left after the repaint is the same place the drag preview showed
  *   (checked for the default right anchor and for left/top/bottom).
+ * - HUD-4 correction 3 (CSP-safe placement): the overlay page ships
+ *   Content-Security-Policy style-src 'self', which refuses inline style
+ *   attributes, so the module draws tag markup with NO style attribute at
+ *   all and applies every placed box through the CSSOM after insertion
+ *   (placeTagNode; cfg.applyPlacement seam). The overlay renderer reads
+ *   the grab offset from the position ACTUALLY drawn (the bounding
+ *   rectangle, CSSOM fallback), never from a style attribute, and writes
+ *   every drag position through the CSSOM. A source gate pins style-src
+ *   'self' in overlay.html.
  */
 
 "use strict";
@@ -487,22 +496,54 @@ const root = path.join(__dirname, "..");
     console.log("play-mode no drag surface: ok");
   }
 
-  // Overrides move the drawn position before placement.
+  // Overrides move the drawn position before placement. HUD-4 correction 3:
+  // the tag markup carries NO style attribute (the overlay page's
+  // style-src 'self' would refuse it); the position is applied through the
+  // CSSOM after insertion, asserted here through the module's own applier
+  // (placeTagNode) on a node the render finds via querySelectorAll.
   {
     const { layer, stage } = fakeStage();
+    function styleNode() {
+      return {
+        style: {},
+        listeners: {},
+        addEventListener(type, cb) { (this.listeners[type] = this.listeners[type] || []).push(cb); },
+        querySelectorAll() { return []; },
+      };
+    }
+    const applied = [];
     const inst = ui.create();
+    const seenNodes = [];
     inst.render(stage, {
       mode: "interact",
       tags: [{ id: "t1", display: "SynthPilotA", x: 0.5, y: 0.5 }],
     }, { width: 1000, height: 600 }, {
       overrides: { t1: { x: 0.1, y: 0.1 } },
+      applyPlacement: (node, placed) => {
+        const ok = ui.placeTagNode(node, placed);
+        applied.push({ ok, left: node.style.left, top: node.style.top, placed });
+        seenNodes.push(node);
+      },
     });
-    // The override tag is placed at the override point: with the right
-    // anchor the name sits left of x=100, so left must be small.
-    const m = /data-id="t1"[^>]*style="left:(\d+)px;top:(\d+)px"/.exec(layer.innerHTML);
-    assert.ok(m, "the t1 tag must be drawn");
-    assert.ok(Number(m[1]) < 100, "the override position must move the tag left");
-    console.log("overrides move the drawn tag: ok");
+    // The markup itself must NOT carry a style attribute anywhere (CSP).
+    assert.ok(layer.innerHTML.indexOf("style=") === -1, "the module must not emit inline style attributes (style-src 'self' refuses them)");
+    // Every drawn tag got its placed box applied through the CSSOM.
+    assert.strictEqual(applied.length, 3, "the applier must run once per drawn tag");
+    assert.ok(applied.every((a) => a.ok === true));
+    // The override tag (t1) is placed at the override point: with the
+    // right anchor the name sits left of x=100, so the applied left must
+    // be small - and it went through the CSSOM, not a style attribute.
+    const a1 = applied.find((a) => a.placed.anchor === "right" && a.placed.left < 100);
+    assert.ok(a1, "the override position must move the tag left (CSSOM-applied)");
+    assert.ok(/^\d+px$/.test(a1.left), "the CSSOM applier must write left as pixels");
+    assert.ok(/^\d+px$/.test(a1.top), "the CSSOM applier must write top as pixels");
+    // The default applier (no cfg.applyPlacement) is placeTagNode itself:
+    // it writes node.style through the CSSOM and returns true.
+    const bare = { style: {}, querySelectorAll: () => [] };
+    assert.strictEqual(ui.placeTagNode(bare, { left: 12, top: 34 }), true);
+    assert.strictEqual(bare.style.left, "12px");
+    assert.strictEqual(bare.style.top, "34px");
+    console.log("overrides move the drawn tag (CSSOM, no style attribute): ok");
   }
 }
 
@@ -727,10 +768,22 @@ const root = path.join(__dirname, "..");
   // pointerup through the module's anchor inverse (positionForTopLeft).
   modeHandler("interact");
   const node = {
+    // HUD-4 correction 3: the node reports what is ACTUALLY drawn through
+    // getBoundingClientRect (the page's style-src 'self' refuses inline
+    // style attributes, so a style-attribute read would always be empty).
+    // The fake keeps the CSSOM values in sync, like a real element.
     style: {},
     listeners: {},
     addEventListener(type, cb) { (this.listeners[type] = this.listeners[type] || []).push(cb); },
     fire(type, ev) { (this.listeners[type] || []).forEach((cb) => cb(ev)); },
+    getBoundingClientRect() {
+      return {
+        left: parseFloat(this.style.left) || 0,
+        top: parseFloat(this.style.top) || 0,
+        width: 0,
+        height: 0,
+      };
+    },
   };
   // The placed box the render hook carries for t1 (right anchor, the
   // settings default): nameWidth 64, nameHeight 20, gap 4. A widget drawn
@@ -740,23 +793,25 @@ const root = path.join(__dirname, "..");
   // Before pointerdown the node ignores moves.
   node.fire("pointermove", { clientX: 500, clientY: 300 });
   assert.strictEqual(moveCalls.length, 0, "a move without a press must not report");
-  // Grab at (100, 80) inside the widget: the grab offset is (100-left, 80-top).
-  node.style.left = "0px";
-  node.style.top = "0px";
-  node.fire("pointerdown", { button: 0, pointerId: 1, clientX: 100, clientY: 80, preventDefault() {} });
-  // The widget follows the pointer minus the grab offset (no jump to the
-  // pointer): at client (300, 180) the top-left is (200, 100).
+  // HUD-4 correction 3: the widget is drawn at 289/348 (CSSOM-applied);
+  // the grab reads THAT place, not a style attribute (which the page's
+  // CSP would refuse and leave empty) and not the host origin.
+  node.style.left = "289px";
+  node.style.top = "348px";
+  node.fire("pointerdown", { button: 0, pointerId: 1, clientX: 339, clientY: 378, preventDefault() {} });
+  // The widget follows the pointer minus the grab offset (grab offset
+  // 50/30): at client (300, 180) the top-left is (250, 150).
   node.fire("pointermove", { clientX: 300, clientY: 180 });
-  assert.strictEqual(node.style.left, "200px");
-  assert.strictEqual(node.style.top, "100px");
-  // Drop at client (400, 240): the widget top-left is (300, 160); the
+  assert.strictEqual(node.style.left, "250px");
+  assert.strictEqual(node.style.top, "150px");
+  // Drop at client (400, 240): the widget top-left is (350, 210); the
   // reported position is the anchor point that placement consumes, NOT the
-  // raw pointer position: (300+64+4)/1000 = 0.368, (160+10)/600 = 0.28333.
+  // raw pointer position: (350+64+4)/1000 = 0.418, (210+10)/600 = 11/30.
   node.fire("pointerup", { clientX: 400, clientY: 240 });
   assert.strictEqual(moveCalls.length, 1, "the drop must report exactly one position");
   assert.strictEqual(moveCalls[0].id, "t1");
-  assert.ok(Math.abs(moveCalls[0].x - 0.368) < 1e-9, "the drop must report the anchor-point fraction (x)");
-  assert.ok(Math.abs(moveCalls[0].y - (170 / 600)) < 1e-9, "the drop must report the anchor-point fraction (y)");
+  assert.ok(Math.abs(moveCalls[0].x - 0.418) < 1e-9, "the drop must report the anchor-point fraction (x)");
+  assert.ok(Math.abs(moveCalls[0].y - (11 / 30)) < 1e-9, "the drop must report the anchor-point fraction (y)");
   // A right-button press never starts a drag.
   node.fire("pointerdown", { button: 2, pointerId: 1, clientX: 0, clientY: 0, preventDefault() {} });
   node.fire("pointerup", { clientX: 900, clientY: 500 });
@@ -799,13 +854,32 @@ const root = path.join(__dirname, "..");
   // anchor). This is the exact scenario the review measured (SynthPilotA at
   // left 289/top 348 dropped at 700/400: the old code jumped to about
   // 605/390; the fix must keep 700/400).
+  // HUD-4 correction 3: the repaint's position is read through the CSSOM
+  // (what the browser actually draws on a style-src 'self' page), not
+  // through an inline style attribute the browser would refuse.
   {
+    function fakeNode(id) {
+      return {
+        id,
+        style: {},
+        listeners: {},
+        addEventListener(type, cb) { (this.listeners[type] = this.listeners[type] || []).push(cb); },
+        querySelectorAll() { return []; },
+      };
+    }
+    const nodes = new Map();
     const layer = {
       innerHTML: "",
       parentNode: null,
       className: "",
       appendChild() {},
-      querySelectorAll() { return []; },
+      querySelectorAll(sel) {
+        const m = /^\.sou-tag\[data-id="(.*)"\]$/.exec(sel);
+        if (!m) return [];
+        if (layer.innerHTML.indexOf('data-id="' + m[1] + '"') === -1) return [];
+        if (!nodes.has(m[1])) nodes.set(m[1], fakeNode(m[1]));
+        return [nodes.get(m[1])];
+      },
     };
     const stage = { ownerDocument: { createElement: () => layer }, appendChild() {} };
     const inst = ui.create();
@@ -813,8 +887,11 @@ const root = path.join(__dirname, "..");
     // default right anchor draws it near left 289/top 348 on 1920x1080).
     const startTags = [{ id: "sample-synthpilota", display: "SynthPilotA", x: 0.3, y: 0.35, lines: [] }];
     inst.render(stage, { mode: "interact", tags: startTags }, HOST, { anchor: "right", gapPx: 4 });
-    const drawn0 = /data-id="sample-synthpilota"[^>]*style="left:(\d+)px;top:(\d+)px"/.exec(layer.innerHTML);
-    assert.ok(drawn0, "the widget must be drawn before the drag");
+    // The markup carries no style attribute (the browser would refuse it
+    // on this page); the drawn place is the CSSOM-applied box.
+    assert.ok(layer.innerHTML.indexOf("style=") === -1, "no inline style attributes (style-src 'self' refuses them)");
+    const node0 = layer.querySelectorAll('.sou-tag[data-id="sample-synthpilota"]')[0];
+    assert.ok(node0 && node0.style, "the drawn tag node must exist with a CSSOM surface");
     // The drag preview: pointer grabs the widget at (100, 60) inside it and
     // moves to client (700, 400); the top-left lands at (600, 340).
     const grabDX = 100;
@@ -827,16 +904,17 @@ const root = path.join(__dirname, "..");
     // overlay.js reportDrop does with the entry the render hook carries).
     const placed0 = ui.layoutTag(ui.normalizeTag(startTags[0]), HOST, { anchor: "right", gapPx: 4 });
     const reported = ui.positionForTopLeft(placed0, HOST, previewLeft, previewTop);
-    // Store it, then repaint: the drawn top-left must be the preview place.
+    // Store it, then repaint: the CSSOM-drawn top-left must be the preview
+    // place (the module applies every placed box through the CSSOM).
     inst.render(stage, { mode: "interact", tags: startTags }, HOST, {
       anchor: "right",
       gapPx: 4,
       overrides: { "sample-synthpilota": { x: reported.x, y: reported.y } },
     });
-    const drawn1 = /data-id="sample-synthpilota"[^>]*style="left:(\d+)px;top:(\d+)px"/.exec(layer.innerHTML);
-    assert.ok(drawn1, "the widget must be drawn after the drop");
-    assert.strictEqual(Number(drawn1[1]), previewLeft, "the repaint must draw the drop place (left)");
-    assert.strictEqual(Number(drawn1[2]), previewTop, "the repaint must draw the drop place (top)");
+    const drawn1 = layer.querySelectorAll('.sou-tag[data-id="sample-synthpilota"]')[0];
+    assert.ok(drawn1 && drawn1.style, "the widget node must survive the repaint");
+    assert.strictEqual(drawn1.style.left, previewLeft + "px", "the CSSOM-drawn place must be the drop place (left)");
+    assert.strictEqual(drawn1.style.top, previewTop + "px", "the CSSOM-drawn place must be the drop place (top)");
     // The old defect in one number: the raw pointer fraction would jump the
     // widget by the anchor offset (nameWidth + gap) instead of keeping it.
     const rawPointer = { x: dropClient.x / HOST.width, y: dropClient.y / HOST.height };
@@ -845,10 +923,76 @@ const root = path.join(__dirname, "..");
       gapPx: 4,
       overrides: { "sample-synthpilota": rawPointer },
     });
-    const drawn2 = /data-id="sample-synthpilota"[^>]*style="left:(\d+)px;top:(\d+)px"/.exec(layer.innerHTML);
-    assert.ok(Number(drawn2[1]) !== previewLeft, "the raw pointer position must NOT be the stored position (the review defect)");
-    console.log("drop round trip: the widget stays at the drop place: ok");
+    const drawn2 = layer.querySelectorAll('.sou-tag[data-id="sample-synthpilota"]')[0];
+    assert.ok(Number(parseFloat(drawn2.style.left)) !== previewLeft, "the raw pointer position must NOT be the stored position (the review defect)");
+    console.log("drop round trip: the widget stays at the drop place (CSSOM): ok");
   }
+}
+
+// --- HUD-4 correction 3: CSP-safe placement (the review's visible-box
+// defect: style-src 'self' refuses inline style attributes, so the drawn
+// widget must reach its stored place through the CSSOM, and the grab
+// offset must read the place that is actually drawn) ---
+{
+  const ui = require(path.join(root, "packages", "sentry-overlay-ui", "sentry-overlay-ui.js"));
+
+  // (a) The markup carries no style attribute in either mode (the browser
+  // would refuse it on the overlay page and the plate would sit at 0/0).
+  function fakeLayer() {
+    const layer = {
+      innerHTML: "",
+      parentNode: null,
+      className: "",
+      appendChild() {},
+      querySelectorAll() { return []; },
+    };
+    return { layer, stage: { ownerDocument: { createElement: () => layer }, appendChild() {} } };
+  }
+  {
+    const { layer, stage } = fakeLayer();
+    const inst = ui.create();
+    inst.render(stage, { mode: "interact", tags: [{ id: "t1", display: "SynthPilotA", x: 0.5, y: 0.5 }] }, { width: 1000, height: 600 }, {});
+    assert.ok(layer.innerHTML.indexOf("style=") === -1, "interact-mode markup must carry no style attribute");
+    assert.ok(layer.innerHTML.indexOf('data-id="t1"') !== -1, "the tag must still be drawn");
+    assert.ok(layer.innerHTML.indexOf('data-draggable="1"') !== -1, "interact-mode tags stay draggable");
+  }
+  {
+    const { layer, stage } = fakeLayer();
+    const inst = ui.create();
+    inst.render(stage, { mode: "play", tags: [{ id: "t1", display: "SynthPilotA", x: 0.5, y: 0.5 }] }, { width: 1000, height: 600 }, {});
+    assert.ok(layer.innerHTML.indexOf("style=") === -1, "play-mode markup must carry no style attribute");
+  }
+  console.log("markup carries no style attribute: ok");
+
+  // (b) The default applier writes the placed box through the CSSOM: the
+  // drawn place is node.style, not an attribute. placeTagNode is pure and
+  // the render applies it to every drawn tag (proven with the cfg seam
+  // above; here the applier itself).
+  {
+    const node = {
+      style: {},
+      querySelectorAll() {
+        return [{
+          style: {},
+          getAttribute: (name) => (name === "data-left" ? "12" : name === "data-top" ? "34" : "56"),
+        }];
+      },
+    };
+    assert.strictEqual(ui.placeTagNode(node, { left: 100, top: 200 }), true);
+    assert.strictEqual(node.style.left, "100px");
+    assert.strictEqual(node.style.top, "200px");
+    console.log("placeTagNode: CSSOM write: ok");
+  }
+
+  // (c) The overlay page keeps style-src 'self' (the constraint the fix
+  // must respect) and the module README documents it.
+  {
+    const html = fs.readFileSync(path.join(root, "src", "renderer", "overlay.html"), "utf8");
+    assert.ok(/style-src 'self'/.test(html), "overlay.html must keep style-src 'self'");
+    const readme = fs.readFileSync(path.join(root, "packages", "sentry-overlay-ui", "README.md"), "utf8");
+    assert.ok(readme.includes("style-src 'self'"), "the module README must document the CSP-safe placement");
+  }
+  console.log("CSP-safe placement gate: ok");
 }
 
 console.log("# done test_hud4_interact_mode.js");
