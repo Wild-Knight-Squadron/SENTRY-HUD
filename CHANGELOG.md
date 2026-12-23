@@ -6,6 +6,11 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Filtered contact list Remove button.** Clicking Remove on a filter row now removes that row. The button previously had no effect.
+
+
 ### Added
 
 - **HUD-8: filtered contact lists** (ticket 1419). Filter player contacts
