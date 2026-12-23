@@ -19,7 +19,7 @@
 })(globalThis, function () {
   const METHOD_NONE = "***";
   const METHOD_NAVCOM = "navcom-id";
-  const METHOD_API_KEY = "***";
+  const METHOD_API_KEY = "api-key";
 
   // Normalize a renderer-safe account payload. Anything unexpected is
   // signed-out (the safe default: public lookups only).

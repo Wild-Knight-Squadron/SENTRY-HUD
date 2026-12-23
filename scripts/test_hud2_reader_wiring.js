@@ -48,6 +48,9 @@ const root = path.join(__dirname, "..");
     },
     console,
   };
+  // HUD-5: overlay.js reads the account status model from the global
+  // SentryHudAuth UMD module (loaded by overlay.html before it).
+  sandbox.SentryHudAuth = require(path.join(root, "src", "renderer", "auth-state.js"));
   vm.createContext(sandbox);
   vm.runInContext(overlaySrc, sandbox);
   // Initial paint: empty payload.
@@ -71,7 +74,7 @@ const root = path.join(__dirname, "..");
 }
 
 // --- preload bridge: onTags on hud:tags + onWidgetSettings (HUD-3) +
-//     onMode/exitInteract (HUD-4) only ---
+//     onMode/exitInteract (HUD-4) + onAccount (HUD-5) only ---
 {
   const preloadSrc = fs.readFileSync(path.join(root, "src", "preload", "overlay-preload.js"), "utf8");
   let exposed = null;
@@ -96,8 +99,9 @@ const root = path.join(__dirname, "..");
   vm.runInContext(preloadSrc, sandbox);
   assert.ok(exposed && exposed.key === "sentryHud");
   // HUD-3 added onWidgetSettings (hud:widget-settings); HUD-4 added
-  // onMode (hud:mode) + exitInteract (hud:exit-interact) alongside onTags.
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract"]);
+  // onMode (hud:mode) + exitInteract (hud:exit-interact) alongside onTags;
+  // HUD-5 added onAccount (hud:account, read-only status).
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "onAccount"]);
   // The onTags callback registers exactly one listener, on hud:tags.
   assert.deepStrictEqual(channels, []); // nothing registers until onTags runs
   exposed.api.onTags(() => {});
@@ -110,6 +114,9 @@ const root = path.join(__dirname, "..");
   // HUD-4: the exit action invokes exactly the exit channel.
   exposed.api.exitInteract();
   assert.deepStrictEqual(invokes, ["hud:exit-interact"]);
+  // HUD-5: the account callback registers on hud:account (read-only).
+  exposed.api.onAccount(() => {});
+  assert.deepStrictEqual(channels, ["hud:tags", "hud:widget-settings", "hud:mode", "hud:account"]);
   console.log("overlay-preload.js: narrow bridge: ok");
 }
 

@@ -371,6 +371,7 @@ module.exports = {
   pickupFromDoneUrl,
   pickupRedeemUrl,
   meUrl,
+  redeemPickup,
   safeVerificationUrl,
   startDeviceLogin,
   startDeviceLoginWithRetry,

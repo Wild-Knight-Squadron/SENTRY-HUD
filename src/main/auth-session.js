@@ -29,7 +29,7 @@
 const AUTH_KEY = "***";
 const METHOD_NONE = "none";
 const METHOD_NAVCOM = "navcom-id";
-const METHOD_API_KEY = "***";
+const METHOD_API_KEY = "api-key";
 
 const HANDLE_RE = /^[A-Za-z0-9_.-]{2,48}$/;
 const API_KEY_RE = /^[A-Za-z0-9_.-]{16,128}$/;

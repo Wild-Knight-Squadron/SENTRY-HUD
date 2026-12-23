@@ -81,7 +81,7 @@
 
   // --- HUD-5: Account section (ticket 1416) ---
   function bindAccount() {
-    statusEl = document.getElementById("account-status");
+    const accountStatusEl = document.getElementById("account-status");
     const navcomBtn = document.getElementById("account-navcom");
     const apiKeyBtn = document.getElementById("account-api-key-go");
     const apiKeyInput = document.getElementById("account-api-key");
@@ -90,7 +90,7 @@
     const deviceRow = document.getElementById("account-device");
     const deviceCode = document.getElementById("account-device-code");
     const errorEl = document.getElementById("account-error");
-    if (!statusEl && !navcomBtn) return false;
+    if (!accountStatusEl && !navcomBtn) return false;
 
     const auth = window.SentryHudAuth && typeof window.SentryHudAuth.normalizeAccount === "function"
       ? window.SentryHudAuth
@@ -111,8 +111,8 @@
 
     function applyAccount(payload) {
       const a = auth.normalizeAccount(payload);
-      if (statusEl) {
-        statusEl.textContent = auth.statusText(a);
+      if (accountStatusEl) {
+        accountStatusEl.textContent = auth.statusText(a);
       }
       const vis = auth.methodVisibility(a);
       if (navcomBtn) navcomBtn.hidden = busy || !vis.navcom;
