@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="settings.css">
 </head>
 <body>
+  <script src="settings.js"></script>
   <main class="panel">
     <h1>SENTRY-HUD</h1>
     <p class="tagline">Lightweight SENTRY heads-up display for Star Citizen player lookups.</p>
@@ -18,6 +19,11 @@
         <li>HUD-1 scaffold: app shell only. Name reading, lookups, contacts and
           reputation arrive in later build steps.</li>
       </ul>
+    </section>
+    <section>
+      <h2>Name reader</h2>
+      <p id="reader-status" role="status">Reader state unknown.</p>
+      <p id="reader-notice" class="notice" role="alert" hidden></p>
     </section>
     <section>
       <h2>Mode</h2>

@@ -177,17 +177,15 @@ async function testReaderCaptureRound() {
         assert.strictEqual(sourceId, "window:9");
         return { bytes: frameBytes, width: 64, height: 64 };
       },
-      irisReader: {
-        loaded: false,
-        load: async function () { this.loaded = true; },
-        detectAndRead: async (_bytes, w, h) => ({
-          type: "result",
-          items: [{ name: "SynthPilotA", x: w / 2, y: h / 2, w: 8, h: 2 }],
-        }),
-      },
+      irisReader: null,
     },
     defaultGrabSourceFrame: null,
     desktopCapturer: null,
+    path: path,
+    fs: fs,
+    __dirname: path.join(__dirname, "..", "src", "main"),
+    requireIrisReaderModule: () => require(path.join(__dirname, "..", "src", "renderer", "iris-reader", "iris-reader.js")),
+    IRIS_WASM_PATH: path.join(__dirname, "..", "src", "renderer", "iris-reader", "iris.wasm"),
     Promise,
     Math,
     console,

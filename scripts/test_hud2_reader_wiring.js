@@ -131,6 +131,10 @@ const root = path.join(__dirname, "..");
     capturePolicy,
     captureLib: require(path.join(root, "src", "main", "capture-round.js")),
     desktopCapturer: null,
+    controlWindow: null,
+    path: require("path"),
+    fs: require("fs"),
+    __dirname: path.join(root, "src", "main"),
     setInterval: () => 1, // never actually fire in the test
     clearInterval: () => {},
     Math,

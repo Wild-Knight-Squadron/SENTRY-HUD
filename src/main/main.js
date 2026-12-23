@@ -25,13 +25,14 @@
 "use strict";
 
 const { app, BrowserWindow, screen, desktopCapturer, ipcMain } = require("electron");
+const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
 const {
   isStarCitizenWindow,
   overlayBoundsForGameRect,
   overlayVisible,
-  parseWmctrlStackOrder,
+  parseXpropStackOrder,
   gameWindowIsFrontmost,
 } = require("./game-window");
 const {
@@ -49,12 +50,17 @@ const captureLib = require("./capture-round");
 
 const FOLLOW_POLL_MS = 1500;
 const READER_POLL_MS = 250;
+// The overlay window's title, as reported by wmctrl/xprop. The overlay is
+// always-on-top over the game window by design, so it is ignored when
+// deciding whether the game window is in front.
+const OVERLAY_WINDOW_TITLE = "SENTRY-HUD Overlay";
 
 let controlWindow = null;
 let overlayWindow = null;
 let hudMode = MODE_PLAY;
 let followTimer = null;
 let gameFound = false;
+let lastRows = [];
 
 // --- HUD-2 reader state (ticket 1413) ---
 let readerEnabled = false;          // the user turned reading on
@@ -92,6 +98,7 @@ function createControlWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
+      preload: path.join(__dirname, "..", "preload", "control-preload.js"),
     },
   });
   controlWindow.loadFile(rendererPath("settings.html"));
@@ -119,6 +126,7 @@ function createOverlayWindow() {
     show: false,
     hasShadow: false,
     alwaysOnTop: true,
+    title: OVERLAY_WINDOW_TITLE,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -157,16 +165,6 @@ function runTool(tool, args) {
 
 function listWindows() {
   return runTool("wmctrl", ["-l", "-G", "-x"]);
-}
-
-// Desktop stack order (frontmost first) from the same wmctrl -l output the
-// follow poll already uses. Returns null when wmctrl is unavailable (an
-// unproven stack is never "in front"); otherwise the ordered id list.
-function listStackOrder() {
-  return listWindows().then((out) => {
-    if (out == null) return null;
-    return parseWmctrlStackOrder(out);
-  });
 }
 
 // Parse one wmctrl line: id desktop x y w h WM_CLASS title (state column
@@ -232,6 +230,7 @@ function findGameWindow() {
   return listWindows().then((out) => {
     if (out == null) return null;
     const rows = out.split(/\r?\n/).map(parseWmctrlLine).filter(Boolean);
+    lastRows = rows;
     // Prefer a process-name match via xprop is not available here; the
     // window class SDL_app plus an executable-style class is the signal.
     const match = rows.find((row) => isStarCitizenWindow({
@@ -242,13 +241,40 @@ function findGameWindow() {
   });
 }
 
-// Frontmost verdict from the desktop stack order: the game window must be
-// the first (frontmost) window row. An unavailable wmctrl or an unreadable
-// stack is NOT in front (reading pauses rather than guessing).
+// Frontmost verdict from the desktop stack order. The stacking order comes
+// from xprop _NET_CLIENT_LIST_STACKING (the window manager's real stacking
+// order, frontmost first); when xprop is unavailable the wmctrl list order
+// is the best-effort fallback. The SENTRY-HUD overlay window itself is
+// ignored: it sits over the game window by design and must never make the
+// game look "not in front". An unproven stack is never "in front".
+function listXpropStackOrder() {
+  return runTool("xprop", ["-root", "_NET_CLIENT_LIST_STACKING"]).then((out) => {
+    if (out == null) return null;
+    const ids = parseXpropStackOrder(out);
+    return ids.length > 0 ? ids : null;
+  });
+}
+
+// Window ids to ignore in the frontmost check: our own overlay window, found
+// by its title among the last wmctrl rows.
+function overlayIgnoreIds() {
+  const ids = [];
+  for (const row of lastRows || []) {
+    const title = String((row && row.title) || "");
+    if (row && row.id && title === OVERLAY_WINDOW_TITLE) ids.push(String(row.id));
+  }
+  return ids;
+}
+
 function readGameFrontness() {
-  return listStackOrder().then((stack) => {
-    if (!stack || !lastGameRow) return false;
-    return gameWindowIsFrontmost(stack, lastGameRow.id);
+  if (!lastGameRow || !lastGameRow.id) return Promise.resolve(false);
+  const ignoreIds = overlayIgnoreIds();
+  return listXpropStackOrder().then((stack) => {
+    const order = Array.isArray(stack) && stack.length > 0
+      ? stack
+      : (lastRows || []).map((row) => (row && row.id ? String(row.id) : "")).filter((id) => id !== "");
+    if (order.length === 0) return false;
+    return gameWindowIsFrontmost(order, lastGameRow.id, ignoreIds);
   });
 }
 
@@ -320,11 +346,35 @@ function pushTagsToOverlay(tags) {
   overlayWindow.webContents.send("hud:tags", { tags: lastTags });
 }
 
+// Push the reader state (including the exclusive-fullscreen notice) to the
+// control window so its status panel can show it. Never throws.
+function pushReaderState() {
+  if (typeof controlWindow === "undefined" || !controlWindow || controlWindow.isDestroyed()) return;
+  controlWindow.webContents.send("hud:reader-state", {
+    readerEnabled,
+    readerUnloaded,
+    delayMs: readerDelayMs,
+    state: readerCaptureState,
+    notice: readerFullscreenNotice,
+  });
+}
+
 function unloadReader() {
   readerUnloaded = true;
   readerSourceId = null;
+  stopIrisReaderInstance();
   supervisor.reset();
   pushTagsToOverlay([]);
+}
+
+// Stop the loaded IRIS wasm instance (if any). Guarded with typeof so vm
+// slices of the reader block run without the capture block's declarations.
+function stopIrisReaderInstance() {
+  if (typeof captureDeps === "undefined" || !captureDeps) return;
+  const reader = captureDeps.irisReader;
+  if (reader && typeof reader.stop === "function") {
+    try { reader.stop(); } catch (err) { /* already stopped */ }
+  }
 }
 
 // One capture/confirm round. frameBytes: raw RGB24 of the game window | null
@@ -342,53 +392,119 @@ function readerRound(frameBytes, reply, frame) {
 // One capture round: list desktop-capturer sources, pick the Star Citizen
 // window source (never the whole desktop; the policy rejects screen: rows),
 // grab that window's frame, read it with the IRIS reader when the wasm
-// artifact is built, and feed the supervisor. The Electron surface
-// (desktopCapturer), the frame-grab function and the reader factory are
-// injected (captureLib.deps), so unit tests drive this with synthetic
-// sources and frames.
+// artifact is built, and feed the supervisor.
+//
+// The frame grab runs in a hidden capture-host window: getUserMedia and
+// OffscreenCanvas are RENDERER APIs, so the main process asks the capture
+// host (a real renderer with a DOM) for the frame and receives a
+// JSON-stringified { width, height, data(base64 RGB24) }. The Electron
+// surface (desktopCapturer), the frame-grab function and the reader factory
+// are injected (captureDeps), so unit tests drive this with synthetic
+// sources and frames; the production defaultGrabSourceFrame below is the
+// real main-process path and is exercised by its own test.
 
-// Default frame grab for production: getUserMedia on the game window source
-// id, drawn to an OffscreenCanvas, decoded to raw RGB24. Returns
-// { bytes, width, height } or null. Never used by unit tests (they inject
-// grabSourceFrame).
+let captureHostWindow = null;
+let captureHostReady = null;
+
+// Create (or reuse) the hidden capture-host window and resolve once its
+// page has loaded. The window is never shown.
+function ensureCaptureHostReady() {
+  if (captureHostWindow && !captureHostWindow.isDestroyed()) {
+    return captureHostReady
+      ? captureHostReady.then(() => (captureHostWindow && !captureHostWindow.isDestroyed() ? captureHostWindow : null))
+      : Promise.resolve(captureHostWindow);
+  }
+  captureHostWindow = new BrowserWindow({
+    width: 640,
+    height: 360,
+    show: false,
+    skipTaskbar: true,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  captureHostReady = new Promise((resolve) => {
+    captureHostWindow.webContents.once("did-finish-load", () => resolve());
+  });
+  captureHostWindow.loadFile(rendererPath("capture-host.html"));
+  captureHostWindow.on("closed", () => {
+    captureHostWindow = null;
+    captureHostReady = null;
+  });
+  return captureHostReady.then(() => (captureHostWindow && !captureHostWindow.isDestroyed() ? captureHostWindow : null));
+}
+
+// Default frame grab for production: ask the capture-host window to run
+// getUserMedia on the game window source id, draw the video to an
+// OffscreenCanvas and return RGB24 bytes as base64; decode them here.
+// Returns { bytes, width, height } or null (pause path, never a throw).
 async function defaultGrabSourceFrame(opts) {
   const o = opts && typeof opts === "object" ? opts : {};
   const sourceId = String(o.sourceId || "");
-  if (!sourceId || typeof navigator === "undefined" || !navigator.mediaDevices) return null;
-  let stream = null;
+  if (!sourceId) return null;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { mandatory: { chromeMediaSource: "desktop", chromeMediaSourceId: sourceId } },
-    });
-    const track = stream.getVideoTracks()[0];
-    if (!track) return null;
-    if (typeof OffscreenCanvas === "undefined") return null;
-    const video = document.createElement("video");
-    video.srcObject = stream;
-    await video.play();
-    const canvas = new OffscreenCanvas(video.videoWidth, video.videoHeight);
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.drawImage(video, 0, 0);
-    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    const bytes = new Uint8Array(canvas.width * canvas.height * 3);
-    for (let i = 0; i < bytes.length; i += 3) {
-      const j = (i / 3) * 4;
-      bytes[i] = data[j];
-      bytes[i + 1] = data[j + 1];
-      bytes[i + 2] = data[j + 2];
-    }
-    return { bytes, width: canvas.width, height: canvas.height };
+    const win = await ensureCaptureHostReady();
+    if (!win) return null;
+    const raw = await win.webContents.executeJavaScript(
+      "window.__sentryGrabFrame(" + JSON.stringify(sourceId) + ")", true);
+    if (typeof raw !== "string" || raw === "") return null;
+    const parsed = JSON.parse(raw);
+    const width = Number(parsed && parsed.width);
+    const height = Number(parsed && parsed.height);
+    const b64 = String((parsed && parsed.data) || "");
+    if (!Number.isFinite(width) || width <= 0) return null;
+    if (!Number.isFinite(height) || height <= 0) return null;
+    if (!b64) return null;
+    const bytes = new Uint8Array(Buffer.from(b64, "base64"));
+    if (bytes.length !== width * height * 3) return null;
+    return { bytes, width, height };
   } catch (err) {
     return null;
-  } finally {
-    if (stream) {
-      for (const track of stream.getTracks()) {
-        try { track.stop(); } catch (e) { /* already stopped */ }
-      }
-    }
   }
+}
+
+const IRIS_WASM_PATH = path.join(__dirname, "..", "renderer", "iris-reader", "iris.wasm");
+
+// The ported IRIS reader module (src/renderer/iris-reader/). Kept behind a
+// function so a unit test can stub the module without touching require.
+function requireIrisReaderModule() {
+  return require("../renderer/iris-reader/iris-reader.js");
+}
+
+// Load the ported IRIS reader the FIRST time a frame is needed: the wasm
+// artifact is a build product (native/iris-wasm/build.sh, git-ignored), so
+// until it exists reading stays on the pause path. Returns the reader
+// adapter or null; never throws. The adapter is assigned to
+// captureDeps.irisReader so the round driver and the unload path share it.
+function ensureIrisReader() {
+  if (captureDeps.irisReader) return captureDeps.irisReader;
+  let hasWasm = false;
+  try { hasWasm = fs.existsSync(IRIS_WASM_PATH); } catch (err) { hasWasm = false; }
+  if (!hasWasm) return null;
+  let mod = null;
+  try { mod = requireIrisReaderModule(); } catch (err) { return null; }
+  const Ctor = mod && mod.IrisReader;
+  if (typeof Ctor !== "function") return null;
+  let instance = null;
+  try { instance = new Ctor(); } catch (err) { return null; }
+  captureDeps.irisReader = {
+    get loaded() { return Boolean(instance && instance.running); },
+    async load() {
+      if (instance && !instance.running) await instance.start();
+    },
+    async detectAndRead(bytes, width, height) {
+      if (!instance) throw new Error("iris-reader: not loaded");
+      return instance.readFrame(bytes, width, height, height);
+    },
+    stop() {
+      if (instance) {
+        try { instance.stop(); } catch (err) { /* already stopped */ }
+      }
+    },
+  };
+  return captureDeps.irisReader;
 }
 
 // Injected-capture deps. Tests replace desktopCapturer / grabSourceFrame /
@@ -396,7 +512,7 @@ async function defaultGrabSourceFrame(opts) {
 const captureDeps = {
   desktopCapturer: typeof desktopCapturer !== "undefined" ? desktopCapturer : null,
   grabSourceFrame: defaultGrabSourceFrame,
-  irisReader: null, // lazily loaded when native/iris-wasm/iris.wasm exists
+  irisReader: null, // lazily loaded by ensureIrisReader when iris.wasm exists
 };
 
 async function readerCaptureRound() {
@@ -414,15 +530,17 @@ async function readerCaptureRound() {
     grabSourceFrame: captureDeps.grabSourceFrame,
   });
   let reply = null;
-  const reader = captureDeps.irisReader;
-  if (frame && reader && typeof reader.load === "function" && typeof reader.detectAndRead === "function") {
-    try {
-      if (!reader.loaded) await reader.load();
-      reply = await reader.detectAndRead(frame.bytes, frame.width, frame.height);
-    } catch (err) {
-      // A reader load failure keeps the pipeline on the pause path (never a
-      // crash): the next round tries again.
-      reply = null;
+  if (frame) {
+    const reader = ensureIrisReader();
+    if (reader && typeof reader.load === "function" && typeof reader.detectAndRead === "function") {
+      try {
+        if (!reader.loaded) await reader.load();
+        reply = await reader.detectAndRead(frame.bytes, frame.width, frame.height);
+      } catch (err) {
+        // A reader load failure keeps the pipeline on the pause path (never a
+        // crash): the next round tries again.
+        reply = null;
+      }
     }
   }
   readerRound(frame ? frame.bytes : null, reply, frame ? { width: frame.width, height: frame.height } : null);
@@ -476,6 +594,7 @@ function syncReaderState(facts) {
     stopReaderRounds();
     if (!readerUnloaded) unloadReader();
   }
+  pushReaderState();
   return decision;
 }
 
@@ -532,6 +651,9 @@ module.exports = {
     syncReaderState,
     readerCaptureRound,
     readGameFrontness,
+    defaultGrabSourceFrame,
+    ensureIrisReader,
+    pushReaderState,
     capturePolicy,
     createReaderSupervisor,
     captureLib,

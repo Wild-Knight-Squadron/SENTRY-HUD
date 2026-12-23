@@ -86,15 +86,29 @@ function normalizeWindowId(value) {
   return "";
 }
 
-// True when the game window is the frontmost window in the desktop stack.
-// stackOrder: array of ids, frontmost first. gameWindowId: number or string.
-// Junk ids or stacks return false (an unproven "in front" is not in front).
-function gameWindowIsFrontmost(stackOrderIds, gameWindowId) {
+// True when the game window is the frontmost window in the desktop stack,
+// ignoring windows in ignoreIds (the always-on-top SENTRY-HUD overlay sits
+// above the game window by design and must never make the game look "not in
+// front"). stackOrder: array of ids, frontmost first. gameWindowId: number
+// or string. Junk ids or stacks return false (an unproven "in front" is not
+// in front).
+function gameWindowIsFrontmost(stackOrderIds, gameWindowId, ignoreIds) {
   if (!Array.isArray(stackOrderIds) || stackOrderIds.length === 0) return false;
   const wanted = normalizeWindowId(gameWindowId);
   if (!wanted) return false;
-  const frontmost = normalizeWindowId(stackOrderIds[0]);
-  return frontmost !== "" && frontmost === wanted;
+  const ignore = new Set();
+  if (Array.isArray(ignoreIds)) {
+    for (const raw of ignoreIds) {
+      const id = normalizeWindowId(raw);
+      if (id) ignore.add(id);
+    }
+  }
+  for (const raw of stackOrderIds) {
+    const id = normalizeWindowId(raw);
+    if (!id || ignore.has(id)) continue;
+    return id === wanted;
+  }
+  return false;
 }
 
 function isStarCitizenWindow(row) {
