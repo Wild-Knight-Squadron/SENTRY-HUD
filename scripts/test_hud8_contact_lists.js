@@ -504,6 +504,8 @@ async function testEditor() {
       set textContent(v) { this._text = String(v); this.children.length = 0; },
       get value() { return this._value; },
       set value(v) { this._value = String(v); },
+      set innerHTML(v) { if (v === "") this.children.length = 0; },
+      get innerHTML() { return ""; },
       appendChild(c) { this.children.push(c); return c; },
       addEventListener(type, cb) { (this.listeners[type] = this.listeners[type] || []).push(cb); },
       fire(type, event) { (this.listeners[type] || []).forEach((cb) => cb(event || {})); },
@@ -579,6 +581,16 @@ async function testEditor() {
   const editorIdx = htmlSrc.indexOf('<script src="contact-lists-editor.js">');
   const sectionIdx = htmlSrc.indexOf('id="lists-editor"');
   assert.ok(sectionIdx > 0 && editorIdx > sectionIdx, "the editor script must load after its section");
+  function collect(el, out) {
+    for (const c of el.children || []) { out.push(c); collect(c, out); }
+    return out;
+  }
+  const removeButtons = () => collect(bookEl, []).filter((e) => e.textContent === "Remove");
+  const beforeRemove = removeButtons().length;
+  assert.ok(beforeRemove >= 1, "a filter row must have a Remove button");
+  removeButtons()[0].fire("click");
+  assert.strictEqual(removeButtons().length, beforeRemove - 1, "Remove must drop that filter row");
+
   console.log("contact-lists-editor.js: editor load + save path: ok");
 }
 

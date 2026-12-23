@@ -104,7 +104,7 @@
 
   // --- the selected list's editor form ---
 
-  function fieldRow(rule, onChange) {
+  function fieldRow(rule, group, onChange) {
     const wrap = document.createElement("div");
     wrap.className = "cl-rule";
 
@@ -159,7 +159,7 @@
     del.className = "cl-remove";
     del.textContent = "Remove";
     del.addEventListener("click", () => {
-      rule.items = rule.items.filter((r) => r !== rule);
+      group.items = group.items.filter((r) => r !== rule);
       onChange();
       render();
     });
@@ -187,7 +187,7 @@
       if (item && Array.isArray(item.items)) {
         wrap.appendChild(groupEditor(item, depth + 1));
       } else {
-        wrap.appendChild(fieldRow(item, () => { /* value edits update in place */ }));
+        wrap.appendChild(fieldRow(item, group, () => { /* value edits update in place */ }));
       }
     }
 
