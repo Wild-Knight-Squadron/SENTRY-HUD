@@ -1,0 +1,98 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+# SENTRY-HUD usage
+
+A plain-words guide to using SENTRY-HUD. The app is a lightweight
+heads-up display for Star Citizen: it reads player names from the game
+window, looks them up on the public SENTRY API and draws each player's
+SENTRY data next to the name.
+
+## Starting the app
+
+Run the app from the repository root:
+
+```
+npm install
+npm start
+```
+
+The control/settings window opens on launch. The in-game overlay window
+stays hidden until a Star Citizen window is found; the overlay then follows
+that window.
+
+## Play mode and interact mode
+
+- **Play mode** is the default. The overlay is click-through (it never
+  takes the mouse) and draws name tags with SENTRY data next to each player
+  name. The filtered contact lists stay visible, dimmed and click-through.
+- **Interact mode** lets you arrange the overlay. Enter it with
+  Ctrl+Shift+S (or the "Toggle interact mode" button in the control
+  window) and leave it with Esc or the Done button on the overlay. In
+  interact mode the overlay takes the mouse, shows the grid and the
+  "Interact mode" badge, and lets you move and arrange the contacts
+  widgets and the filtered contact lists.
+
+## Name tags and contacts widgets
+
+Confirmed reader names are looked up publicly (no sign-in) and shown as
+info lines next to each name. The control window's "Contacts widgets"
+section picks which public fields appear on the tag (layout, anchor, gap
+and the shown fields). Changes apply immediately.
+
+## Sign-in (optional)
+
+Public lookups need no sign-in. The "Account" section offers two optional
+sign-in methods:
+
+- **NAVCOM-ID** starts a device-code sign-in: a user code and a
+  verification address are shown while the flow runs; approve it in your
+  browser.
+- **SENTRY-API key** checks a pasted key once.
+
+Sign-out clears the session. The credential never appears in the overlay or
+any log; the renderer only ever sees a safe account status.
+
+## Reputation reports
+
+Signed in with a NAVCOM-ID session, you can add a public reputation report
+for a confirmed contact: the overlay's "Add reputation report" action
+(interact mode) opens the report form. Reports carry a reputation value and
+conduct / playstyle tags. The public reputation view may be unavailable for
+some players; the app shows an explicit "Reputation not available yet"
+state and keeps the other filters working.
+
+## Citizen and org lookups
+
+The overlay's "Look up citizen / org" action (interact mode) opens the
+lookup window: search, or look up a handle / organization SID directly.
+Results can be added to your local contacts. All lookups are public; the
+renderer does no network of its own.
+
+## Filtered contact lists
+
+Build filtered lists of player contacts by **org, reputation, conduct,
+playstyle reports and handle** in the control window's "Filtered contact
+lists" section:
+
+- **Add list** creates a new list; pick it in the list picker to edit its
+  name, its filter rules, the fields shown on each row and whether it is
+  shown in the overlay.
+- **Filters** match all or any rules over the row fields. Reputation,
+  conduct and playstyle filters use the public reputation view when it is
+  available and show the "Reputation not available yet" state otherwise,
+  without breaking the other filters.
+- **Include / exclude by other lists** is the cross-view rule: a list can
+  include or exclude the players that are on **one other list**, or on
+  **all other lists**. The rule is evaluated against the other lists' own
+  rules, so lists can reference each other without recursing (cycle-safe).
+- **Save lists** persists the whole book; **Refresh rows** rebuilds the
+  rows from your saved contacts.
+
+Shown lists appear in the overlay: arranged in interact mode, and visible
+but dimmed and click-through in play mode.
+
+## Privacy
+
+SENTRY-HUD reads no Star Citizen telemetry, never injects into the game,
+never reads game memory and never sends input to the game. The game is only
+located as a window to follow. Lookups are public and stored-data-only; no
+sign-in is required for the basic widgets.

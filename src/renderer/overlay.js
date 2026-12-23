@@ -75,6 +75,21 @@
   const grid = document.getElementById("hud-grid");
   const badge = document.getElementById("hud-mode-badge");
   const done = document.getElementById("hud-done");
+  // HUD-5: the account status chip (interact mode only, read-only).
+  const accountEl = document.getElementById("hud-account");
+  // HUD-6: the "Add reputation report" action (interact mode only).
+  const repOpenEl = document.getElementById("hud-rep-open");
+  // HUD-7 (ticket 1418): the "Look up citizen / org" action (interact mode
+  // only). It opens the lookup window (a step-4 auxiliary window, invisible
+  // outside interact mode) through the main process.
+  const lookupOpenEl = document.getElementById("hud-lookup-open");
+  // HUD-8 (ticket 1419): the filtered contact lists panel. The lists are
+  // arranged in interact mode; in play mode the list widgets stay visible
+  // and click-through (the main process owns the window state).
+  const listsPanelEl = document.getElementById("hud-lists");
+  // The last contact-lists payload from the main process (one entry per
+  // shown list: { id, name, selected, repUnavailable, fields, rows, total }).
+  let contactListsPayloadData = null;
 
   function hostSize() {
     return { width: window.innerWidth || 1, height: window.innerHeight || 1 };
@@ -224,6 +239,83 @@
     };
   }
 
+  // HUD-8: draw the filtered contact lists into the panel (interact mode
+  // only). Each shown list becomes one widget: the list name as the header
+  // and one row per matching player (handle + the picked fields). A list
+  // whose reputation filters cannot be answered yet shows the explicit
+  // "Reputation not available yet" state instead of rows; the other
+  // filters keep working. No inline style attributes anywhere (the CSP
+  // refuses them); placement is the CSS class default.
+  function renderContactLists() {
+    if (!listsPanelEl) return;
+    listsPanelEl.textContent = "";
+    const data = contactListsPayloadData;
+    const lists = data && Array.isArray(data.lists) ? data.lists : [];
+    for (const v of lists) {
+      if (!v || typeof v !== "object") continue;
+      const card = document.createElement("section");
+      card.className = "overlay-lists-card";
+      card.dataset.list = String(v.id == null ? "" : v.id);
+      if (v.selected) card.setAttribute("data-selected", "1");
+      const head = document.createElement("h3");
+      head.className = "overlay-lists-name";
+      head.textContent = String(v.name == null ? v.id : v.name);
+      card.appendChild(head);
+      if (v.repUnavailable) {
+        const note = document.createElement("p");
+        note.className = "overlay-lists-note";
+        note.textContent = "Reputation not available yet";
+        card.appendChild(note);
+      }
+      const ul = document.createElement("ul");
+      ul.className = "overlay-lists-rows";
+      const fields = Array.isArray(v.fields) ? v.fields : [];
+      const rows = Array.isArray(v.rows) ? v.rows : [];
+      for (const r of rows) {
+        if (!r || typeof r !== "object") continue;
+        const li = document.createElement("li");
+        li.className = "overlay-lists-row";
+        const nameEl = document.createElement("span");
+        nameEl.className = "overlay-lists-handle";
+        nameEl.textContent = String(r.name == null ? "" : r.name);
+        li.appendChild(nameEl);
+        const detail = [];
+        if (fields.indexOf("mainOrg") !== -1 && r.org) detail.push(String(r.org));
+        if (fields.indexOf("reputation") !== -1 && r.rep !== null && r.rep !== undefined) {
+          detail.push("Rep " + String(r.rep));
+        }
+        if (detail.length) {
+          const meta = document.createElement("span");
+          meta.className = "overlay-lists-meta";
+          meta.textContent = detail.join(" · ");
+          li.appendChild(meta);
+        }
+        ul.appendChild(li);
+      }
+      if (!rows.length && !v.repUnavailable) {
+        const li = document.createElement("li");
+        li.className = "overlay-lists-empty";
+        li.textContent = "No matching players yet.";
+        ul.appendChild(li);
+      }
+      card.appendChild(ul);
+      const count = document.createElement("p");
+      count.className = "overlay-lists-count";
+      const total = Number(v.total);
+      count.textContent = Number.isFinite(total) ? String(total) + " player" + (total === 1 ? "" : "s") : "";
+      card.appendChild(count);
+      listsPanelEl.appendChild(card);
+    }
+  }
+
+  // HUD-8: the main process pushes one payload per change (and on window
+  // load). Junk falls back to the empty state; the render never throws.
+  function applyContactLists(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    contactListsPayloadData = p;
+    renderContactLists();
+  }
+
   function repaint() {
     ui.render(stage, { mode: mode, tags: tags }, hostSize(), renderCfg());
   }
@@ -239,6 +331,19 @@
     if (grid) grid.hidden = !interact;
     if (badge) badge.hidden = !interact;
     if (done) done.hidden = !interact;
+    if (accountEl) accountEl.hidden = !interact || !accountSignedIn;
+    // HUD-6: the report action needs interact mode AND a confirmed contact
+    // tag to report on (the last ready tag).
+    if (repOpenEl) repOpenEl.hidden = !interact || !lastReportTarget;
+    // HUD-7: the lookup action needs interact mode only (a search or a
+    // direct handle/SID lookup needs no confirmed tag).
+    if (lookupOpenEl) lookupOpenEl.hidden = !interact;
+    // HUD-8: the filtered contact lists stay visible in BOTH modes: they
+    // are arranged (brighter, full opacity) in interact mode and stay
+    // visible but dimmed and click-through in play mode (the main process
+    // owns the window's click-through state). The panel is never hidden by
+    // the mode; only its look changes (see overlay.css body[data-mode]).
+    if (listsPanelEl) listsPanelEl.hidden = false;
   }
 
   // HUD-4: leave interact mode through the main process (the single entry
@@ -247,6 +352,43 @@
     if (mode !== "interact") return;
     if (window.sentryHud && typeof window.sentryHud.exitInteract === "function") {
       window.sentryHud.exitInteract().catch(() => { /* never throw in the UI */ });
+    }
+  }
+
+  // HUD-6: the contact the report action targets: the last tag whose
+  // lookup resolved (a confirmed citizen handle). Junk payloads never set
+  // it; a missing handle keeps the action hidden.
+  let lastReportTarget = null;
+
+  function updateReportTarget() {
+    let target = null;
+    for (let i = tags.length - 1; i >= 0; i -= 1) {
+      const t = tags[i];
+      if (t && t.state === "ready" && t.display) {
+        target = { type: "citizen", id: t.display, display: t.display };
+        break;
+      }
+    }
+    const changed = JSON.stringify(target) !== JSON.stringify(lastReportTarget);
+    lastReportTarget = target;
+    if (changed) applyChrome(mode);
+  }
+
+  // HUD-6: open the reputation report window through the main process (the
+  // window is a step-4 auxiliary window: invisible outside interact mode).
+  function openReport() {
+    if (!lastReportTarget) return;
+    if (window.sentryHud && typeof window.sentryHud.openReport === "function") {
+      window.sentryHud.openReport(lastReportTarget).catch(() => { /* never throw in the UI */ });
+    }
+  }
+
+  // HUD-7: open the citizen/org lookup window through the main process (the
+  // window is a step-4 auxiliary window: invisible outside interact mode).
+  function openLookup() {
+    if (mode !== "interact") return;
+    if (window.sentryHud && typeof window.sentryHud.openLookup === "function") {
+      window.sentryHud.openLookup().catch(() => { /* never throw in the UI */ });
     }
   }
 
@@ -275,6 +417,7 @@
           lines,
         };
       });
+    updateReportTarget();
     repaint();
   }
 
@@ -322,6 +465,22 @@
     repaint();
   }
 
+  // HUD-5: the account state from the main process. The chip is shown in
+  // interact mode only and carries the safe status text (never a token or
+  // key). Junk falls back to the signed-out text.
+  let accountSignedIn = false;
+  function applyAccount(payload) {
+    const auth = window.SentryHudAuth && typeof window.SentryHudAuth.normalizeAccount === "function"
+      ? window.SentryHudAuth
+      : null;
+    const a = auth ? auth.normalizeAccount(payload) : { signedIn: false, method: "none", handle: "" };
+    accountSignedIn = Boolean(a.signedIn);
+    if (accountEl) {
+      accountEl.textContent = auth ? auth.statusText(a) : "";
+    }
+    applyChrome(mode);
+  }
+
   if (window.sentryHud && typeof window.sentryHud.onTags === "function") {
     window.sentryHud.onTags(applyTagsPayload);
   }
@@ -331,10 +490,25 @@
   if (window.sentryHud && typeof window.sentryHud.onMode === "function") {
     window.sentryHud.onMode(applyMode);
   }
+  if (window.sentryHud && typeof window.sentryHud.onAccount === "function") {
+    window.sentryHud.onAccount(applyAccount);
+  }
+  // HUD-8: the filtered contact lists payload from the main process.
+  if (window.sentryHud && typeof window.sentryHud.onContactLists === "function") {
+    window.sentryHud.onContactLists(applyContactLists);
+  }
 
   // HUD-4: Done button and Esc leave interact mode (main-process entry).
   if (done && typeof done.addEventListener === "function") {
     done.addEventListener("click", exitInteract);
+  }
+  // HUD-6: the "Add reputation report" action opens the report window.
+  if (repOpenEl && typeof repOpenEl.addEventListener === "function") {
+    repOpenEl.addEventListener("click", openReport);
+  }
+  // HUD-7: the "Look up citizen / org" action opens the lookup window.
+  if (lookupOpenEl && typeof lookupOpenEl.addEventListener === "function") {
+    lookupOpenEl.addEventListener("click", openLookup);
   }
   if (typeof window.addEventListener === "function") {
     window.addEventListener("keydown", (event) => {

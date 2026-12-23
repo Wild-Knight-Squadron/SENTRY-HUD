@@ -24,7 +24,7 @@
 
 "use strict";
 
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut } = require("electron");
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
@@ -53,7 +53,13 @@ const captureLib = require("./capture-round");
 const citizenLookupModule = require("./citizen-lookup");
 const contactsSettings = require("./contacts-settings");
 const widgetPositions = require("./widget-positions");
+const contactLists = require("./contact-lists");
 const { createSettingsStore } = require("./settings-store");
+const authSession = require("./auth-session");
+const navcomSignin = require("./navcom-signin");
+const reputationReportsModule = require("./reputation-reports");
+const orgLookupModule = require("./org-lookup");
+const publicSearchModule = require("./public-search");
 const pkg = require("../../package.json");
 
 const FOLLOW_POLL_MS = 1500;
@@ -93,6 +99,8 @@ let supervisor = createReaderSupervisor({
 });
 let lastGameRect = null;
 let lastTags = [];
+// HUD-6: the last pushed enriched tags (the report flow re-reads them).
+let lastEnrichedTags = [];
 
 function rendererPath(file) {
   return path.join(__dirname, "..", "renderer", file);
@@ -408,6 +416,8 @@ function startFollowing() {
 // re-check timer fires. Lookups never run while the reader is off.
 
 let widgetSettings = contactsSettings.fromSettings(null);
+// HUD-8: the filtered contact lists book (saved lists + the selected list).
+let listsBook = contactLists.fromSettings(null);
 let settingsStore = null;
 // HUD-4 correction: the widget positions the player arranged in interact
 // mode (dragged contacts widgets). Persisted through the settings store;
@@ -423,10 +433,12 @@ function initSettingsStore() {
     const loaded = settingsStore.load();
     widgetSettings = contactsSettings.fromSettings(loaded);
     widgetPositionBook = widgetPositions.fromSettings(loaded);
+    listsBook = contactLists.fromSettings(loaded);
   } catch {
     settingsStore = null;
     widgetSettings = contactsSettings.fromSettings(null);
     widgetPositionBook = widgetPositions.fromSettings(null);
+    listsBook = contactLists.fromSettings(null);
   }
   return widgetSettings;
 }
@@ -472,6 +484,131 @@ function pushWidgetSettingsToOverlay() {
   overlayWindow.webContents.send("hud:widget-settings", widgetSettingsPayload());
 }
 
+// --- HUD-8: filtered contact lists (ticket 1419) ---
+//
+// Saved filtered lists (org, reputation, conduct, playstyle, handle) are
+// built from the locally saved contacts book: each saved citizen contact
+// is looked up publicly (the same paced citizen client the tags use), and
+// when a reputation-using filter needs it, its public reputation view is
+// fetched too. Rows are evaluated through contact-lists.js (the ported
+// Overlay view model), and the shown lists are pushed to the overlay over
+// hud:contact-lists. Reputation, conduct and playstyle filters show an
+// explicit "Reputation not available yet" state when the public reputation
+// view does not answer - other filters keep working.
+
+// The row book: one row per saved citizen contact, rebuilt on refresh.
+let contactRows = [];
+let contactRowsState = "idle"; // idle | ready | building | error
+let contactRowsTimer = null;
+const LIST_PUSH_CAP = 24;
+
+// Does any saved list use a reputation field? Only then are the public
+// reputation views fetched (the basic lists never depend on reputation).
+function listsNeedReputation(lists) {
+  const needs = (g) => {
+    if (!g || typeof g !== "object") return false;
+    if (Array.isArray(g.items)) return g.items.some(needs);
+    return g.f === "rep" || g.f === "conduct" || g.f === "playstyle";
+  };
+  return (Array.isArray(lists) ? lists : []).some((v) => v && needs(v.filters));
+}
+
+// Rebuild the row book from the contacts book (citizen contacts only; org
+// contacts are not player rows). Never throws; a failure keeps the last
+// good rows and marks the state.
+async function rebuildContactRows() {
+  if (!settingsStore) return { state: "error", rows: contactRows };
+  const contacts = settingsStore.loadContacts().filter((c) => c.type === "citizen");
+  if (!contacts.length) {
+    contactRows = [];
+    contactRowsState = "ready";
+    return { state: "ready", rows: contactRows };
+  }
+  const wantRep = listsNeedReputation(listsBook.lists);
+  const client = citizenLookupClient();
+  const rows = [];
+  let failures = 0;
+  // One lookup at a time so the client's pacing floor stays honest.
+  for (const c of contacts) {
+    let rec = null;
+    try {
+      const res = await client.lookup(c.id);
+      if (res && res.state === "ready") rec = res.record;
+    } catch { rec = null; }
+    if (!rec) { failures += 1; continue; }
+    let view = null;
+    if (wantRep) {
+      try {
+        const rep = await reputationReportsClient().publicView("citizen", c.id);
+        if (rep && rep.state === "ok") view = rep.view;
+      } catch { view = null; }
+    }
+    const row = contactLists.rowFromCitizen(c.id, rec, view);
+    if (row) rows.push(row);
+  }
+  contactRows = rows;
+  contactRowsState = failures && !rows.length ? "error" : "ready";
+  return { state: contactRowsState, rows: contactRows };
+}
+
+// Evaluate every list against the row book and shape the payload for the
+// overlay: one entry per list with show === true, plus the selected list
+// when it is shown nowhere else. Reputation, conduct and playstyle filters
+// carry an explicit "reputation not available yet" state when the public
+// reputation view does not answer for ANY row while the list uses those
+// fields - the other filters keep working and the list still shows what it
+// can. Never throws.
+function contactListsPayload() {
+  const lists = contactLists.withRowLists(listsBook.lists, contactRows);
+  const anyRep = contactRows.some((r) => r.repAvailable);
+  const out = [];
+  const seen = new Set();
+  for (const v of listsBook.lists) {
+    if (!v || seen.has(v.id)) continue;
+    seen.add(v.id);
+    const selected = listsBook.selected === v.id;
+    if (!v.show && !selected) continue;
+    const repUnavailable = !anyRep && listsNeedReputation([v]);
+    const selectedRows = contactLists.selectIn(v, contactRows, lists);
+    const rows = selectedRows.slice(0, Math.min(LIST_PUSH_CAP, v.limit || 8))
+      .map((r) => ({
+        id: r.id,
+        name: r.handle,
+        org: r.org,
+        rep: r.rep,
+        conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
+        playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+      }));
+    out.push({
+      id: v.id,
+      name: v.name,
+      selected,
+      repUnavailable: Boolean(repUnavailable),
+      fields: v.fields.slice(),
+      rows,
+      total: selectedRows.length,
+    });
+  }
+  return {
+    state: contactRowsState,
+    repAvailable: anyRep,
+    lists: out,
+    message: contactRowsState === "error" ? "The contact lookups did not answer. Try again." : "",
+  };
+}
+
+function pushContactListsToOverlay() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  overlayWindow.webContents.send("hud:contact-lists", contactListsPayload());
+}
+
+// Rebuild the rows and push (the one entry point the IPC handlers use).
+async function refreshContactLists() {
+  await rebuildContactRows();
+  pushContactListsToOverlay();
+  return contactListsPayload();
+}
+
 // Build the tag payload for the overlay: reader tags enriched with the
 // public lookup state + info lines. Tags whose lookup is not ready yet keep
 // their position and get a "Looking up..." line (placeholder state) or
@@ -479,12 +616,18 @@ function pushWidgetSettingsToOverlay() {
 async function enrichTagsForOverlay(tags) {
   const base = (Array.isArray(tags) ? tags : []).map((t) => ({
     id: t.id, display: t.display, x: t.x, y: t.y, state: "ready", lines: [],
+    // HUD-6: the confirmed handle for the public reputation view (optional
+    // widget display). Set when the lookup resolved to a citizen record.
+    repHandle: "",
   }));
   if (!widgetSettings.enabled) return base;
   const client = citizenLookupClient();
   const out = [];
   // Lookups run one at a time so the client's pacing floor (about one
   // request per second) is honest even with several tags in one round.
+  // The citizen record is kept per tag so the reputation pass below can
+  // rebuild the info lines with the repView attached.
+  const records = new Map();
   for (const tag of base) {
     if (!tag.display) { out.push(tag); continue; }
     let res;
@@ -496,8 +639,10 @@ async function enrichTagsForOverlay(tags) {
     if (!res || typeof res !== "object") { out.push(tag); continue; }
     if (res.state === "ready") {
       tag.display = citizenFieldsDisplayName(res.record, tag.display);
+      tag.repHandle = String((res.record && res.record.profile && res.record.profile.handle) || tag.display);
       tag.lines = citizenInfoLines(res.record, widgetSettings.fields);
       tag.state = "ready";
+      records.set(tag.id, res.record);
     } else if (res.state === "looking") {
       tag.state = "looking";
       tag.lines = [{ text: "Looking up...", tone: "neutral" }];
@@ -505,6 +650,25 @@ async function enrichTagsForOverlay(tags) {
       tag.state = res.state === "not_found" ? "not_found" : "error";
     }
     out.push(tag);
+  }
+  // HUD-6: attach the public reputation view when the user picked the
+  // reputation/tags fields, then rebuild the info lines so the reputation
+  // lines render. A missing or unavailable view simply leaves the tag
+  // without a reputation line - basic lookups never depend on it.
+  const wantRep = widgetSettings.fields.indexOf("reputation") !== -1 || widgetSettings.fields.indexOf("tags") !== -1;
+  if (wantRep) {
+    for (const tag of out) {
+      if (!tag.repHandle) continue;
+      let view = null;
+      try {
+        const res = await reputationReportsClient().publicView("citizen", tag.repHandle);
+        if (res && res.state === "ok" && res.view) view = res.view;
+      } catch { /* a reputation failure never blocks a tag */ }
+      if (view) {
+        tag.repView = view;
+        tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view);
+      }
+    }
   }
   return out;
 }
@@ -516,9 +680,9 @@ function citizenFieldsDisplayName(record, fallback) {
   return name || fallback;
 }
 
-function citizenInfoLines(record, fields) {
+function citizenInfoLines(record, fields, repView) {
   const mod = require("../renderer/citizen-fields.js");
-  return mod.infoLines({ record, fields: Array.isArray(fields) ? fields : [] });
+  return mod.infoLines({ record, fields: Array.isArray(fields) ? fields : [], repView: repView || null });
 }
 
 // --- HUD-2: reader on/off + capture rounds (ticket 1413) ---
@@ -859,7 +1023,7 @@ ipcMain.handle("widget-settings:set", (_event, patchIn) => {
   return widgetSettingsPayload();
 });
 
-// HUD-3: field picker reset to defaults.
+// HUD-8: field picker reset to defaults.
 ipcMain.handle("widget-settings:reset", () => {
   widgetSettings = contactsSettings.normalizeContactsWidgets(null);
   widgetPositionBook = widgetPositions.fromSettings(null);
@@ -896,6 +1060,646 @@ ipcMain.handle("widget-field-catalog", () => ({
   fields: contactsSettings.FIELD_FIELDS.map((f) => ({ id: f.id, label: f.label })),
 }));
 
+// --- HUD-8: filtered contact lists (ticket 1419) ---
+//
+// The control window edits the saved lists through this surface; the rows
+// are built in the main process from the contacts book and pushed to the
+// overlay over hud:contact-lists. The renderer never does network.
+
+ipcMain.handle("contact-lists:get", () => contactListsPayload());
+
+// The full saved book (every list, shown or not, with its filter rules and
+// cross-view rule) for the control-window editor. The overlay payload
+// (contact-lists:get) is the display shape; this is the editing shape.
+ipcMain.handle("contact-lists:book", () => ({
+  lists: listsBook.lists.map((v) => ({ ...v, fields: v.fields.slice() })),
+  selected: listsBook.selected,
+}));
+
+// Catalog for the rule editor: the row fields + their operators and the
+// default values (the same labels the Overlay's contact views use).
+ipcMain.handle("contact-lists:catalog", () => ({
+  props: Object.keys(contactLists.PROPS).map((f) => ({
+    f,
+    label: contactLists.PROPS[f][0],
+    kind: contactLists.PROPS[f][1],
+    ops: Object.keys(contactLists.testOps(f)).map((op) => ({ op, label: contactLists.testOps(f)[op] })),
+  })),
+}));
+
+// Replace the whole book (one list at a time is the caller's job; the
+// normalizer rejects an invalid set as a unit). Persists, rebuilds the
+// rows and pushes the payload.
+ipcMain.handle("contact-lists:set", async (_event, bookIn) => {
+  const book = contactLists.normalizeContactLists(bookIn);
+  listsBook = book;
+  if (settingsStore) {
+    try { settingsStore.saveLists(book); } catch { /* live change still applies */ }
+  }
+  await refreshContactLists();
+  return contactListsPayload();
+});
+
+// Rebuild the row book from the contacts book and push (manual refresh +
+// after a contacts change).
+ipcMain.handle("contact-lists:refresh", async () => refreshContactLists());
+
+// Push the current payload without rebuilding (the overlay reload path).
+ipcMain.handle("contact-lists:payload", () => contactListsPayload());
+
+// --- HUD-5: optional sign-in (ticket 1416) ---
+//
+// One account at a time: signed out / NAVCOM-ID session / SENTRY-API key.
+// The credential (session token or API key) lives in the main process only,
+// encrypted with the operating system's secure storage (safeStorage) when
+// available; without it the session is memory-only and nothing secret is
+// written to disk. Renderer payloads never carry the credential - only
+// { method, signedIn, handle }.
+
+const ACCOUNT_API_BASE = navcomSignin.API_BASE_ALLOWLIST[0];
+let authSessionCtl = null;
+let activeSignIn = null; // { kind, cancel() } while a sign-in flow runs
+
+function authAccountPayload() {
+  return authSessionCtl ? authSessionCtl.account() : { method: authSession.METHOD_NONE, signedIn: false, handle: "" };
+}
+
+function broadcastAccount() {
+  const payload = authAccountPayload();
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send("hud:account", payload);
+  }
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send("hud:account", payload);
+  }
+}
+
+// While a NAVCOM-ID device-code sign-in runs, the control window shows the
+// user code and the verification address (like SENTRY Overlay does). Only
+// those two display values are sent - never the poll token, the pickup or
+// the session token. An empty payload clears the row when the flow ends,
+// is cancelled or fails.
+function broadcastDeviceSignIn(info) {
+  const payload = info && typeof info === "object" ? info : {};
+  const out = {
+    userCode: typeof payload.userCode === "string" ? payload.userCode : "",
+    verificationDisplay: typeof payload.verificationDisplay === "string" ? payload.verificationDisplay : "",
+  };
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send("hud:device-signin", out);
+  }
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send("hud:device-signin", out);
+  }
+}
+
+// Persist the current account book (method/handle + safeStorage ciphertext
+// only). The plain credential is never written.
+function persistAccount() {
+  if (!settingsStore || !authSessionCtl) return;
+  try {
+    settingsStore.saveAuth(authSessionCtl.persist());
+  } catch { /* a failed write never blocks the live state */ }
+}
+
+// Restore the account at startup: decrypt the stored ciphertext with
+// safeStorage (memory-only when unavailable or garbage -> signed out).
+function restoreAccount() {
+  const deps = { safeStorage: safeStorage && typeof safeStorage.isEncryptionAvailable === "function" ? safeStorage : null };
+  authSessionCtl = authSession.createAuthSession(deps);
+  let book = null;
+  if (settingsStore) {
+    try { book = settingsStore.loadAuth(); } catch { book = null; }
+  }
+  authSessionCtl.restore(book);
+  if (!authSessionCtl.isSignedIn() && book && typeof book === "object") {
+    // A stored book that could not be decrypted (or had no secure storage)
+    // is stale: clear it so the file never keeps an unusable entry.
+    try { settingsStore.clearAuth(); } catch { /* ignore */ }
+  }
+  return authAccountPayload();
+}
+
+// Open the NAVCOM verification address in the system browser (the same
+// handoff rule SENTRY Overlay uses: the API is never loaded in-window).
+function openVerification(url) {
+  const safe = navcomSignin.safeVerificationUrl(url);
+  if (!safe) return;
+  shell.openExternal(safe).catch(() => { /* the code path still works */ });
+}
+
+// The NAVCOM-ID device-code flow: start (with quiet retries), show the
+// code + verification address, open the browser, poll until approved,
+// redeem the one-time pickup for the session token. Never logs a secret.
+function startNavcomSignIn() {
+  if (activeSignIn) return Promise.resolve({ ok: false, error: "sign-in already running", account: authAccountPayload() });
+  return new Promise((resolve) => {
+    let settled = false;
+    let poller = null;
+    let cancelled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      try { if (poller) poller.stop(); } catch { /* already stopped */ }
+      poller = null;
+      activeSignIn = null;
+      broadcastDeviceSignIn(null); // the code + address disappear with the flow
+      resolve(payload);
+    };
+    activeSignIn = {
+      kind: "navcom",
+      cancel: () => {
+        cancelled = true;
+        try { if (poller) poller.stop(); } catch { /* already stopped */ }
+        finish({ ok: false, cancelled: true, account: authAccountPayload() });
+      },
+    };
+    broadcastAccount();
+    (async () => {
+      let started = await navcomSignin.startDeviceLoginWithRetry(ACCOUNT_API_BASE, fetch, {
+        stopped: () => cancelled,
+      });
+      if (cancelled || !started || started.error) {
+        const err = started && started.error ? started.error : "unavailable";
+        finish({ ok: false, error: err === "cancelled" ? "cancelled" : navcomSignin.deviceStatusText(err), account: authAccountPayload() });
+        return;
+      }
+      broadcastDeviceSignIn({
+        userCode: started.userCode,
+        verificationDisplay: started.verificationDisplay,
+      });
+      openVerification(started.verificationUriComplete || started.verificationUri);
+      const mine = navcomSignin.createDevicePoller({
+        apiBase: ACCOUNT_API_BASE,
+        poll: started.poll,
+        interval: started.interval,
+        expiresIn: started.expiresIn,
+        fetchImpl: fetch,
+      });
+      poller = mine;
+      const result = await mine.start();
+      if (cancelled || settled || poller !== mine) return;
+      if (result.state !== "ok") {
+        finish({ ok: false, error: navcomSignin.deviceStatusText(result.state), account: authAccountPayload() });
+        return;
+      }
+      const redeemed = await navcomSignin.redeemPickup(ACCOUNT_API_BASE, result.pickup, { fetchImpl: fetch });
+      if (cancelled || settled) return;
+      if (!redeemed.ok) {
+        finish({ ok: false, error: "Sign-in could not be completed. Try again.", account: authAccountPayload() });
+        return;
+      }
+      const res = authSessionCtl.signInNavcom(redeemed.token, redeemed.handle);
+      persistAccount();
+      broadcastAccount();
+      finish({ ok: res.ok, error: res.ok ? "" : "missing token", account: authAccountPayload() });
+    })().catch(() => {
+      if (!settled) finish({ ok: false, error: "Sign-in could not be completed. Try again.", account: authAccountPayload() });
+    });
+  });
+}
+
+// The SENTRY-API key path: check the key once against /api/v1/auth/me;
+// a 200 confirms it and the key becomes the active credential.
+function startApiKeySignIn(key) {
+  if (activeSignIn) return Promise.resolve({ ok: false, error: "sign-in already running", account: authAccountPayload() });
+  if (!authSession.isApiKeyShape(key)) {
+    return Promise.resolve({ ok: false, error: "invalid key format", account: authAccountPayload() });
+  }
+  activeSignIn = { kind: "api-key", cancel: () => {} };
+  return navcomSignin.checkApiKey(ACCOUNT_API_BASE, key, { fetchImpl: fetch })
+    .then((result) => {
+      activeSignIn = null;
+      if (!result.ok) {
+        return { ok: false, error: result.error === "unavailable" ? "Key check unavailable. Try again." : "That key was not accepted.", account: authAccountPayload() };
+      }
+      const res = authSessionCtl.signInApiKey(key);
+      if (res.ok && result.handle) authSessionCtl.setHandle(result.handle);
+      persistAccount();
+      broadcastAccount();
+      return { ok: res.ok, error: res.ok ? "" : (res.error || "key rejected"), account: authAccountPayload() };
+    })
+    .catch(() => {
+      activeSignIn = null;
+      return { ok: false, error: "Key check unavailable. Try again.", account: authAccountPayload() };
+    });
+}
+
+ipcMain.handle("account:status", () => authAccountPayload());
+
+ipcMain.handle("account:signin-navcom", () => startNavcomSignIn());
+
+ipcMain.handle("account:signin-api-key", (_event, key) => startApiKeySignIn(key));
+
+ipcMain.handle("account:cancel-signin", () => {
+  if (activeSignIn && typeof activeSignIn.cancel === "function") activeSignIn.cancel();
+  return { ok: true, account: authAccountPayload() };
+});
+
+ipcMain.handle("account:signout", () => {
+  if (activeSignIn && typeof activeSignIn.cancel === "function") {
+    try { activeSignIn.cancel(); } catch { /* never block the sign-out */ }
+  }
+  if (authSessionCtl) authSessionCtl.signOut();
+  persistAccount();
+  broadcastAccount();
+  pendingReportTarget = null;
+  return { ok: true, account: authAccountPayload() };
+});
+
+// --- HUD-6: public reputation reports (ticket 1417) ---
+//
+// In interact mode a contact's name tag / contacts widget offers "Add
+// reputation report": a rep value (0..100 or tags-only), conduct tags and
+// playstyle tags from the contract's catalog. Submitting needs a NAVCOM-ID
+// session (the draft contract refuses API keys with 403); a signed-out
+// player is prompted to sign in. The report window is a lookup/report
+// window in the step-4 sense: registered in auxiliaryWindows, invisible
+// outside interact mode. When the public_reputation flag is off (every
+// reputation route answers 404) the report actions are disabled with a
+// short message - basic public citizen lookups never depend on this.
+
+let reputationClient = null;
+let reportWindow = null;
+
+function reputationReportsClient() {
+  if (!reputationClient) {
+    reputationClient = reputationReportsModule.createReputationReports({
+      version: pkg.version,
+      fetch: (url, init) => fetch(url, init),
+    });
+  }
+  return reputationClient;
+}
+
+// The report window: a small auxiliary window (step-4 rule: visible only
+// in interact mode). Created on first use; hidden (not destroyed) when the
+// user closes it, so a reopen keeps the same window.
+function createReportWindow() {
+  if (reportWindow && !reportWindow.isDestroyed()) return reportWindow;
+  reportWindow = new BrowserWindow({
+    width: 420,
+    height: 560,
+    title: "SENTRY-HUD Reputation report",
+    backgroundColor: "#0b1420",
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, "..", "preload", "report-preload.js"),
+    },
+  });
+  reportWindow.setMenuBarVisibility(false);
+  reportWindow.loadFile(rendererPath("report.html"));
+  reportWindow.webContents.once("did-finish-load", () => {
+    if (auxiliaryWindowVisibility(hudMode)) reportWindow.show();
+    pushReportCatalog();
+    pushReportAccount();
+  });
+  reportWindow.on("closed", () => { reportWindow = null; });
+  // Register as an auxiliary window: the step-4 visibility rule hides it
+  // outside interact mode automatically.
+  auxiliaryWindows.set("report", reportWindow);
+  return reportWindow;
+}
+
+function pushReportCatalog() {
+  if (!reportWindow || reportWindow.isDestroyed()) return;
+  reputationReportsClient().catalog().then((res) => {
+    if (!reportWindow || reportWindow.isDestroyed()) return;
+    reportWindow.webContents.send("hud:report-catalog", {
+      tags: res.tags,
+      available: reputationReportsClient().isAvailable(),
+      reason: reputationReportsClient().unavailableReason(),
+    });
+  }, () => { /* a catalog failure never blocks the window */ });
+}
+
+function pushReportAccount() {
+  if (!reportWindow || reportWindow.isDestroyed()) return;
+  reportWindow.webContents.send("hud:report-account", authAccountPayload());
+}
+
+// The report target carried by the overlay's pending request: { type, id,
+// display }. Set by rep:open-report, cleared after a submit or cancel.
+let pendingReportTarget = null;
+
+// Open the report window for one target { type, id, display }. Shared by
+// the overlay's rep:open-report IPC and the HUD-7 lookup window's
+// lookup:report action (HUD-7, ticket 1418). Returns { ok, target|error }.
+function repOpenReportHandler(_event, targetIn) {
+  const t = targetIn && typeof targetIn === "object" ? targetIn : {};
+  const type = t.type === "org" ? "org" : t.type === "citizen" ? "citizen" : "";
+  const id = String(t.id == null ? "" : t.id).trim();
+  if (!type || !id) return { ok: false, error: "invalid target" };
+  pendingReportTarget = {
+    type,
+    id,
+    display: String(t.display == null ? "" : t.display).slice(0, 48),
+  };
+  const win = createReportWindow();
+  // Only show when interact mode is active (the step-4 rule); syncAuxiliary
+  // Windows shows it again when interact mode is entered.
+  if (auxiliaryWindowVisibility(hudMode)) win.show();
+  pushReportCatalog();
+  pushReportAccount();
+  return { ok: true, target: pendingReportTarget };
+}
+
+ipcMain.handle("rep:open-report", (_event, targetIn) => repOpenReportHandler(_event, targetIn));
+
+ipcMain.handle("rep:submit", async (_event, formIn) => {
+  const f = formIn && typeof formIn === "object" ? formIn : {};
+  if (!pendingReportTarget) {
+    return { ok: false, error: "no report target", account: authAccountPayload() };
+  }
+  // Submission needs a NAVCOM-ID session (the draft contract refuses API
+  // keys). A signed-out player is prompted to sign in; an API-key account
+  // gets the contract's refusal message back from the client.
+  const cred = authSessionCtl ? authSessionCtl.credential() : "";
+  const method = authSessionCtl ? authSessionCtl.account().method : authSession.METHOD_NONE;
+  if (!cred || method !== authSession.METHOD_NAVCOM) {
+    return {
+      ok: false,
+      error: "sign-in",
+      message: "Sign in with NAVCOM-ID to submit a reputation report.",
+      account: authAccountPayload(),
+    };
+  }
+  const res = await reputationReportsClient().submit({
+    token: cred,
+    targetType: pendingReportTarget.type,
+    targetId: pendingReportTarget.id,
+    score: f.score,
+    tagIds: Array.isArray(f.tagIds) ? f.tagIds : [],
+    anonymous: f.anonymous === true,
+  });
+  if (reportWindow && !reportWindow.isDestroyed()) {
+    reportWindow.webContents.send("hud:report-result", { ok: res.ok, state: res.state, message: res.message || "" });
+  }
+  if (res.ok) pendingReportTarget = null;
+  return { ok: res.ok, error: res.ok ? "" : res.state, message: res.message || "", account: authAccountPayload() };
+});
+
+ipcMain.handle("rep:cancel", () => {
+  pendingReportTarget = null;
+  if (reportWindow && !reportWindow.isDestroyed()) reportWindow.hide();
+  return { ok: true };
+});
+
+// --- HUD-7: citizen and org lookup windows in interact mode (ticket 1418) ---
+//
+// In interact mode the player can look up citizens and orgs on SENTRY-API
+// on the fly: a search (the documented public GET /api/v1/search route)
+// or a direct citizen/org answer (GET /api/v1/citizens/{handle} and
+// GET /api/v1/orgs/{sid}, the documented public lookups). Everything is
+// public: a signed-in player sees no extra data (the signed-in extras the
+// Overlay shows come from signed-in-only routes this window never calls).
+// The lookup window is a step-4 auxiliary window: registered in
+// auxiliaryWindows, invisible outside interact mode, hidden immediately
+// when interact mode ends (syncAuxiliaryWindows drives it). From a citizen
+// answer the window offers "Add to contacts" (a local save, no server
+// write) and, for signed-in players, the step-6 reputation report.
+
+let lookupWindow = null;
+let orgLookupClient = null;
+let publicSearchClient = null;
+const lookupModel = require("../renderer/lookup-model.js");
+
+function orgLookupClientInstance() {
+  if (!orgLookupClient) {
+    orgLookupClient = orgLookupModule.createOrgLookup({
+      version: pkg.version,
+      fetch: (url, init) => fetch(url, init),
+    });
+  }
+  return orgLookupClient;
+}
+
+function publicSearchClientInstance() {
+  if (!publicSearchClient) {
+    publicSearchClient = publicSearchModule.createPublicSearch({
+      version: pkg.version,
+      fetch: (url, init) => fetch(url, init),
+    });
+  }
+  return publicSearchClient;
+}
+
+// The lookup window: a small auxiliary window (step-4 rule: visible only
+// in interact mode). Created on first use; hidden (not destroyed) when the
+// user closes it, so a reopen keeps the same window.
+function createLookupWindow() {
+  if (lookupWindow && !lookupWindow.isDestroyed()) return lookupWindow;
+  lookupWindow = new BrowserWindow({
+    width: 460,
+    height: 620,
+    title: "SENTRY-HUD Lookup",
+    backgroundColor: "#0b1420",
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, "..", "preload", "lookup-preload.js"),
+    },
+  });
+  lookupWindow.setMenuBarVisibility(false);
+  lookupWindow.loadFile(rendererPath("lookup.html"));
+  lookupWindow.webContents.once("did-finish-load", () => {
+    if (auxiliaryWindowVisibility(hudMode)) lookupWindow.show();
+    pushLookupAccount();
+  });
+  lookupWindow.on("closed", () => { lookupWindow = null; });
+  // Register as an auxiliary window: the step-4 visibility rule hides it
+  // outside interact mode automatically.
+  auxiliaryWindows.set("lookup", lookupWindow);
+  return lookupWindow;
+}
+
+function pushLookupAccount() {
+  if (!lookupWindow || lookupWindow.isDestroyed()) return;
+  lookupWindow.webContents.send("hud:lookup-account", authAccountPayload());
+}
+
+function pushLookupResult(payload) {
+  if (!lookupWindow || lookupWindow.isDestroyed()) return;
+  lookupWindow.webContents.send("hud:lookup-result", payload);
+}
+
+// Shape one citizen answer for the window: rows from the widget field
+// model's fields (the same picks the name tags use), plus the report
+// target. Never throws.
+function shapeCitizenAnswer(handle, record) {
+  const rec = record && typeof record === "object" ? record : null;
+  const fields = widgetSettings && Array.isArray(widgetSettings.fields) ? widgetSettings.fields : [];
+  let rows = [];
+  try {
+    rows = lookupModel.citizenRows(rec, fields);
+  } catch {
+    rows = [];
+  }
+  const displayName = citizenFieldsDisplayName(rec, handle);
+  const target = lookupModel.reportTarget(rec, "citizen") || { type: "citizen", id: handle, display: displayName || handle };
+  return {
+    kind: "citizen",
+    rows,
+    target: { type: "citizen", id: target.id, display: target.display || displayName || handle },
+  };
+}
+
+function shapeOrgAnswer(sid, record) {
+  const rec = record && typeof record === "object" ? record : null;
+  let rows = [];
+  try {
+    rows = lookupModel.orgRows(rec);
+  } catch {
+    rows = [];
+  }
+  const name = String((rec && rec.profile && rec.profile.name) || (rec && rec.name) || sid);
+  return {
+    kind: "org",
+    rows,
+    target: { type: "org", id: sid, display: name.slice(0, 48) },
+  };
+}
+
+ipcMain.handle("lookup:search", async (_event, reqIn) => {
+  const r = reqIn && typeof reqIn === "object" ? reqIn : {};
+  const query = String(r.query == null ? "" : r.query).trim();
+  const type = r.type === "citizen" || r.type === "organization" ? r.type : "";
+  if (query.length < 2) {
+    return { state: "short", results: [], message: "Type at least two characters to search." };
+  }
+  let res;
+  try {
+    res = await publicSearchClientInstance().search(query, { type });
+  } catch {
+    return { state: "error", results: [], message: "The search service did not answer. Try again." };
+  }
+  if (!res || typeof res !== "object") {
+    return { state: "error", results: [], message: "The search service did not answer. Try again." };
+  }
+  if (res.state === "ready") {
+    return { state: "results", query, results: Array.isArray(res.results) ? res.results : [] };
+  }
+  if (res.state === "not_found") {
+    return { state: "results", query, results: [], message: "No public results for that search." };
+  }
+  return { state: "error", results: [], message: "The search service did not answer. Try again." };
+});
+
+ipcMain.handle("lookup:resolve", async (_event, reqIn) => {
+  const r = reqIn && typeof reqIn === "object" ? reqIn : {};
+  const query = String(r.query == null ? "" : r.query).trim();
+  const kind = r.kind === "org" ? "org" : r.kind === "citizen" ? "citizen" : "";
+  if (!query) return { state: "error", message: "Enter a citizen handle or an org SID first." };
+  // A hinted kind goes straight to its route; with no hint the citizen
+  // route is tried first and a 404 falls back to the org route (a handle
+  // and an SID never collide in the public API).
+  async function tryCitizen() {
+    let res;
+    try {
+      res = await citizenLookupClient().lookup(query);
+    } catch {
+      return null;
+    }
+    if (!res || typeof res !== "object") return null;
+    if (res.state === "ready") {
+      return { state: "ok", ...shapeCitizenAnswer(query, res.record) };
+    }
+    if (res.state === "looking") {
+      return { state: "not_found", message: "That citizen is still being looked up. Try again in a few seconds." };
+    }
+    if (res.state === "error") {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    return { state: "miss" };
+  }
+  async function tryOrg() {
+    let res;
+    try {
+      res = await orgLookupClientInstance().lookup(query);
+    } catch {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    if (!res || typeof res !== "object") {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    if (res.state === "ready") {
+      return { state: "ok", ...shapeOrgAnswer(query, res.record) };
+    }
+    if (res.state === "looking") {
+      return { state: "not_found", message: "That organization is still being looked up. Try again in a few seconds." };
+    }
+    if (res.state === "error") {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    return { state: "miss" };
+  }
+  if (kind === "citizen") {
+    const res = await tryCitizen();
+    if (!res) return { state: "error", message: "The lookup service did not answer. Try again." };
+    if (res.state === "miss") return { state: "not_found", message: "No public data found for that entry." };
+    return res;
+  }
+  if (kind === "org") {
+    return await tryOrg();
+  }
+  const citizenRes = await tryCitizen();
+  if (citizenRes && citizenRes.state === "ok") return citizenRes;
+  if (citizenRes && citizenRes.state === "error") {
+    // A transient citizen failure: still try the org route before giving up.
+    const orgRes = await tryOrg();
+    if (orgRes && orgRes.state === "ok") return orgRes;
+    return { state: "error", message: "The lookup service did not answer. Try again." };
+  }
+  const orgRes = await tryOrg();
+  if (orgRes && orgRes.state === "ok") return orgRes;
+  if (orgRes && orgRes.state === "error") return orgRes;
+  return { state: "not_found", message: "No public data found for that entry." };
+});
+
+ipcMain.handle("lookup:add-contact", (_event, targetIn) => {
+  const t = targetIn && typeof targetIn === "object" ? targetIn : {};
+  if (!settingsStore) {
+    return { ok: false, message: "Contacts cannot be saved right now." };
+  }
+  const res = settingsStore.addContact({
+    type: t.type === "org" ? "org" : "citizen",
+    id: String(t.id == null ? "" : t.id).trim(),
+    name: String(t.display == null ? "" : t.display).trim().slice(0, 96),
+    addedAt: Date.now(),
+  });
+  return { ok: Boolean(res && res.ok), message: (res && res.message) || "" };
+});
+
+ipcMain.handle("lookup:report", (_event, targetIn) => {
+  const t = targetIn && typeof targetIn === "object" ? targetIn : {};
+  const type = t.type === "org" ? "org" : t.type === "citizen" ? "citizen" : "";
+  const id = String(t.id == null ? "" : t.id).trim();
+  if (!type || !id) return { ok: false, message: "Look up a citizen first." };
+  // The report action routes through the step-6 entry point (the report
+  // window is the same auxiliary window; its own visibility rule applies).
+  return repOpenReportHandler(null, { type, id, display: String(t.display == null ? "" : t.display).slice(0, 48) });
+});
+
+ipcMain.handle("lookup:close", () => {
+  if (lookupWindow && !lookupWindow.isDestroyed()) lookupWindow.hide();
+  return { ok: true };
+});
+
+// HUD-7: the overlay's interact-mode action opens the lookup window.
+ipcMain.handle("lookup:open", () => {
+  const win = createLookupWindow();
+  if (auxiliaryWindowVisibility(hudMode)) win.show();
+  pushLookupAccount();
+  return { ok: true };
+});
+
 // HUD-4: Esc and Done on the overlay leave interact mode through the main
 // process (the overlay renderer never flips the window's mouse state itself).
 ipcMain.handle("hud:exit-interact", () => {
@@ -919,6 +1723,7 @@ ipcMain.handle("hud:set-mode", (_event, modeIn) => {
 
 app.whenReady().then(() => {
   initSettingsStore();
+  restoreAccount();
   createControlWindow();
   createOverlayWindow();
   startFollowing();
@@ -1008,5 +1813,27 @@ module.exports = {
     getWidgetSettings: () => widgetSettings,
     getWidgetPositionBook: () => widgetPositionBook,
     initSettingsStore,
+    // HUD-5 test seams (account sign-in).
+    authSession,
+    navcomSignin,
+    authAccountPayload,
+    broadcastAccount,
+    persistAccount,
+    restoreAccount,
+    startNavcomSignIn,
+    startApiKeySignIn,
+    setAuthSession: (ctl) => { authSessionCtl = ctl; },
+    hasActiveSignIn: () => Boolean(activeSignIn),
+    // HUD-6 test seams (public reputation reports).
+    reputationReportsModule,
+    reputationReportsClient,
+    createReportWindow,
+    pushReportCatalog,
+    pushReportAccount,
+    setReportWindow: (win) => { reportWindow = win; },
+    getReportWindow: () => reportWindow,
+    getPendingReportTarget: () => pendingReportTarget,
+    setPendingReportTarget: (t) => { pendingReportTarget = t; },
+    resetReputationClient: () => { if (reputationClient) reputationClient.reset(); },
   },
 };

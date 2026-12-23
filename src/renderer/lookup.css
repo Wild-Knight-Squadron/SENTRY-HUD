@@ -1,0 +1,121 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* SENTRY-HUD citizen/org lookup window (HUD-7, ticket 1418). Same dark
+   control-window look as report.css; a small focused lookup form. */
+html, body {
+  margin: 0;
+  padding: 0;
+  background: #0b1420;
+  color: #cde3f5;
+  font-family: "Share Tech Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+.panel {
+  padding: 16px 18px 20px;
+}
+h1 {
+  font-size: 16px;
+  margin: 0 0 4px;
+  color: #7de3ff;
+  letter-spacing: 0.04em;
+}
+h2 {
+  font-size: 13px;
+  margin: 14px 0 4px;
+  color: #00b4d8;
+}
+.hint {
+  margin: 2px 0 6px;
+  color: #7d93a6;
+  font-size: 12px;
+}
+.notice {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 180, 216, 0.45);
+  background: rgba(13, 27, 42, 0.72);
+  color: #7de3ff;
+}
+.notice[hidden] {
+  display: none !important;
+}
+.notice.error {
+  border-color: rgba(255, 107, 107, 0.55);
+  color: #ff9b9b;
+}
+.notice.ok {
+  border-color: rgba(105, 219, 124, 0.55);
+  color: #8fe39b;
+}
+.cw-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0;
+}
+input[type="text"] {
+  flex: 1;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 180, 216, 0.45);
+  background: rgba(13, 27, 42, 0.72);
+  color: #cde3f5;
+  font: inherit;
+}
+button {
+  padding: 4px 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 180, 216, 0.45);
+  background: rgba(13, 27, 42, 0.85);
+  color: #7de3ff;
+  font: inherit;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.row-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.row-item {
+  display: flex;
+  gap: 10px;
+}
+.row-label {
+  min-width: 92px;
+  color: #7d93a6;
+}
+.row-value {
+  color: #cde3f5;
+  overflow-wrap: anywhere;
+}
+.result-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.result-item {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 180, 216, 0.35);
+  background: rgba(13, 27, 42, 0.6);
+  cursor: pointer;
+  user-select: none;
+}
+.result-item .result-label {
+  color: #7d93a6;
+  min-width: 88px;
+}
+.result-item .result-name {
+  color: #7de3ff;
+}
+.result-item .result-sub {
+  color: #9fb8cc;
+  font-size: 12px;
+}

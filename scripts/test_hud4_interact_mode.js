@@ -188,11 +188,16 @@ const root = path.join(__dirname, "..");
   vm.createContext(sandbox);
   vm.runInContext(preloadSrc, sandbox);
   assert.ok(exposed && exposed.key === "sentryHud");
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget"]);
+  // HUD-4 correction added moveWidget (hud:widget-move) next to the
+  // exitInteract action; HUD-5 added onAccount (hud:account) and the
+  // HUD-5 correction added onDeviceSignIn (hud:device-signin); HUD-6/7
+  // added openReport/openLookup and HUD-8 added onContactLists.
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "onContactLists"]);
   exposed.api.onTags(() => {});
   exposed.api.onWidgetSettings(() => {});
   exposed.api.onMode(() => {});
-  assert.deepStrictEqual(channels, ["hud:tags", "hud:widget-settings", "hud:mode"]);
+  exposed.api.onAccount(() => {});
+  assert.deepStrictEqual(channels, ["hud:tags", "hud:widget-settings", "hud:mode", "hud:account"]);
   // The exit action invokes exactly the exit channel.
   exposed.api.exitInteract();
   assert.deepStrictEqual(invokes, [["hud:exit-interact", undefined]]);
@@ -219,10 +224,13 @@ const root = path.join(__dirname, "..");
   const grid = el("hud-grid");
   const badge = el("hud-mode-badge");
   const done = el("hud-done");
+  // HUD-5: the account chip (interact mode only, read-only).
+  const accountEl = el("hud-account");
   const bodyAttrs = {};
   let rendered = null;
   let exits = 0;
   let modeHandler = null;
+  let accountHandler = null;
   const ui = { render(_stage, payload) { rendered = payload; return (payload.tags || []).length; } };
   const winListeners = {};
   const sandbox = {
@@ -232,6 +240,7 @@ const root = path.join(__dirname, "..");
         onTags: () => {},
         onWidgetSettings: () => {},
         onMode: (cb) => { modeHandler = cb; },
+        onAccount: (cb) => { accountHandler = cb; },
         exitInteract: () => { exits += 1; return Promise.resolve({ mode: "play" }); },
       },
       innerWidth: 1920,
@@ -245,11 +254,14 @@ const root = path.join(__dirname, "..");
         if (id === "hud-grid") return grid;
         if (id === "hud-mode-badge") return badge;
         if (id === "hud-done") return done;
+        if (id === "hud-account") return accountEl;
         return null;
       },
     },
     console,
   };
+  // HUD-5: the account status model (UMD, loaded by overlay.html).
+  sandbox.SentryHudAuth = require(path.join(root, "src", "renderer", "auth-state.js"));
   vm.createContext(sandbox);
   vm.runInContext(overlaySrc, sandbox);
 
@@ -279,6 +291,8 @@ const root = path.join(__dirname, "..");
   // Junk mode from the main process falls back to play (safe default).
   modeHandler("garbage");
   assert.strictEqual(rendered.mode, "play");
+  // HUD-5: the account handler exists (the chrome block stays intact).
+  assert.strictEqual(typeof accountHandler, "function");
   console.log("overlay.js: interact-mode chrome and exits: ok");
 }
 

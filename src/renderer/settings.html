@@ -69,11 +69,52 @@
       </div>
       <div id="cw-error" class="cw-error" hidden></div>
     </section>
+    <section id="lists-editor">
+      <h2>Filtered contact lists</h2>
+      <p class="tagline">Build filtered lists of player contacts by org,
+        reputation, conduct, playstyle reports and handle. A list can also
+        include or exclude the players that are on one other list, or on
+        all other lists. Shown lists appear in the overlay (arranged in
+        interact mode, visible and click-through in play mode).</p>
+      <div id="lists-book" aria-label="Saved lists"></div>
+      <div class="cw-row">
+        <button type="button" id="lists-add">Add list</button>
+        <button type="button" id="lists-save">Save lists</button>
+        <button type="button" id="lists-refresh">Refresh rows</button>
+      </div>
+      <div id="lists-error" class="cw-error" hidden></div>
+    </section>
+    <section id="account">
+      <h2>Account</h2>
+      <p id="account-status" role="status">Signed out. Public lookups only.</p>
+      <div class="cw-row">
+        <button type="button" id="account-navcom">Sign in with NAVCOM-ID</button>
+        <button type="button" id="account-signout" hidden>Sign out</button>
+        <button type="button" id="account-cancel" hidden>Cancel sign-in</button>
+      </div>
+      <div class="cw-row" id="account-device" hidden>
+        <span class="cw-label">Code</span>
+        <span id="account-device-code"></span>
+      </div>
+      <div class="cw-row" id="account-device-url" hidden>
+        <span class="cw-label">Verify at</span>
+        <span id="account-device-url-text"></span>
+      </div>
+      <p class="tagline">Alternatively, use a SENTRY-API key:</p>
+      <div class="cw-row">
+        <label class="cw-label" for="account-api-key">SENTRY-API key</label>
+        <input type="password" id="account-api-key" autocomplete="off" spellcheck="false">
+        <button type="button" id="account-api-key-go">Use a SENTRY-API key</button>
+      </div>
+      <div id="account-error" class="cw-error" hidden></div>
+    </section>
   </main>
   <!-- Loaded after the reader elements (#reader-status / #reader-notice)
        exist so the script finds them at load time; settings.js also defers
        to DOMContentLoaded when they are still missing. -->
   <script src="settings.js"></script>
+  <script src="auth-state.js"></script>
   <script src="contacts-widget-picker.js"></script>
+  <script src="contact-lists-editor.js"></script>
 </body>
 </html>

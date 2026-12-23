@@ -48,6 +48,9 @@ const root = path.join(__dirname, "..");
     },
     console,
   };
+  // HUD-5: overlay.js reads the account status model from the global
+  // SentryHudAuth UMD module (loaded by overlay.html before it).
+  sandbox.SentryHudAuth = require(path.join(root, "src", "renderer", "auth-state.js"));
   vm.createContext(sandbox);
   vm.runInContext(overlaySrc, sandbox);
   // Initial paint: empty payload.
@@ -71,7 +74,8 @@ const root = path.join(__dirname, "..");
 }
 
 // --- preload bridge: onTags on hud:tags + onWidgetSettings (HUD-3) +
-//     onMode/exitInteract (HUD-4) only ---
+//     onMode/exitInteract (HUD-4) + moveWidget (HUD-4 correction) +
+//     onAccount (HUD-5) only ---
 {
   const preloadSrc = fs.readFileSync(path.join(root, "src", "preload", "overlay-preload.js"), "utf8");
   let exposed = null;
@@ -97,8 +101,10 @@ const root = path.join(__dirname, "..");
   assert.ok(exposed && exposed.key === "sentryHud");
   // HUD-3 added onWidgetSettings (hud:widget-settings); HUD-4 added
   // onMode (hud:mode) + exitInteract (hud:exit-interact) alongside onTags;
-  // the HUD-4 correction added moveWidget (hud:widget-move).
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget"]);
+  // the HUD-4 correction added moveWidget (hud:widget-move); HUD-5 added
+  // onAccount (hud:account, read-only status) and the HUD-5 correction
+  // added onDeviceSignIn (hud:device-signin).
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "onContactLists"]);
   // The onTags callback registers exactly one listener, on hud:tags.
   assert.deepStrictEqual(channels, []); // nothing registers until onTags runs
   exposed.api.onTags(() => {});
@@ -111,6 +117,9 @@ const root = path.join(__dirname, "..");
   // HUD-4: the exit action invokes exactly the exit channel.
   exposed.api.exitInteract();
   assert.deepStrictEqual(invokes, ["hud:exit-interact"]);
+  // HUD-5: the account callback registers on hud:account (read-only).
+  exposed.api.onAccount(() => {});
+  assert.deepStrictEqual(channels, ["hud:tags", "hud:widget-settings", "hud:mode", "hud:account"]);
   // HUD-4 correction: the drag report invokes the widget-move channel.
   exposed.api.moveWidget({ id: "t1", x: 0.4, y: 0.6 });
   assert.deepStrictEqual(invokes, ["hud:exit-interact", "hud:widget-move"]);

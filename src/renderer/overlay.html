@@ -21,9 +21,31 @@
   <div id="hud-grid" class="overlay-grid" hidden></div>
   <div id="hud-mode-badge" class="overlay-mode-badge" hidden>Interact mode</div>
   <button type="button" id="hud-done" class="overlay-done" hidden>Done</button>
+  <!-- HUD-5 (ticket 1416): the account status chip. Read-only: it shows
+       the renderer-safe account state (signed out / NAVCOM-ID / API key)
+       from the hud:account channel. The sign-in actions stay in the
+       control window. Shown in interact mode only. -->
+  <div id="hud-account" class="overlay-account" hidden></div>
+  <!-- HUD-6 (ticket 1417): the "Add reputation report" action, shown in
+       interact mode for the last confirmed contact tag. It opens the
+       report window (a step-4 auxiliary window, invisible outside interact
+       mode) through the main process. -->
+  <button type="button" id="hud-rep-open" class="overlay-rep-open" hidden>Add reputation report</button>
+  <!-- HUD-7 (ticket 1418): the "Look up citizen / org" action, shown in
+       interact mode only. It opens the lookup window (a step-4 auxiliary
+       window, invisible outside interact mode) through the main process. -->
+  <button type="button" id="hud-lookup-open" class="overlay-lookup-open" hidden>Look up citizen / org</button>
+  <!-- HUD-8 (ticket 1419): the filtered contact lists panel. The lists
+       (saved filtered lists of player contacts: org, reputation, conduct,
+       playstyle, handle) are arranged in interact mode and stay visible
+       but dimmed and click-through in play mode. The payload arrives over
+       hud:contact-lists from the main process; the renderer never does
+       network. -->
+  <div id="hud-lists" class="overlay-lists" aria-label="Filtered contact lists"></div>
   <div id="hud-stage"></div>
   <script src="../../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
   <script src="citizen-fields.js"></script>
+  <script src="auth-state.js"></script>
   <script src="overlay.js"></script>
 </body>
 </html>
