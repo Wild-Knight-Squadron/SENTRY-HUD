@@ -51,6 +51,44 @@ function isGameCaptureSource(row) {
   return true;
 }
 
+// True when a wmctrl geometry says the window is hidden/minimized: the
+// wmctrl -l -G -x state column (scanned from the end, the title is last) or
+// dashed/zero-size geometry (a hidden window reports dashes or 0x0).
+function windowHiddenFromWmctrl(row) {
+  if (!row || typeof row !== "object") return false;
+  const st = String(row.state || "");
+  if (st && st !== "-" && st !== "h" && st !== "hm") return false; // explicit shown state
+  if (st === "h" || st === "hm") return true;
+  const x = Number(row.x);
+  const y = Number(row.y);
+  const w = Number(row.width);
+  const h = Number(row.height);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) return true;
+  return w <= 0 || h <= 0;
+}
+
+// True when the game window facts say the game is in front: it was found,
+// it is not hidden/minimized, and it is not behind another window. facts:
+// { gameFound, gameInFront, gameHidden } - gameInFront defaults to false
+// (an unproven "in front" is treated as not in front, so reading pauses).
+// The follow poll proves this from the desktop stack order.
+function gameInFront(facts) {
+  const f = facts && typeof facts === "object" ? facts : {};
+  return f.gameFound === true && f.gameHidden !== true && f.gameInFront === true;
+}
+
+// Decide whether the game window reports exclusive fullscreen. A window can
+// only be exclusive-fullscreen while it is the frontmost window (exclusive
+// fullscreen always covers everything), so it is only judged when the game
+// is in front. facts: { gameFound, gameInFront, gameHidden, fullscreen } -
+// fullscreen is the follow poll's verdict from window properties; junk is
+// false (never guess "fullscreen" from a missing property).
+function gameExclusiveFullscreen(facts) {
+  const f = facts && typeof facts === "object" ? facts : {};
+  if (f.fullscreen !== true) return false;
+  return gameInFront(f);
+}
+
 // Pick the capture source for the game window from a list of desktop-capturer
 // sources. Returns the source row or null (never the desktop).
 function pickGameSource(sources) {
@@ -62,6 +100,8 @@ function pickGameSource(sources) {
 // facts: {
 //   readerEnabled: boolean,       // the user turned reading on
 //   gameFound: boolean,           // the follow poll found the game window
+//   gameInFront: boolean,         // the game window is the frontmost window
+//   gameHidden: boolean,          // the game window is minimized/withdrawn
 //   gameRect: {x,y,width,height} | null,
 //   exclusiveFullscreen: boolean, // the game window reports fullscreen state
 //   windowCaptureAvailable: boolean, // desktopCapturer returned window sources
@@ -70,7 +110,8 @@ function pickGameSource(sources) {
 // - readerEnabled false -> Idle (stop capture, unload reader).
 // - exclusiveFullscreen -> FullscreenBlocked with a clear notice (the game
 //   must be borderless or windowed).
-// - game not found -> WaitingForGame (pause: stop capture, unload reader).
+// - game not found OR game not in front -> WaitingForGame (pause: stop
+//   capture, unload reader).
 // - otherwise Capturing.
 function decideCaptureState(facts) {
   const f = facts && typeof facts === "object" ? facts : {};
@@ -85,6 +126,12 @@ function decideCaptureState(facts) {
     };
   }
   if (!f.gameFound) {
+    return { state: CaptureState.WaitingForGame, notice: null, sourceHint: null };
+  }
+  if (!gameInFront(f)) {
+    // Star Citizen is running but minimized or behind another window:
+    // reading pauses (capture stops, the reader is unloaded) until it is
+    // in front again.
     return { state: CaptureState.WaitingForGame, notice: null, sourceHint: null };
   }
   if (!f.windowCaptureAvailable) {
@@ -119,4 +166,7 @@ module.exports = {
   pickGameSource,
   decideCaptureState,
   backoffDelay,
+  gameInFront,
+  gameExclusiveFullscreen,
+  windowHiddenFromWmctrl,
 };

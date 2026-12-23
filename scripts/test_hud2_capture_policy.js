@@ -50,13 +50,23 @@ assert.strictEqual(
   "waiting"
 );
 assert.strictEqual(
-  policy.decideCaptureState({ readerEnabled: true, gameFound: true, windowCaptureAvailable: true }).state,
+  policy.decideCaptureState({ readerEnabled: true, gameFound: true, gameInFront: true, windowCaptureAvailable: true }).state,
   "capturing"
 );
-const fs = policy.decideCaptureState({ readerEnabled: true, gameFound: true, exclusiveFullscreen: true, windowCaptureAvailable: true });
+// Running but NOT in front (behind another window): pause (HUD-2 correction).
+assert.strictEqual(
+  policy.decideCaptureState({ readerEnabled: true, gameFound: true, gameInFront: false, windowCaptureAvailable: true }).state,
+  "waiting"
+);
+// Running but minimized/hidden: pause (HUD-2 correction).
+assert.strictEqual(
+  policy.decideCaptureState({ readerEnabled: true, gameFound: true, gameInFront: true, gameHidden: true, windowCaptureAvailable: true }).state,
+  "waiting"
+);
+const fs = policy.decideCaptureState({ readerEnabled: true, gameFound: true, gameInFront: true, exclusiveFullscreen: true, windowCaptureAvailable: true });
 assert.strictEqual(fs.state, "fullscreen-blocked");
 assert.ok(fs.notice && fs.notice.includes("exclusive fullscreen"));
-const noWin = policy.decideCaptureState({ readerEnabled: true, gameFound: true, windowCaptureAvailable: false });
+const noWin = policy.decideCaptureState({ readerEnabled: true, gameFound: true, gameInFront: true, windowCaptureAvailable: false });
 assert.strictEqual(noWin.state, "waiting");
 assert.ok(noWin.notice && noWin.notice.includes("whole-desktop capture is not used"));
 

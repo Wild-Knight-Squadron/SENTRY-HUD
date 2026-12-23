@@ -118,6 +118,9 @@ const root = path.join(__dirname, "..");
     readerUnloaded: true,
     readerRoundInFlight: false,
     readerDelayMs: 0,
+    readerSourceId: null,
+    readerFullscreenNotice: null,
+    readerCaptureState: "idle",
     lastTags: [],
     supervisor: supervisorMod.createReaderSupervisor({
       confirm,
@@ -126,6 +129,8 @@ const root = path.join(__dirname, "..");
     }),
     overlayWindow,
     capturePolicy,
+    captureLib: require(path.join(root, "src", "main", "capture-round.js")),
+    desktopCapturer: null,
     setInterval: () => 1, // never actually fire in the test
     clearInterval: () => {},
     Math,
@@ -134,7 +139,7 @@ const root = path.join(__dirname, "..");
   vm.createContext(sandbox);
   vm.runInContext(block, sandbox);
   // Expose the block's functions.
-  vm.runInContext("this.readerRound = readerRound; this.syncReaderState = syncReaderState; this.unloadReader = unloadReader;", sandbox);
+  vm.runInContext("this.readerRound = readerRound; this.syncReaderState = syncReaderState; this.unloadReader = unloadReader; this.applyReaderDecision = applyReaderDecision; this.readerCaptureRound = readerCaptureRound;", sandbox);
 
   // readerRound with a frame and a reply: tags are pushed to the overlay.
   const frame = new Uint8Array(64 * 64 * 3);
@@ -148,16 +153,35 @@ const root = path.join(__dirname, "..");
   assert.deepStrictEqual(sent.tags, []);
 
   // syncReaderState: idle stops rounds and unloads; capturing starts rounds;
-  // waiting pauses.
+  // waiting pauses. The not-in-front pause: a running game that is NOT the
+  // frontmost window (or is minimized) must pause reading too.
   const idle = sandbox.syncReaderState({ readerEnabled: false, gameFound: false, windowCaptureAvailable: true });
   assert.strictEqual(idle.state, "idle");
   assert.strictEqual(sandbox.readerUnloaded, true);
-  const capturing = sandbox.syncReaderState({ readerEnabled: true, gameFound: true, windowCaptureAvailable: true });
+  const capturing = sandbox.syncReaderState({ readerEnabled: true, gameFound: true, gameInFront: true, windowCaptureAvailable: true });
   assert.strictEqual(capturing.state, "capturing");
   assert.strictEqual(sandbox.readerUnloaded, false);
   const waiting = sandbox.syncReaderState({ readerEnabled: true, gameFound: false, windowCaptureAvailable: true });
   assert.strictEqual(waiting.state, "waiting");
   assert.strictEqual(sandbox.readerUnloaded, true, "pause must unload the reader");
+  // Running but behind another window: pause (the review item).
+  const behind = sandbox.syncReaderState({ readerEnabled: true, gameFound: true, gameInFront: false, windowCaptureAvailable: true });
+  assert.strictEqual(behind.state, "waiting", "running-but-behind must pause");
+  assert.strictEqual(sandbox.readerUnloaded, true, "pause must unload the reader");
+  // Running but minimized: pause.
+  const minimized = sandbox.syncReaderState({ readerEnabled: true, gameFound: true, gameInFront: true, gameHidden: true, windowCaptureAvailable: true });
+  assert.strictEqual(minimized.state, "waiting", "minimized game must pause");
+  // Exclusive fullscreen: the policy notice is recorded for reader:state.
+  const fsDecision = sandbox.syncReaderState({ readerEnabled: true, gameFound: true, gameInFront: true, exclusiveFullscreen: true, windowCaptureAvailable: true });
+  assert.strictEqual(fsDecision.state, "fullscreen-blocked");
+  assert.ok(fsDecision.notice && fsDecision.notice.includes("exclusive fullscreen"));
+  vm.runInContext("this.__notice = readerFullscreenNotice; this.__state = readerCaptureState;", sandbox);
+  assert.strictEqual(sandbox.__state, "fullscreen-blocked");
+  assert.ok(sandbox.__notice && sandbox.__notice.includes("exclusive fullscreen"), "the fullscreen notice must be kept for reader:state");
+  // Back to capturing clears the notice.
+  sandbox.syncReaderState({ readerEnabled: true, gameFound: true, gameInFront: true, windowCaptureAvailable: true });
+  vm.runInContext("this.__notice = readerFullscreenNotice;", sandbox);
+  assert.strictEqual(sandbox.__notice, null);
   console.log("main.js: reader wiring seams: ok");
 }
 

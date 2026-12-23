@@ -22,6 +22,81 @@
 // a secondary signal and may never match on its own.
 const GAME_WINDOW_CLASS = "SDL_app";
 
+// --- desktop window-stack order (frontmost detection, HUD-2 correction) ---
+// The frontmost window is the stack order's first non-empty line. Parsers
+// turn tool output into an ordered id list; the shared rule below decides
+// whether the game window is the frontmost window. Title alone never
+// matches; ids must be non-empty.
+//
+// wmctrl -l prints the stack order (frontmost first), so the same ids the
+// follow poll already parses carry the stack order; the first entry is the
+// frontmost window.
+
+function parseStackOrderLines(text) {
+  return String(text == null ? "" : text)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+// Stack order from wmctrl -l output: frontmost first. Junk lines (too few
+// tokens or a non-hex id) are skipped, never counted.
+function parseWmctrlStackOrder(text) {
+  const ids = [];
+  for (const line of parseStackOrderLines(text)) {
+    const tokens = line.split(/\s+/);
+    if (tokens.length < 7) continue; // not a window row
+    const id = tokens[0];
+    if (!/^0x[0-9a-fA-F]+$/i.test(id)) continue;
+    ids.push(id.toLowerCase());
+  }
+  return ids;
+}
+
+// Stack order from xprop _NET_CLIENT_LIST_STACKING output: hex ids after
+// the colon, in stacking order (frontmost first).
+function parseXpropStackOrder(text) {
+  const colon = String(text == null ? "" : text).indexOf(":");
+  if (colon < 0) return [];
+  const rest = String(text).slice(colon + 1);
+  const out = [];
+  const re = /0x[0-9a-fA-F]+/g;
+  let m = re.exec(rest);
+  while (m) {
+    out.push(m[0].toLowerCase());
+    m = re.exec(rest);
+  }
+  return out;
+}
+
+// Normalize a window id (number 0x53e0007, hex string, or decimal string)
+// to a canonical 0x... lowercase string WITHOUT leading zeros (wmctrl prints
+// zero-padded ids, xprop does not; "3", "0x3" and 3 must all match).
+// Junk returns "".
+function normalizeWindowId(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return "0x" + Math.trunc(value).toString(16);
+  }
+  const raw = String(value == null ? "" : value).trim().toLowerCase();
+  if (/^0x[0-9a-fA-F]+$/.test(raw)) {
+    const n = Number(raw);
+    return Number.isFinite(n) ? "0x" + n.toString(16) : "";
+  }
+  if (/^\d+$/.test(raw)) return "0x" + Number(raw).toString(16);
+  return "";
+}
+
+// True when the game window is the frontmost window in the desktop stack.
+// stackOrder: array of ids, frontmost first. gameWindowId: number or string.
+// Junk ids or stacks return false (an unproven "in front" is not in front).
+function gameWindowIsFrontmost(stackOrderIds, gameWindowId) {
+  if (!Array.isArray(stackOrderIds) || stackOrderIds.length === 0) return false;
+  const wanted = normalizeWindowId(gameWindowId);
+  if (!wanted) return false;
+  const frontmost = normalizeWindowId(stackOrderIds[0]);
+  return frontmost !== "" && frontmost === wanted;
+}
+
 function isStarCitizenWindow(row) {
   if (!row || typeof row !== "object") return false;
   const proc = String(row.processName || row.exe || row.process || "").replace(/\\/g, "/").toLowerCase();
@@ -68,4 +143,8 @@ module.exports = {
   roundRect,
   overlayBoundsForGameRect,
   overlayVisible,
+  parseStackOrderLines,
+  parseWmctrlStackOrder,
+  parseXpropStackOrder,
+  gameWindowIsFrontmost,
 };
