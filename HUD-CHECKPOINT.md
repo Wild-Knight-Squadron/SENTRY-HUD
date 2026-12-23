@@ -8,24 +8,61 @@ run must read this file and continue from the "Next step" below, not restart.
 - Base: overlay-dev/t1416-hud-5-signin at 1363e11 (the step-5 head; this
   branch was created from it and tracks it). HUD-6 adds on top of HUD-5;
   the HUD-5 branch itself is unchanged.
-- Head SHA: (updated per commit below)
-- Status: IN PROGRESS (this checkpoint is updated and pushed with the code)
-- Last completed step: contract re-read from the SENTRY-API draft branch
-  astra/public-reputation-api (read-only); implementation starting.
-- Next step: reputation client module (src/main/reputation-reports.js),
-  overlay interact-mode report UI, preload bridge, tests.
-- Tests run and results: `node scripts/run-unit-tests.js` -> 17 passed, 0
-  failed, 17 files. The suite includes the new HUD-5 test
-  (test_hud5_signin.js) plus the HUD-1..HUD-4 tests.
+- Head SHA: c30c6ea (updated per commit below)
+- Status: COMPLETE for hand-in (this checkpoint is updated and pushed with the code)
+- Last completed step: HUD-6 implementation complete - reputation report
+  client, report window UI, overlay report action, reputation widget
+  extension point, preload bridges, and the acceptance test suite.
+- Next step: none for this ticket (hand-in posted; NAVCOM-Manager opens the
+  draft PR and runs the Windows checks).
+- Tests run and results: `node scripts/run-unit-tests.js` -> 18 passed, 0
+  failed, 18 files. The suite includes the new HUD-6 test
+  (test_hud6_reputation_reports.js) plus the HUD-1..HUD-5 tests.
 - Open questions: none.
 - UNVERIFIED: Windows behavior; the real NAVCOM-ID device-code flow against
-  the live server (the test uses mocked fetch); real SENTRY-API key check
-  against /auth/me (mocked); safeStorage encryption on Windows (the test
-  uses a fake encryptString/decryptString); the overlay account chip on a
-  real desktop session; the control window Account section on Windows.
+  the live server (the test uses mocked fetch); the real public reputation
+  routes against the live server (the test uses mocked fetch); the report
+  window on a real desktop session; the reputation widget display with a
+  live API answer.
 - Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
+
+### 2026-12-23 - HUD-6 public reputation reports (ticket 1417)
+
+- reputation-reports.js: the pure client (createReputationReports). Coded
+  against the SENTRY-API draft contract (branch astra/public-reputation-api,
+  schema sentry.reputation.public.v1). GET catalog (cached, frozen
+  28-tag FALLBACK_CATALOG mirrors the contract), GET public view per
+  citizen/org (cached), POST one entry. score null or integer 0..100; tag
+  ids from the catalog only, max 8, no duplicates; 404 -> unavailable
+  (flag off), 401 -> sign-in prompt, 403 -> refused (API key), 422 ->
+  invalid, 429 -> rate-limited honoring Retry-After (capped at BACKOFF_CAP_MS
+  60s). Paced ~1 req/s with Retry-After + jitter backoff. Never throws;
+  the credential is per-call and never logged/cached/returned.
+- main.js: report window (createReportWindow, a step-4 auxiliary window -
+  registered in auxiliaryWindows, invisible outside interact mode, hidden
+  not destroyed on close). rep:open-report / rep:submit / rep:cancel IPC.
+  Submit requires a NAVCOM-ID session (the draft contract refuses API keys);
+  a signed-out player is prompted. pushReportCatalog / pushReportAccount
+  feed the window. The credential stays in the main process.
+- report-preload.js: narrow sentryHudReport bridge (onCatalog/onAccount/
+  onResult/submit/cancel only). report.html/report.css/report.js: the form
+  (rep value, conduct + playstyle tag chips, anonymous checkbox, success /
+  sign-in / unavailable / error states). No network in the renderer.
+- overlay.js/overlay.html/overlay.css + overlay-preload.js: the
+  "Add reputation report" action (interact mode only) opens the report
+  window through rep:open-report.
+- citizen-fields.js + contacts-settings.js: the public reputation widget
+  extension point - optional Reputation / Top tags fields fed from repView;
+  when the API does not return them the tag shows no reputation line and
+  basic public lookups never depend on this.
+- test_hud6_reputation_reports.js: 18 sections, synthetic fixtures only
+  (SynthPilotA/SynthPilotB, SYNTHORG, mocked fetch). Covers signed-in
+  submit, signed-out prompt, API-key refusal, score validation, the 8-tag
+  cap, reputation unavailable (does not break lookups), rate limit
+  Retry-After, public view, report window auxiliary visibility, preload
+  bridge, overlay action, credential never reaches a renderer or log.
 
 ### 2026-12-23 - HUD-5 correction: device-code display in the control window
 
