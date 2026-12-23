@@ -14,6 +14,11 @@
  * no tokens. loadContacts() returns the list; addContact() appends one
  * (dedupe by type+id, capped); removeContact() drops one.
  *
+ * HUD-8 (ticket 1419): the filtered contact lists book
+ * (contactLists.SETTINGS_KEY) holds the saved filtered lists through
+ * contact-lists.js normalization on every write; loadLists() returns the
+ * book, saveLists() replaces it (garbage falls back to defaults).
+ *
  * HUD-5 (ticket 1416): the account book (authSession.AUTH_KEY) holds ONLY
  * the sign-in method, the display handle and the safeStorage ciphertext
  * (authEnc) - never a plain-text token or key. loadAuth() returns the book;
@@ -28,6 +33,7 @@
 const fs = require("fs");
 const path = require("path");
 const contactsSettings = require("./contacts-settings");
+const contactLists = require("./contact-lists");
 const authSession = require("./auth-session");
 
 // HUD-7: the local contacts book. Capped so a stray write loop cannot grow
@@ -85,13 +91,15 @@ function createSettingsStore(deps) {
     fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n", "utf8");
   }
 
-  // Full settings object with the normalized contacts widget block.
+  // Full settings object with the normalized contacts widget block and the
+  // normalized filtered-lists book.
   function load() {
     const raw = readRaw();
     const out = { ...raw };
     out[contactsSettings.SETTINGS_KEY] = contactsSettings.normalizeContactsWidgets(
       raw[contactsSettings.SETTINGS_KEY],
     );
+    out[contactLists.SETTINGS_KEY] = contactLists.normalizeContactLists(raw[contactLists.SETTINGS_KEY]);
     return out;
   }
 
@@ -155,6 +163,21 @@ function createSettingsStore(deps) {
     return { ok: true, contacts: list };
   }
 
+  // --- HUD-8: filtered contact lists book (contact-lists.js) ---
+  function loadLists() {
+    const raw = readRaw();
+    return contactLists.normalizeContactLists(raw[contactLists.SETTINGS_KEY]);
+  }
+
+  // Replace the whole book (normalized as a unit; an invalid list set
+  // falls back to the defaults). Returns the book after the write.
+  function saveLists(book) {
+    const next = load();
+    next[contactLists.SETTINGS_KEY] = contactLists.normalizeContactLists(book);
+    writeRaw(next);
+    return next[contactLists.SETTINGS_KEY];
+  }
+
   // --- HUD-5: account book (method/handle + safeStorage ciphertext only) ---
   function loadAuth() {
     const raw = readRaw();
@@ -183,7 +206,7 @@ function createSettingsStore(deps) {
 
   return {
     load, patch, resetContactsWidgets, loadAuth, saveAuth, clearAuth,
-    loadContacts, addContact, removeContact, file,
+    loadContacts, addContact, removeContact, loadLists, saveLists, file,
   };
 }
 

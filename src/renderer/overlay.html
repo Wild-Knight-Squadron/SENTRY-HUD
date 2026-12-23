@@ -35,6 +35,13 @@
        interact mode only. It opens the lookup window (a step-4 auxiliary
        window, invisible outside interact mode) through the main process. -->
   <button type="button" id="hud-lookup-open" class="overlay-lookup-open" hidden>Look up citizen / org</button>
+  <!-- HUD-8 (ticket 1419): the filtered contact lists panel. The lists
+       (saved filtered lists of player contacts: org, reputation, conduct,
+       playstyle, handle) are arranged in interact mode; in play mode the
+       panel is hidden and the list widgets in the stage stay visible and
+       click-through. The payload arrives over hud:contact-lists from the
+       main process; the renderer never does network. -->
+  <div id="hud-lists" class="overlay-lists" hidden aria-label="Filtered contact lists"></div>
   <div id="hud-stage"></div>
   <script src="../../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
   <script src="citizen-fields.js"></script>

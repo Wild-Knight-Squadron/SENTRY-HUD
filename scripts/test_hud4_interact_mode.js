@@ -168,7 +168,7 @@ const root = path.join(__dirname, "..");
   assert.ok(exposed && exposed.key === "sentryHud");
   // HUD-5 added onAccount (hud:account) and the HUD-5 correction added
   // onDeviceSignIn (hud:device-signin) to the overlay preload surface.
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "onAccount", "onDeviceSignIn", "openReport", "openLookup"]);
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "onContactLists"]);
   exposed.api.onTags(() => {});
   exposed.api.onWidgetSettings(() => {});
   exposed.api.onMode(() => {});

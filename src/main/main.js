@@ -52,6 +52,7 @@ const confirmRules = require("../renderer/iris-reader/confirm.js");
 const captureLib = require("./capture-round");
 const citizenLookupModule = require("./citizen-lookup");
 const contactsSettings = require("./contacts-settings");
+const contactLists = require("./contact-lists");
 const { createSettingsStore } = require("./settings-store");
 const authSession = require("./auth-session");
 const navcomSignin = require("./navcom-signin");
@@ -414,6 +415,8 @@ function startFollowing() {
 // re-check timer fires. Lookups never run while the reader is off.
 
 let widgetSettings = contactsSettings.fromSettings(null);
+// HUD-8: the filtered contact lists book (saved lists + the selected list).
+let listsBook = contactLists.fromSettings(null);
 let settingsStore = null;
 const lookupClients = new Map(); // lookup client per reader session (reset on reader off)
 
@@ -423,9 +426,11 @@ function initSettingsStore() {
   try {
     settingsStore = createSettingsStore({ userDataPath: app.getPath("userData") });
     widgetSettings = contactsSettings.fromSettings(settingsStore.load());
+    listsBook = contactLists.fromSettings(settingsStore.load());
   } catch {
     settingsStore = null;
     widgetSettings = contactsSettings.fromSettings(null);
+    listsBook = contactLists.fromSettings(null);
   }
   return widgetSettings;
 }
@@ -460,6 +465,131 @@ function widgetSettingsPayload() {
 function pushWidgetSettingsToOverlay() {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   overlayWindow.webContents.send("hud:widget-settings", widgetSettingsPayload());
+}
+
+// --- HUD-8: filtered contact lists (ticket 1419) ---
+//
+// Saved filtered lists (org, reputation, conduct, playstyle, handle) are
+// built from the locally saved contacts book: each saved citizen contact
+// is looked up publicly (the same paced citizen client the tags use), and
+// when a reputation-using filter needs it, its public reputation view is
+// fetched too. Rows are evaluated through contact-lists.js (the ported
+// Overlay view model), and the shown lists are pushed to the overlay over
+// hud:contact-lists. Reputation, conduct and playstyle filters show an
+// explicit "Reputation not available yet" state when the public reputation
+// view does not answer - other filters keep working.
+
+// The row book: one row per saved citizen contact, rebuilt on refresh.
+let contactRows = [];
+let contactRowsState = "idle"; // idle | ready | building | error
+let contactRowsTimer = null;
+const LIST_PUSH_CAP = 24;
+
+// Does any saved list use a reputation field? Only then are the public
+// reputation views fetched (the basic lists never depend on reputation).
+function listsNeedReputation(lists) {
+  const needs = (g) => {
+    if (!g || typeof g !== "object") return false;
+    if (Array.isArray(g.items)) return g.items.some(needs);
+    return g.f === "rep" || g.f === "conduct" || g.f === "playstyle";
+  };
+  return (Array.isArray(lists) ? lists : []).some((v) => v && needs(v.filters));
+}
+
+// Rebuild the row book from the contacts book (citizen contacts only; org
+// contacts are not player rows). Never throws; a failure keeps the last
+// good rows and marks the state.
+async function rebuildContactRows() {
+  if (!settingsStore) return { state: "error", rows: contactRows };
+  const contacts = settingsStore.loadContacts().filter((c) => c.type === "citizen");
+  if (!contacts.length) {
+    contactRows = [];
+    contactRowsState = "ready";
+    return { state: "ready", rows: contactRows };
+  }
+  const wantRep = listsNeedReputation(listsBook.lists);
+  const client = citizenLookupClient();
+  const rows = [];
+  let failures = 0;
+  // One lookup at a time so the client's pacing floor stays honest.
+  for (const c of contacts) {
+    let rec = null;
+    try {
+      const res = await client.lookup(c.id);
+      if (res && res.state === "ready") rec = res.record;
+    } catch { rec = null; }
+    if (!rec) { failures += 1; continue; }
+    let view = null;
+    if (wantRep) {
+      try {
+        const rep = await reputationReportsClient().publicView("citizen", c.id);
+        if (rep && rep.state === "ok") view = rep.view;
+      } catch { view = null; }
+    }
+    const row = contactLists.rowFromCitizen(c.id, rec, view);
+    if (row) rows.push(row);
+  }
+  contactRows = rows;
+  contactRowsState = failures && !rows.length ? "error" : "ready";
+  return { state: contactRowsState, rows: contactRows };
+}
+
+// Evaluate every list against the row book and shape the payload for the
+// overlay: one entry per list with show === true, plus the selected list
+// when it is shown nowhere else. Reputation, conduct and playstyle filters
+// carry an explicit "reputation not available yet" state when the public
+// reputation view does not answer for ANY row while the list uses those
+// fields - the other filters keep working and the list still shows what it
+// can. Never throws.
+function contactListsPayload() {
+  const lists = contactLists.withRowLists(listsBook.lists, contactRows);
+  const anyRep = contactRows.some((r) => r.repAvailable);
+  const out = [];
+  const seen = new Set();
+  for (const v of listsBook.lists) {
+    if (!v || seen.has(v.id)) continue;
+    seen.add(v.id);
+    const selected = listsBook.selected === v.id;
+    if (!v.show && !selected) continue;
+    const repUnavailable = !anyRep && listsNeedReputation([v]);
+    const selectedRows = contactLists.selectIn(v, contactRows, lists);
+    const rows = selectedRows.slice(0, Math.min(LIST_PUSH_CAP, v.limit || 8))
+      .map((r) => ({
+        id: r.id,
+        name: r.handle,
+        org: r.org,
+        rep: r.rep,
+        conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
+        playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+      }));
+    out.push({
+      id: v.id,
+      name: v.name,
+      selected,
+      repUnavailable: Boolean(repUnavailable),
+      fields: v.fields.slice(),
+      rows,
+      total: selectedRows.length,
+    });
+  }
+  return {
+    state: contactRowsState,
+    repAvailable: anyRep,
+    lists: out,
+    message: contactRowsState === "error" ? "The contact lookups did not answer. Try again." : "",
+  };
+}
+
+function pushContactListsToOverlay() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  overlayWindow.webContents.send("hud:contact-lists", contactListsPayload());
+}
+
+// Rebuild the rows and push (the one entry point the IPC handlers use).
+async function refreshContactLists() {
+  await rebuildContactRows();
+  pushContactListsToOverlay();
+  return contactListsPayload();
 }
 
 // Build the tag payload for the overlay: reader tags enriched with the
@@ -876,7 +1006,7 @@ ipcMain.handle("widget-settings:set", (_event, patchIn) => {
   return widgetSettingsPayload();
 });
 
-// HUD-3: field picker reset to defaults.
+// HUD-8: field picker reset to defaults.
 ipcMain.handle("widget-settings:reset", () => {
   widgetSettings = contactsSettings.normalizeContactsWidgets(null);
   if (settingsStore) {
@@ -893,6 +1023,45 @@ ipcMain.handle("widget-settings:reset", () => {
 ipcMain.handle("widget-field-catalog", () => ({
   fields: contactsSettings.FIELD_FIELDS.map((f) => ({ id: f.id, label: f.label })),
 }));
+
+// --- HUD-8: filtered contact lists (ticket 1419) ---
+//
+// The control window edits the saved lists through this surface; the rows
+// are built in the main process from the contacts book and pushed to the
+// overlay over hud:contact-lists. The renderer never does network.
+
+ipcMain.handle("contact-lists:get", () => contactListsPayload());
+
+// Catalog for the rule editor: the row fields + their operators and the
+// default values (the same labels the Overlay's contact views use).
+ipcMain.handle("contact-lists:catalog", () => ({
+  props: Object.keys(contactLists.PROPS).map((f) => ({
+    f,
+    label: contactLists.PROPS[f][0],
+    kind: contactLists.PROPS[f][1],
+    ops: Object.keys(contactLists.testOps(f)).map((op) => ({ op, label: contactLists.testOps(f)[op] })),
+  })),
+}));
+
+// Replace the whole book (one list at a time is the caller's job; the
+// normalizer rejects an invalid set as a unit). Persists, rebuilds the
+// rows and pushes the payload.
+ipcMain.handle("contact-lists:set", async (_event, bookIn) => {
+  const book = contactLists.normalizeContactLists(bookIn);
+  listsBook = book;
+  if (settingsStore) {
+    try { settingsStore.saveLists(book); } catch { /* live change still applies */ }
+  }
+  await refreshContactLists();
+  return contactListsPayload();
+});
+
+// Rebuild the row book from the contacts book and push (manual refresh +
+// after a contacts change).
+ipcMain.handle("contact-lists:refresh", async () => refreshContactLists());
+
+// Push the current payload without rebuilding (the overlay reload path).
+ipcMain.handle("contact-lists:payload", () => contactListsPayload());
 
 // --- HUD-5: optional sign-in (ticket 1416) ---
 //

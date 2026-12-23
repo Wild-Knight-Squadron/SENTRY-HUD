@@ -143,6 +143,76 @@ body {
   display: none !important;
 }
 
+/* HUD-8 (ticket 1419): the filtered contact lists panel. Shown in
+   interact mode only (arranged there); in play mode it is hidden and the
+   list widgets in the stage stay visible and click-through. The panel
+   itself stays pointer-events: none like the rest of the chrome (the
+   window takes the mouse in interact mode; nothing here is clickable). */
+.overlay-lists {
+  position: absolute;
+  top: 94px;
+  left: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 260px;
+  max-height: calc(100% - 110px);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 4;
+}
+.overlay-lists[hidden] {
+  display: none !important;
+}
+.overlay-lists-card {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 180, 216, 0.45);
+  background: rgba(13, 27, 42, 0.72);
+  color: #7de3ff;
+  font-family: "Share Tech Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+.overlay-lists-card[data-selected="1"] {
+  border-color: rgba(0, 180, 216, 0.8);
+  background: rgba(13, 27, 42, 0.85);
+}
+.overlay-lists-name {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: #00b4d8;
+}
+.overlay-lists-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.overlay-lists-row {
+  display: flex;
+  gap: 8px;
+  white-space: nowrap;
+}
+.overlay-lists-handle {
+  color: #e0f7ff;
+}
+.overlay-lists-meta {
+  color: #7de3ff;
+}
+.overlay-lists-note {
+  margin: 0 0 4px;
+  color: #ffd166;
+}
+.overlay-lists-empty {
+  color: #7de3ff;
+  opacity: 0.8;
+}
+.overlay-lists-count {
+  margin: 4px 0 0;
+  color: #7de3ff;
+  opacity: 0.8;
+}
+
 /* HUD-4: raised opacity of the contacts widgets in interact mode (the
    play-mode look is the dimmer default; interact mode makes the widgets
    readable while they are being arranged). */

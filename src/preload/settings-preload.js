@@ -51,6 +51,18 @@ contextBridge.exposeInMainWorld("sentryHudSettings", {
   getFieldCatalog: () => ipcRenderer.invoke("widget-field-catalog"),
 });
 
+// HUD-8 (ticket 1419): the filtered contact lists surface. The lists are
+// saved books of filter rules (org, reputation, conduct, playstyle,
+// handle) plus the cross-view rule (include/exclude players on one other
+// list or on all other lists, cycle-safe). The rows are built in the main
+// process; this surface never carries a token or key.
+contextBridge.exposeInMainWorld("sentryHudLists", {
+  get: () => ipcRenderer.invoke("contact-lists:get"),
+  catalog: () => ipcRenderer.invoke("contact-lists:catalog"),
+  set: (book) => ipcRenderer.invoke("contact-lists:set", book),
+  refresh: () => ipcRenderer.invoke("contact-lists:refresh"),
+});
+
 // HUD-5 (ticket 1416): the account surface. The payloads never carry a
 // token, an API key, a pickup or a poll value - only
 // { method, signedIn, handle }. The device-code sign-in resolves when the
