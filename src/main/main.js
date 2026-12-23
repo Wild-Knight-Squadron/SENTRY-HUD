@@ -47,6 +47,10 @@ const {
 } = require("./reader-supervisor");
 const confirmRules = require("../renderer/iris-reader/confirm.js");
 const captureLib = require("./capture-round");
+const citizenLookupModule = require("./citizen-lookup");
+const contactsSettings = require("./contacts-settings");
+const { createSettingsStore } = require("./settings-store");
+const pkg = require("../../package.json");
 
 const FOLLOW_POLL_MS = 1500;
 const READER_POLL_MS = 250;
@@ -98,7 +102,9 @@ function createControlWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
-      preload: path.join(__dirname, "..", "preload", "control-preload.js"),
+      // HUD-3: the settings preload carries the reader-state bridge AND the
+      // contacts widget settings surface (see src/preload/settings-preload.js).
+      preload: path.join(__dirname, "..", "preload", "settings-preload.js"),
     },
   });
   controlWindow.loadFile(rendererPath("settings.html"));
@@ -138,6 +144,7 @@ function createOverlayWindow() {
   overlayWindow.loadFile(rendererPath("overlay.html"));
   overlayWindow.webContents.once("did-finish-load", () => {
     applyMode(hudMode);
+    broadcastWidgetSettings();
     if (gameFound) overlayWindow.show();
   });
   overlayWindow.on("closed", () => { overlayWindow = null; });
@@ -243,10 +250,11 @@ function findGameWindow() {
 
 // Frontmost verdict from the desktop stack order. The stacking order comes
 // from xprop _NET_CLIENT_LIST_STACKING (the window manager's real stacking
-// order, frontmost first); when xprop is unavailable the wmctrl list order
-// is the best-effort fallback. The SENTRY-HUD overlay window itself is
-// ignored: it sits over the game window by design and must never make the
-// game look "not in front". An unproven stack is never "in front".
+// order, bottom-to-top per EWMH, reversed by the parser so the result is
+// frontmost first); when xprop is unavailable the wmctrl list order is the
+// best-effort fallback. The SENTRY-HUD overlay window itself is ignored: it
+// sits over the game window by design and must never make the game look
+// "not in front". An unproven stack is never "in front".
 function listXpropStackOrder() {
   return runTool("xprop", ["-root", "_NET_CLIENT_LIST_STACKING"]).then((out) => {
     if (out == null) return null;
@@ -330,6 +338,112 @@ function startFollowing() {
   syncOverlay();
 }
 
+// --- HUD-3: contacts widgets (public citizen lookups, ticket 1414) ---
+//
+// Confirmed reader names are looked up publicly (GET /api/v1/citizens/
+// {handle}, no sign-in) through the pacing/caching client; the answers
+// become tag info lines and a lookup state, pushed to the overlay with the
+// tags. Placeholder records show a short "Looking up..." line until the
+// re-check timer fires. Lookups never run while the reader is off.
+
+let widgetSettings = contactsSettings.fromSettings(null);
+let settingsStore = null;
+const lookupClients = new Map(); // lookup client per reader session (reset on reader off)
+
+// HUD-3: load the persisted contacts widget settings at startup (a missing
+// or garbage file falls back to defaults; never crashes the app).
+function initSettingsStore() {
+  try {
+    settingsStore = createSettingsStore({ userDataPath: app.getPath("userData") });
+    widgetSettings = contactsSettings.fromSettings(settingsStore.load());
+  } catch {
+    settingsStore = null;
+    widgetSettings = contactsSettings.fromSettings(null);
+  }
+  return widgetSettings;
+}
+
+function citizenLookupClient() {
+  let client = lookupClients.get("main");
+  if (!client) {
+    client = citizenLookupModule.createCitizenLookup({
+      version: pkg.version,
+      // Stored-data-only by default: basic public lookups must not trigger
+      // live RSI checks (ticket 1414). The stored-data-only option is the
+      // documented DB/cache-only query parameter on GET /api/v1/citizens/
+      // {handle}; the request keeps the public API's own parameter name.
+      fetch: (url, init) => fetch(url, init),
+      storedOnly: true,
+    });
+    lookupClients.set("main", client);
+  }
+  return client;
+}
+
+function widgetSettingsPayload() {
+  return {
+    enabled: widgetSettings.enabled,
+    fields: widgetSettings.fields.slice(),
+    layout: widgetSettings.layout,
+    anchor: widgetSettings.anchor,
+    gapPx: widgetSettings.gapPx,
+  };
+}
+
+function pushWidgetSettingsToOverlay() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  overlayWindow.webContents.send("hud:widget-settings", widgetSettingsPayload());
+}
+
+// Build the tag payload for the overlay: reader tags enriched with the
+// public lookup state + info lines. Tags whose lookup is not ready yet keep
+// their position and get a "Looking up..." line (placeholder state) or
+// nothing extra (not_found / error keep the raw detected name).
+async function enrichTagsForOverlay(tags) {
+  const base = (Array.isArray(tags) ? tags : []).map((t) => ({
+    id: t.id, display: t.display, x: t.x, y: t.y, state: "ready", lines: [],
+  }));
+  if (!widgetSettings.enabled) return base;
+  const client = citizenLookupClient();
+  const out = [];
+  // Lookups run one at a time so the client's pacing floor (about one
+  // request per second) is honest even with several tags in one round.
+  for (const tag of base) {
+    if (!tag.display) { out.push(tag); continue; }
+    let res;
+    try {
+      res = await client.lookup(tag.display);
+    } catch {
+      res = { handle: tag.display, state: "error", record: null };
+    }
+    if (!res || typeof res !== "object") { out.push(tag); continue; }
+    if (res.state === "ready") {
+      tag.display = citizenFieldsDisplayName(res.record, tag.display);
+      tag.lines = citizenInfoLines(res.record, widgetSettings.fields);
+      tag.state = "ready";
+    } else if (res.state === "looking") {
+      tag.state = "looking";
+      tag.lines = [{ text: "Looking up...", tone: "neutral" }];
+    } else {
+      tag.state = res.state === "not_found" ? "not_found" : "error";
+    }
+    out.push(tag);
+  }
+  return out;
+}
+
+// Small pure helpers so the enrichment is unit-testable without Electron.
+function citizenFieldsDisplayName(record, fallback) {
+  const mod = require("../renderer/citizen-fields.js");
+  const name = mod.displayName(record, fallback);
+  return name || fallback;
+}
+
+function citizenInfoLines(record, fields) {
+  const mod = require("../renderer/citizen-fields.js");
+  return mod.infoLines({ record, fields: Array.isArray(fields) ? fields : [] });
+}
+
 // --- HUD-2: reader on/off + capture rounds (ticket 1413) ---
 //
 // The reader pipeline is driven from the follow poll's facts (gameFound,
@@ -344,6 +458,16 @@ function pushTagsToOverlay(tags) {
   lastTags = Array.isArray(tags) ? tags : [];
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   overlayWindow.webContents.send("hud:tags", { tags: lastTags });
+}
+
+// HUD-3: push the enriched payload (lookups resolved or pending). The raw
+// confirmed tags stay in lastTags so a failed enrichment never loses them.
+function pushEnrichedTagsToOverlay(tags) {
+  enrichTagsForOverlay(tags).then((enriched) => {
+    pushTagsToOverlay(enriched);
+  }, () => {
+    pushTagsToOverlay(tags);
+  });
 }
 
 // Push the reader state (including the exclusive-fullscreen notice) to the
@@ -364,6 +488,9 @@ function unloadReader() {
   readerSourceId = null;
   stopIrisReaderInstance();
   supervisor.reset();
+  // HUD-3: a reader reset drops the lookup cache too (names gone means the
+  // lookups are stale; the next session starts fresh).
+  for (const client of lookupClients.values()) client.reset();
   pushTagsToOverlay([]);
 }
 
@@ -383,7 +510,12 @@ function stopIrisReaderInstance() {
 function readerRound(frameBytes, reply, frame) {
   const result = supervisor.round(frameBytes, reply, frame);
   readerDelayMs = result.delayMs;
-  pushTagsToOverlay(result.tags);
+  if (result.tags.length) {
+    // HUD-3: enrich confirmed names with public lookups before drawing.
+    pushEnrichedTagsToOverlay(result.tags);
+  } else {
+    pushTagsToOverlay(result.tags);
+  }
   return result;
 }
 
@@ -624,7 +756,52 @@ ipcMain.handle("reader:state", () => ({
   tags: lastTags.slice(),
 }));
 
+// --- HUD-3 IPC: contacts widget settings (field picker, placement) ---
+
+ipcMain.handle("widget-settings:get", () => widgetSettingsPayload());
+
+ipcMain.handle("widget-settings:set", (_event, patchIn) => {
+  const p = patchIn && typeof patchIn === "object" ? patchIn : {};
+  const next = { ...widgetSettings };
+  if (typeof p.enabled === "boolean") next.enabled = p.enabled;
+  if (Array.isArray(p.fields)) next.fields = contactsSettings.normalizeFields(p.fields);
+  if (p.layout === "inline" || p.layout === "stacked") next.layout = p.layout;
+  if (typeof p.anchor === "string" && contactsSettings.ANCHORS.indexOf(p.anchor) !== -1) next.anchor = p.anchor;
+  if (Number.isFinite(Number(p.gapPx))) {
+    next.gapPx = Math.min(contactsSettings.GAP_MAX, Math.max(contactsSettings.GAP_MIN, Math.trunc(Number(p.gapPx))));
+  }
+  widgetSettings = contactsSettings.normalizeContactsWidgets(next);
+  // Persist (a failed write never blocks the live change).
+  if (settingsStore) {
+    try { settingsStore.patch(p); } catch { /* live change still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  // Re-enrich the current tags so field changes apply immediately (live
+  // preview rule); with the reader idle there is nothing to repaint.
+  if (lastTags.length) pushEnrichedTagsToOverlay(lastTags);
+  return widgetSettingsPayload();
+});
+
+// HUD-3: field picker reset to defaults.
+ipcMain.handle("widget-settings:reset", () => {
+  widgetSettings = contactsSettings.normalizeContactsWidgets(null);
+  if (settingsStore) {
+    try { settingsStore.resetContactsWidgets(); } catch { /* live reset still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  if (lastTags.length) pushEnrichedTagsToOverlay(lastTags);
+  return widgetSettingsPayload();
+});
+
+// HUD-3: the field picker catalog (the fields the public citizen lookup
+// really returns). Static, but served through IPC so the control window
+// never hard-codes the list.
+ipcMain.handle("widget-field-catalog", () => ({
+  fields: contactsSettings.FIELD_FIELDS.map((f) => ({ id: f.id, label: f.label })),
+}));
+
 app.whenReady().then(() => {
+  initSettingsStore();
   createControlWindow();
   createOverlayWindow();
   startFollowing();
@@ -632,6 +809,13 @@ app.whenReady().then(() => {
     if (BrowserWindow.getAllWindows().length === 0) createControlWindow();
   });
 });
+
+// HUD-3: the overlay window needs the current widget settings as soon as it
+// loads (the main process broadcasts on every settings change; this covers
+// the first paint after a window reload).
+function broadcastWidgetSettings() {
+  pushWidgetSettingsToOverlay();
+}
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
@@ -669,5 +853,15 @@ module.exports = {
       gameHidden: gameHiddenFlag,
       gameFullscreen: gameFullscreenFlag,
     }),
+    // HUD-3 test seams.
+    citizenLookupModule,
+    contactsSettings,
+    createSettingsStore,
+    enrichTagsForOverlay,
+    citizenFieldsDisplayName,
+    citizenInfoLines,
+    widgetSettingsPayload,
+    getWidgetSettings: () => widgetSettings,
+    initSettingsStore,
   },
 };

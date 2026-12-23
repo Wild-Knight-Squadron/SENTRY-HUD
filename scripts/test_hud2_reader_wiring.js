@@ -5,11 +5,14 @@
  * Synthetic fixtures only. Covers:
  * - the overlay host page's tag payload handling (src/renderer/overlay.js:
  *   applyTagsPayload drops junk, repaints through the overlay module),
- * - the overlay preload bridge exposes only sentryHud.onTags on the one
- *   hud:tags channel (src/preload/overlay-preload.js),
+ * - the overlay preload bridge exposes sentryHud.onTags on hud:tags and
+ *   sentryHud.onWidgetSettings on hud:widget-settings (HUD-3) and nothing
+ *   else (src/preload/overlay-preload.js),
  * - main.js reader wiring seams: readerRound feeds the supervisor and
  *   pushes tags to the overlay window; syncReaderState applies the capture
- *   policy (idle -> stop+unload, waiting -> pause, capturing -> rounds).
+ *   policy (idle -> stop+unload, waiting -> pause, capturing -> rounds,
+ *   running-but-behind/minimized -> pause, exclusive fullscreen -> the
+ *   policy notice is recorded for reader:state).
  */
 
 "use strict";
@@ -62,7 +65,7 @@ const root = path.join(__dirname, "..");
   console.log("overlay.js: tag payload handling: ok");
 }
 
-// --- preload bridge: only sentryHud.onTags on hud:tags ---
+// --- preload bridge: onTags on hud:tags + onWidgetSettings (HUD-3) only ---
 {
   const preloadSrc = fs.readFileSync(path.join(root, "src", "preload", "overlay-preload.js"), "utf8");
   let exposed = null;
@@ -82,11 +85,15 @@ const root = path.join(__dirname, "..");
   vm.createContext(sandbox);
   vm.runInContext(preloadSrc, sandbox);
   assert.ok(exposed && exposed.key === "sentryHud");
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags"]);
+  // HUD-3 added onWidgetSettings (hud:widget-settings) alongside onTags.
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings"]);
   // The onTags callback registers exactly one listener, on hud:tags.
   assert.deepStrictEqual(channels, []); // nothing registers until onTags runs
   exposed.api.onTags(() => {});
   assert.deepStrictEqual(channels, ["hud:tags"]);
+  // The onWidgetSettings callback registers on hud:widget-settings.
+  exposed.api.onWidgetSettings(() => {});
+  assert.deepStrictEqual(channels, ["hud:tags", "hud:widget-settings"]);
   console.log("overlay-preload.js: narrow bridge: ok");
 }
 
@@ -130,8 +137,15 @@ const root = path.join(__dirname, "..");
     overlayWindow,
     capturePolicy,
     captureLib: require(path.join(root, "src", "main", "capture-round.js")),
+    // HUD-3: unloadReader resets the citizen lookup clients; the slice of
+    // the reader block reads this module-scope binding, so the sandbox must
+    // seed it (a real Map, empty - the reset loop is a no-op over nothing).
+    lookupClients: new Map(),
     desktopCapturer: null,
     controlWindow: null,
+    // The merged slice also contains the HUD-2 capture block, whose
+    // IRIS_WASM_PATH const evaluates path.join(__dirname, ...) at slice
+    // load time; seed both.
     path: require("path"),
     fs: require("fs"),
     __dirname: path.join(root, "src", "main"),

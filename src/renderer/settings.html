@@ -15,24 +15,55 @@
     <section>
       <h2>Status</h2>
       <ul id="status-list">
-        <li>HUD-1 scaffold: app shell only. Name reading, lookups, contacts and
-          reputation arrive in later build steps.</li>
+        <li>Name reading (HUD-2) and contacts widgets (HUD-3) are wired. The
+          real window capture needs the IRIS wasm build (native/iris-wasm).</li>
       </ul>
-    </section>
-    <section>
-      <h2>Name reader</h2>
-      <p id="reader-status" role="status">Reader state unknown.</p>
-      <p id="reader-notice" class="notice" role="alert" hidden></p>
     </section>
     <section>
       <h2>Mode</h2>
       <p>The in-game overlay is click-through in play mode. Interact mode is
         added in a later step; until then the overlay always ignores the mouse.</p>
     </section>
+    <section>
+      <h2>Name reader</h2>
+      <p id="reader-status" role="status">Reader state unknown.</p>
+      <p id="reader-notice" class="notice" role="alert" hidden></p>
+    </section>
+    <section id="contacts-widgets">
+      <h2>Contacts widgets (name tags)</h2>
+      <p id="cw-hint" class="tagline">Detected names are looked up publicly and
+        shown in the overlay. Changes apply immediately.</p>
+      <label class="cw-row">
+        <input type="checkbox" id="cw-enabled" checked>
+        Show name tags in the overlay
+      </label>
+      <div class="cw-row">
+        <span class="cw-label">Layout</span>
+        <label><input type="radio" name="cw-layout" value="stacked" checked> Stacked</label>
+        <label><input type="radio" name="cw-layout" value="inline"> Inline</label>
+      </div>
+      <div class="cw-row">
+        <span class="cw-label">Anchor</span>
+        <select id="cw-anchor"></select>
+      </div>
+      <div class="cw-row">
+        <span class="cw-label">Gap (px)</span>
+        <input type="number" id="cw-gap" min="0" max="24" step="1" value="4">
+      </div>
+      <h3>Shown on the tag</h3>
+      <ul id="cw-shown" class="cw-list" aria-label="Shown on the tag"></ul>
+      <h3>Available fields</h3>
+      <ul id="cw-available" class="cw-list" aria-label="Available fields"></ul>
+      <div class="cw-row">
+        <button type="button" id="cw-reset">Reset to defaults</button>
+      </div>
+      <div id="cw-error" class="cw-error" hidden></div>
+    </section>
   </main>
-  <!-- Loaded after #reader-status / #reader-notice exist so the script
-       finds them at load time; settings.js also defers to
-       DOMContentLoaded when they are still missing. -->
+  <!-- Loaded after the reader elements (#reader-status / #reader-notice)
+       exist so the script finds them at load time; settings.js also defers
+       to DOMContentLoaded when they are still missing. -->
   <script src="settings.js"></script>
+  <script src="contacts-widget-picker.js"></script>
 </body>
 </html>

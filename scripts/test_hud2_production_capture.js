@@ -286,6 +286,10 @@ function testFullscreenNoticeWiring() {
     overlayWindow: null,
     capturePolicy,
     captureLib: require(path.join(root, "src", "main", "capture-round.js")),
+    // HUD-3: unloadReader resets the citizen lookup clients; seed the
+    // module-scope binding the sliced block reads (empty Map - the reset
+    // loop is a no-op over nothing).
+    lookupClients: new Map(),
     desktopCapturer: null,
     path,
     fs,
