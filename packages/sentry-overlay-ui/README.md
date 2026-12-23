@@ -36,12 +36,24 @@ never draws a tag without a usable name or on-screen position.
 
 ```
 const ui = SentryOverlayUi.create();
-ui.render(stageEl, payload, host);   // draws tags into stageEl; returns count drawn
-ui.clear();                          // empties the layer
+ui.render(stageEl, payload, host, cfg);  // draws tags into stageEl; returns count drawn
+ui.clear();                              // empties the layer
 ```
 
 `host` is `{ width, height }` in pixels (the game window client area); tag
 positions are fractions of it.
+
+`cfg` (optional) carries the HUD-3 placement options `{ anchor, layout,
+gapPx }` plus the HUD-4 correction drag hooks:
+
+- `overrides`: `{ id -> { x, y } }` positions applied before placement (the
+  player's arrangement; junk entries leave the tag untouched).
+- `onTag(tagEl, entry)`: called once per drawn tag element at the end of an
+  interact-mode render, so the host can bind drag listeners.
+- `onTagMove(tagEl, ev)`: optional pointermove hook per draggable tag.
+
+In interact mode every drawn tag element carries `data-draggable="1"` so
+the host can find it; in play mode elements are fully inert.
 
 ## Rules
 
@@ -53,5 +65,9 @@ positions are fractions of it.
   arrange them; play mode draws only the payload. The interact-mode grid,
   "Interact mode" badge and Done button are host elements, not part of the
   module.
+- HUD-4 correction: the module never moves a widget itself. It reports
+  drawn tags (cfg.onTag) and applies the host's stored positions
+  (cfg.overrides); dragging, persistence and the play-mode "no moving"
+  rule live in the host (SENTRY-HUD overlay window).
 - No network, no reader, no lookup: pure drawing from the payload.
 - Synthetic fixtures only in tests (SynthPilotA, SynthPilotB, SYNTHORG).

@@ -23,6 +23,15 @@
  * draws the sample contacts widgets with made-up names) and asks the main
  * process to leave interact mode on Esc or Done. The renderer never flips
  * the window's click-through state itself.
+ *
+ * HUD-4 correction: widget dragging. The widget settings payload carries
+ * the arranged positions book ({ id -> {x, y} }, 0..1 fractions); every
+ * render applies it through the module's overrides so a moved widget keeps
+ * its place across repaints and restarts. In interact mode the module
+ * marks every tag draggable and this script binds pointer drag listeners
+ * that report the drop position to the main process (sentryHud.moveWidget).
+ * In play mode no listeners are bound and the window is click-through, so
+ * widgets cannot be moved.
  */
 "use strict";
 
@@ -37,6 +46,10 @@
   let tags = [];
   // HUD-3 placement options; defaults match the settings model.
   let widgetCfg = { enabled: true, layout: "stacked", anchor: "right", gapPx: 4 };
+  // HUD-4 correction: the arranged widget positions ({ id -> {x, y} })
+  // from the main process; applied to every render through the module's
+  // overrides so moved widgets keep their place.
+  let positions = {};
   // HUD-4: the mode the main process last sent ("play" | "interact").
   let mode = "play";
 
@@ -48,8 +61,68 @@
     return { width: window.innerWidth || 1, height: window.innerHeight || 1 };
   }
 
+  // HUD-4 correction: report one dragged widget position to the main
+  // process (it validates, stores and persists). Never throws in the UI.
+  function moveWidget(id, x, y) {
+    if (mode !== "interact") return; // play mode: widgets are never movable
+    if (!window.sentryHud || typeof window.sentryHud.moveWidget !== "function") return;
+    Promise.resolve(window.sentryHud.moveWidget({ id: id, x: x, y: y })).catch(() => { /* never throw in the UI */ });
+  }
+
+  // HUD-4 correction: bind one draggable tag element. pointerdown starts
+  // the drag, pointermove tracks it, pointerup reports the final position
+  // as 0..1 fractions of the host. Listeners are bound only in interact
+  // mode (the module marks draggable tags there); in play mode no element
+  // is draggable and the window is click-through anyway.
+  function bindDraggable(node, entry) {
+    if (!node || typeof node.addEventListener !== "function") return;
+    let dragging = false;
+    node.addEventListener("pointerdown", (ev) => {
+      if (mode !== "interact" || !ev || ev.button !== 0) return;
+      dragging = true;
+      if (typeof node.setPointerCapture === "function" && ev.pointerId !== undefined) {
+        try { node.setPointerCapture(ev.pointerId); } catch { /* capture is best-effort */ }
+      }
+      ev.preventDefault();
+    });
+    node.addEventListener("pointermove", (ev) => {
+      if (!dragging || !ev) return;
+      const size = hostSize();
+      const x = clamp01((ev.clientX || 0) / size.width);
+      const y = clamp01((ev.clientY || 0) / size.height);
+      node.style.left = Math.round(x * size.width) + "px";
+      node.style.top = Math.round(y * size.height) + "px";
+    });
+    const finish = (ev) => {
+      if (!dragging) return;
+      dragging = false;
+      const size = hostSize();
+      const x = clamp01(((ev && ev.clientX) || 0) / size.width);
+      const y = clamp01(((ev && ev.clientY) || 0) / size.height);
+      moveWidget(entry && entry.tag ? entry.tag.id : "", x, y);
+    };
+    node.addEventListener("pointerup", finish);
+    node.addEventListener("pointercancel", finish);
+  }
+
+  function clamp01(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return 0;
+    return Math.min(1, Math.max(0, n));
+  }
+
+  function renderCfg() {
+    return {
+      layout: widgetCfg.layout,
+      anchor: widgetCfg.anchor,
+      gapPx: widgetCfg.gapPx,
+      overrides: positions,
+      onTag: bindDraggable,
+    };
+  }
+
   function repaint() {
-    ui.render(stage, { mode: mode, tags: tags }, hostSize(), widgetCfg);
+    ui.render(stage, { mode: mode, tags: tags }, hostSize(), renderCfg());
   }
 
   // HUD-4: show the interact-mode visuals only in interact mode (grid,
@@ -103,7 +176,9 @@
   }
 
   // HUD-3: placement + field settings from the main process. Junk in the
-  // payload falls back to the defaults; the render never throws.
+  // payload falls back to the defaults; the render never throws. HUD-4
+  // correction: the payload also carries the arranged widget positions
+  // book (positions: { id -> {x, y} }); junk entries are dropped.
   function applyWidgetSettings(payload) {
     const s = payload && typeof payload === "object" ? payload : {};
     widgetCfg = {
@@ -112,7 +187,25 @@
       anchor: typeof s.anchor === "string" ? s.anchor : "right",
       gapPx: Number.isFinite(Number(s.gapPx)) ? Number(s.gapPx) : 4,
     };
+    positions = normalizePositionsBook(s.positions);
     repaint();
+  }
+
+  // HUD-4 correction: keep only well-formed position entries ({ id ->
+  // {x, y} } with 0..1 fractions). Junk is dropped, never stored.
+  function normalizePositionsBook(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const out = {};
+    for (const key of Object.keys(src)) {
+      const entry = src[key];
+      if (!entry || typeof entry !== "object") continue;
+      const x = Number(entry.x);
+      const y = Number(entry.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      if (x < 0 || x > 1 || y < 0 || y > 1) continue;
+      out[key] = { x: x, y: y };
+    }
+    return out;
   }
 
   // HUD-4: the mode from the main process. Junk falls back to play mode

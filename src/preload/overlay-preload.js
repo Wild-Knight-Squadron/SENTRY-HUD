@@ -37,4 +37,9 @@ contextBridge.exposeInMainWorld("sentryHud", {
     ipcRenderer.on("hud:mode", (_event, payload) => callback(payload));
   },
   exitInteract: () => ipcRenderer.invoke("hud:exit-interact"),
+  // HUD-4 correction: report one dragged contacts-widget position to the
+  // main process (interact mode only; the window is click-through outside
+  // it, so no drag can reach the renderer there). The payload is
+  // { id, x, y } with 0..1 fractions of the game window.
+  moveWidget: (entry) => ipcRenderer.invoke("hud:widget-move", entry),
 });

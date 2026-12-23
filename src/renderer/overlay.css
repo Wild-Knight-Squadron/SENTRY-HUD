@@ -84,3 +84,11 @@ body[data-mode="play"] .sou-layer {
 body[data-mode="interact"] .sou-layer {
   opacity: 1;
 }
+
+/* HUD-4 correction: in interact mode the contacts widgets are drag
+   handles. The host window takes the mouse only in interact mode, so
+   these rules can never make a widget movable in play mode. */
+body[data-mode="interact"] .sou-tag[data-draggable] {
+  pointer-events: auto;
+  cursor: move;
+}

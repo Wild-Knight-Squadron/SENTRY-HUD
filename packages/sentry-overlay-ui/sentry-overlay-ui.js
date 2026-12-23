@@ -20,6 +20,14 @@
  * (grid + "Interact mode" badge are host elements, toggled by the host
  * script) and draws the sample contacts widgets with made-up names so the
  * player can arrange them. Sample tags are never drawn in play mode.
+ *
+ * HUD-4 correction: widget dragging. render takes cfg.overrides ({ id ->
+ * {x, y} }) applied per tag id BEFORE placement, so a position the player
+ * moved in interact mode survives every repaint. In interact mode every
+ * tag element also gets data-draggable="1" and the module calls cfg.onTag
+ * (or cfg.onTagMove) at the end of each render so the host can bind drag
+ * listeners (dragging in play mode is the host's gate: the window is
+ * click-through, so no drag event can reach a tag there).
  */
 
 (function (root, factory) {
@@ -41,7 +49,7 @@
   // made-up names (synthetic fixtures convention: SynthPilotA/B).
   const SAMPLE_TAGS = [
     { id: "sample-synthpilota", display: "SynthPilotA", x: 0.3, y: 0.35, tone: "good", lines: [{ text: "Sample widget", tone: "neutral" }] },
-    { id: "sample-synthpilotp", display: "SynthPilotB", x: 0.62, y: 0.55, tone: "neutral", lines: [{ text: "Drag me in interact mode", tone: "neutral" }] },
+    { id: "sample-synthpilotp", display: "SynthPilotB", x: 0.62, y: 0.55, tone: "neutral", lines: [{ text: "Drag to arrange", tone: "neutral" }] },
   ];
 
   // The mode a payload renders in: "interact" only when explicitly set,
@@ -183,16 +191,36 @@
     };
   }
 
-  function tagHtml(tag, placed) {
+  function tagHtml(tag, placed, interact) {
     const info = placed.lines.length
       ? `<div class="sou-info" style="left:${placed.blockLeft - placed.left}px;top:${placed.blockTop - placed.top}px;max-width:${placed.blockLineWidth}px">`
         + placed.lines.map((l) => `<div class="sou-line" data-tone="${escapeHtml(l.tone)}">${escapeHtml(l.text)}</div>`).join("")
         + `</div>`
       : "";
-    return `<div class="sou-tag" data-id="${escapeHtml(tag.id)}" style="left:${placed.left}px;top:${placed.top}px" data-tone="${escapeHtml(tag.tone)}">`
+    // HUD-4: in interact mode every tag is a drag handle; in play mode the
+    // element stays fully inert (the window is click-through anyway).
+    const dragAttr = interact ? ' data-draggable="1"' : "";
+    return `<div class="sou-tag" data-id="${escapeHtml(tag.id)}" style="left:${placed.left}px;top:${placed.top}px" data-tone="${escapeHtml(tag.tone)}"${dragAttr}>`
       + `<div class="sou-name">${escapeHtml(tag.name)}</div>`
       + info
       + `</div>`;
+  }
+
+  // HUD-4: apply one stored position override to a normalized tag. Junk
+  // (missing override, non-finite or out-of-range fractions) leaves the
+  // tag untouched. Never throws.
+  function applyPositionOverride(tag, override) {
+    if (!override || typeof override !== "object") return tag;
+    const x = Number(override.x);
+    const y = Number(override.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return tag;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return tag;
+    return Object.assign({}, tag, { x, y });
+  }
+
+  // Escape one id for a CSS attribute selector (querySelectorAll).
+  function cssEscape(value) {
+    return String(value == null ? "" : value).replace(/[\\"\]/g, "\\$&");
   }
 
   function create() {
@@ -209,11 +237,16 @@
       return layer;
     }
 
-    // Draw the payload into stage. cfg: { anchor, layout, gapPx } placement
-    // options (HUD-3). payload.mode (HUD-4): "interact" draws the sample
-    // contacts widgets (made-up names) on top of the payload tags; play
-    // mode draws only the payload. Returns the number of tags drawn; never
-    // throws.
+    // Draw the payload into stage. cfg: { anchor, layout, gapPx, overrides,
+    // onTag, onTagMove } placement options (HUD-3) + HUD-4 drag hooks.
+    // payload.mode: "interact" draws the sample contacts widgets (made-up
+    // names) on top of the payload tags; play mode draws only the payload.
+    // cfg.overrides ({ id -> {x, y} }) replaces a tag's position before
+    // placement (the player's arrangement); cfg.onTag(tagEl) and
+    // cfg.onTagMove(tagEl, ev) are called for every drawn tag element at
+    // the end of the render so the host can bind drag handlers (host
+    // gates: dragging must never run in play mode). Returns the number of
+    // tags drawn; never throws.
     function render(stage, payload, host, cfg) {
       const el = ensureLayer(stage);
       if (!el) return 0;
@@ -224,8 +257,34 @@
       const tags = modeOf(payload) === "interact"
         ? sourceTags.concat(SAMPLE_TAGS.map(normalizeTag).filter(Boolean))
         : sourceTags;
-      const html = tags.map((tag) => tagHtml(tag, layoutTag(tag, size, cfg))).join("");
+      const interact = modeOf(payload) === "interact";
+      const opts = cfg && typeof cfg === "object" ? cfg : {};
+      const overrides = opts.overrides && typeof opts.overrides === "object" ? opts.overrides : null;
+      const placedTags = [];
+      const html = tags.map((tag) => {
+        const t = overrides
+          ? applyPositionOverride(tag, overrides[String(tag.id)])
+          : tag;
+        const placed = layoutTag(t, size, opts);
+        placedTags.push({ tag: t, placed });
+        return tagHtml(t, placed, interact);
+      }).join("");
       el.innerHTML = html;
+      if (interact) {
+        const onTag = typeof opts.onTag === "function" ? opts.onTag : null;
+        const onTagMove = typeof opts.onTagMove === "function" ? opts.onTagMove : null;
+        if (onTag && typeof el.querySelectorAll === "function") {
+          placedTags.forEach((entry) => {
+            const node = el.querySelectorAll('.sou-tag[data-id="' + cssEscape(entry.tag.id) + '"]')[0];
+            if (node) onTag(node, entry);
+          });
+        }
+        if (onTagMove && typeof el.querySelectorAll === "function") {
+          el.querySelectorAll(".sou-tag[data-draggable]").forEach((node) => {
+            node.addEventListener("pointermove", (ev) => onTagMove(node, ev));
+          });
+        }
+      }
       return tags.length;
     }
 
@@ -242,6 +301,8 @@
     layoutTag,
     escapeHtml,
     modeOf,
+    applyPositionOverride,
+    cssEscape,
     SAMPLE_TAGS,
     TONES,
     ANCHORS,

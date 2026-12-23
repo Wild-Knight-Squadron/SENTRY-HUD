@@ -52,6 +52,7 @@ const confirmRules = require("../renderer/iris-reader/confirm.js");
 const captureLib = require("./capture-round");
 const citizenLookupModule = require("./citizen-lookup");
 const contactsSettings = require("./contacts-settings");
+const widgetPositions = require("./widget-positions");
 const { createSettingsStore } = require("./settings-store");
 const pkg = require("../../package.json");
 
@@ -408,6 +409,10 @@ function startFollowing() {
 
 let widgetSettings = contactsSettings.fromSettings(null);
 let settingsStore = null;
+// HUD-4 correction: the widget positions the player arranged in interact
+// mode (dragged contacts widgets). Persisted through the settings store;
+// applied on top of the pushed payload/tag positions before each render.
+let widgetPositionBook = {};
 const lookupClients = new Map(); // lookup client per reader session (reset on reader off)
 
 // HUD-3: load the persisted contacts widget settings at startup (a missing
@@ -415,10 +420,13 @@ const lookupClients = new Map(); // lookup client per reader session (reset on r
 function initSettingsStore() {
   try {
     settingsStore = createSettingsStore({ userDataPath: app.getPath("userData") });
-    widgetSettings = contactsSettings.fromSettings(settingsStore.load());
+    const loaded = settingsStore.load();
+    widgetSettings = contactsSettings.fromSettings(loaded);
+    widgetPositionBook = widgetPositions.fromSettings(loaded);
   } catch {
     settingsStore = null;
     widgetSettings = contactsSettings.fromSettings(null);
+    widgetPositionBook = widgetPositions.fromSettings(null);
   }
   return widgetSettings;
 }
@@ -447,7 +455,16 @@ function widgetSettingsPayload() {
     layout: widgetSettings.layout,
     anchor: widgetSettings.anchor,
     gapPx: widgetSettings.gapPx,
+    // HUD-4 correction: the arranged positions ride with the settings so
+    // the overlay renderer can re-apply them on every repaint.
+    positions: { ...widgetPositionBook },
   };
+}
+
+// HUD-4 correction: the positions book alone (what the overlay window gets
+// right after a drag, and what the tests inspect).
+function widgetPositionsPayload() {
+  return { ...widgetPositionBook };
 }
 
 function pushWidgetSettingsToOverlay() {
@@ -845,12 +862,31 @@ ipcMain.handle("widget-settings:set", (_event, patchIn) => {
 // HUD-3: field picker reset to defaults.
 ipcMain.handle("widget-settings:reset", () => {
   widgetSettings = contactsSettings.normalizeContactsWidgets(null);
+  widgetPositionBook = widgetPositions.fromSettings(null);
   if (settingsStore) {
     try { settingsStore.resetContactsWidgets(); } catch { /* live reset still applies */ }
   }
   pushWidgetSettingsToOverlay();
   if (lastTags.length) pushEnrichedTagsToOverlay(lastTags);
   return widgetSettingsPayload();
+});
+
+// HUD-4 correction: one dragged widget position. The overlay renderer
+// reports a drag (interact mode only - outside it the window is
+// click-through, so no drag event can reach the renderer) with the new
+// fraction position { id, x, y }. The main process validates, stores and
+// persists it (a failed write never loses the live position), then pushes
+// the updated settings back so every repaint uses the new position. Junk
+// is refused (nothing stored, the book unchanged).
+ipcMain.handle("hud:widget-move", (_event, entryIn) => {
+  const entry = widgetPositions.normalizePositionEntry(entryIn);
+  if (!entry) return { ok: false, positions: widgetPositionsPayload() };
+  widgetPositionBook[entry.id] = { x: entry.x, y: entry.y };
+  if (settingsStore) {
+    try { settingsStore.setPosition(entry.id, entry.x, entry.y); } catch { /* live move still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  return { ok: true, positions: widgetPositionsPayload() };
 });
 
 // HUD-3: the field picker catalog (the fields the public citizen lookup
@@ -962,12 +998,15 @@ module.exports = {
     // HUD-3 test seams.
     citizenLookupModule,
     contactsSettings,
+    widgetPositions,
     createSettingsStore,
     enrichTagsForOverlay,
     citizenFieldsDisplayName,
     citizenInfoLines,
     widgetSettingsPayload,
+    widgetPositionsPayload,
     getWidgetSettings: () => widgetSettings,
+    getWidgetPositionBook: () => widgetPositionBook,
     initSettingsStore,
   },
 };
