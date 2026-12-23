@@ -6,9 +6,10 @@ run must read this file and continue from the "Next step" below, not restart.
 - HESK ticket: 1413 ([HUD-2] IRIS name reader and Star Citizen window capture)
 - Branch: overlay-dev/t1413-hud-2-iris-reader
 - Head SHA: (see `git log -1 --format=%h`)
-- Status: CORRECTION RUN IN PROGRESS (review FAIL addressed; checkpoint push, hand-back next)
+- Status: HANDED IN (correction 2 addressed, tests green, reply posted)
 - Last completed step: all HUD-2 code committed on this branch, PLUS the
-  supervisor-review correction (5ef6866):
+  supervisor-review correction (5ef6866) and correction 2 (9825885 +
+  6377e84):
   (1) provenance docs (docs/SHARED-FILES.md, aea40ce);
   (2) capture policy src/main/capture-policy.js (736444b);
   (3) IRIS models + Rust source + build.sh + hash gate
@@ -40,16 +41,17 @@ run must read this file and continue from the "Next step" below, not restart.
   it exists the reader factory stays null and rounds feed the supervisor
   with no frame (the pause path); the capture wiring, policy decisions,
   notice and tests are all real and green.
-- Tests run and results: `node scripts/run-unit-tests.js` -> 8 passed,
-  0 failed (8 files) at 5ef6866 (2026-12-23 correction run).
+- Tests run and results: `node scripts/run-unit-tests.js` -> 9 passed,
+  0 failed (9 files) at 6377e84 (2026-12-23 correction-2 run).
 - Open questions: none.
 - UNVERIFIED: the wasm build (no Rust toolchain on this host; build.sh is
   committed and must be run by a developer with rustup + the
   wasm32-unknown-unknown target); Windows behavior; real in-game overlay
   with live Star Citizen; real desktop-capturer window sources on Linux
-  (this host has no X display); the real wmctrl/xprop stack-order and
-  _NET_WM_STATE reads on a live desktop (the parsers are unit-tested with
-  synthetic output only).
+  (this host has no X display); the real getUserMedia/OffscreenCanvas grab
+  in the capture-host window (stubbed in unit tests); the real wmctrl/xprop
+  stack-order and _NET_WM_STATE reads on a live desktop (the parsers are
+  unit-tested with synthetic output only).
 - Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
@@ -127,6 +129,43 @@ run must read this file and continue from the "Next step" below, not restart.
     window-source grab, readerCaptureRound with synthetic capturer);
     test_hud2_capture_policy.js and test_hud2_reader_wiring.js retargeted
     to the new facts contract.
+  (9) CORRECTION 2 (9825885, 6377e84): the four review items at 959b46d -
+  - production grab: hidden capture-host renderer window
+    (src/renderer/capture-host.html/.js, getUserMedia + OffscreenCanvas ->
+    RGB24 base64; "screen:" ids rejected so the desktop is never captured)
+    driven by main.js defaultGrabSourceFrame via executeJavaScript;
+  - reader load: ensureIrisReader assigns the ported IrisReader to
+    captureDeps.irisReader when iris.wasm exists (pause path when not);
+    stopIrisReaderInstance in unloadReader; requireIrisReaderModule seam;
+  - visible fullscreen notice: pushReaderState -> hud:reader-state, new
+    src/preload/control-preload.js, src/renderer/settings.js +
+    settings.html "Name reader" section (#reader-status, #reader-notice);
+  - frontness: xprop _NET_CLIENT_LIST_STACKING primary (parseXpropStackOrder),
+    wmctrl list order fallback only; gameWindowIsFrontmost takes an ignore
+    list so the overlay's own rows never decide frontness;
+  - tests: scripts/test_hud2_production_capture.js (new, covers all four
+    items with synthetic fixtures); reader-wiring and window-capture tests
+    retargeted to the new seams.
 - Suite at 5ef6866: 8 passed, 0 failed (8 files).
 - UNVERIFIED: real wmctrl/xprop reads on a live desktop; real
   desktop-capturer frame grab; wasm build (Rust toolchain).
+
+### 2026-12-23 07:12 UTC - Run 5 started (correction 2, second review FAIL)
+
+- Review FAIL (staff 14) at 959b46d named four items: production grab used
+  renderer-only APIs in the main process; irisReader never assigned;
+  fullscreen notice had no renderer surface; frontness used wmctrl list
+  order and counted the overlay itself.
+- Resumed from 959b46d in the scratch checkout; fixes implemented and
+  committed:
+  - 9825885: capture-host renderer window + defaultGrabSourceFrame;
+    ensureIrisReader/stopIrisReaderInstance + requireIrisReaderModule;
+    pushReaderState/hud:reader-state + control-preload.js + settings.js +
+    settings.html notice section; xprop stacking order primary with the
+    overlay ignored by title.
+  - 6377e84: scripts/test_hud2_production_capture.js (vm-slice sandbox with
+    the sandboxRequireIrisReaderModule seam; fixture wasm under os.tmpdir
+    with finally cleanup); reader-wiring and window-capture test fixtures
+    retargeted.
+- Suite at 6377e84: 9 passed, 0 failed (9 files). Pushed 9825885..6377e84.
+- Hand-back posted as Replied.
