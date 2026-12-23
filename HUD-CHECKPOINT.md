@@ -13,24 +13,49 @@ run must read this file and continue from the "Next step" below, not restart.
   HUD-4 head is a real ancestor (`git merge-base --is-ancestor 14947b6
   HEAD` passes; git merge itself is not runnable in this environment).
 - Head SHA: see git log (checkpoint commits follow each step).
-- Status: IN PROGRESS (steps 1-3 done; builds next)
-- Last completed step: Step 3 - packaging path committed
-  (electron-builder.yml, scripts/after-pack.js license hook, pack:win /
-  pack:linux scripts, electron-builder devDependency + lockfile) and the
-  README "Development builds" section added; unit suite 20/20 green.
-- Next step: Step 4 - build the Linux AppImage with npm run pack:linux,
-  confirm the packaged app starts, report artifact names/sizes/hashes;
-  the Windows zip cannot be built on this Linux-only host (reported
-  plainly in the hand-back).
-- Tests run and results: `node scripts/run-unit-tests.js` -> 20 passed,
-  0 failed (all HUD-1..HUD-8 tests including the HUD-4 correction tests).
+- Status: DONE pending review (steps 1-4 complete; AppImage launch
+  blocked on this host, needs a machine with libnss3 + FUSE + a display)
+- Last completed step: Step 4 - the Linux AppImage built with the final
+  config (npm run pack:linux -> dist/sentry-hud-0.1.0-linux-x64.AppImage,
+  114378099 bytes, sha256 d2a4bc82469a2d3e79eb72d32e7d3207bbc22879897b493c4f7f821adfcdb315).
+  The after-pack license check passed in the real build; the asar carries
+  src + packages (UI code + OFL fonts) + package.json, iris.wasm is
+  unpacked, the Rust toolchain output is not shipped.
+- Next step: none on this host. NAVCOM-Manager reviews and opens the
+  draft PR; the packaged-app launch check and the Windows zip build need
+  a machine with libnss3, FUSE (or --appimage-extract) and a display,
+  and Windows for the zip. Both are reported plainly in the hand-back.
+- Tests run and results: `node scripts/run-unit-tests.js` -> 21 passed,
+  0 failed (all HUD-1..HUD-8 tests + the new HUD-9 packaging test;
+  ancestry check `git merge-base --is-ancestor 14947b6 HEAD` passes).
 - Open questions: none.
-- UNVERIFIED: Windows build and launch (this host is Linux-only); real
-  in-game overlay; live public reputation endpoints (tests use mocked
-  clients).
+- UNVERIFIED: the packaged Linux app launch (this host has no libnss3,
+  no FUSE and no display; the binary stops at the dynamic linker), the
+  Windows build and launch (this host is Linux-only), real in-game
+  overlay, live public reputation endpoints (tests use mocked clients).
 - Commit state: step 1 committed; checkpoint pushed with it.
 
 ## Work log
+
+### 2026-12-23 - HUD-9 step 4: Linux AppImage build (GitHub issue 1)
+
+- npm run pack:linux with the final config produced
+  dist/sentry-hud-0.1.0-linux-x64.AppImage (114378099 bytes, sha256
+  d2a4bc82469a2d3e79eb72d32e7d3207bbc22879897b493c4f7f821adfcdb315).
+  The after-pack GPL-30 license check passed inside the real build.
+- Package contents verified: the asar carries src/**, packages/**
+  (the UI code and the bundled OFL fonts) and package.json; iris.wasm
+  is unpacked next to the reader module; the Rust toolchain output
+  (native/**) is not shipped (the models are compiled into the wasm).
+- Launch check BLOCKED on this host: no libnss3, no FUSE (the AppImage
+  refuses to mount; the extracted tree and the unpacked build both stop
+  at the dynamic linker) and no display. The launch needs a machine
+  with libnss3 + FUSE (or --appimage-extract) + a display; reported
+  plainly in the hand-back.
+- The Windows zip cannot be built on this Linux-only host; reported
+  plainly in the hand-back.
+- Ancestry: `git merge-base --is-ancestor 14947b6 HEAD` passes.
+- Tests: node scripts/run-unit-tests.js -> 21 passed, 0 failed.
 
 ### 2026-12-23 - HUD-9 steps 2-3: packaging path + build docs (GitHub issue 1)
 
