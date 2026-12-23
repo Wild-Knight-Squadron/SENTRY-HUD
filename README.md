@@ -15,10 +15,12 @@ The IRIS name-reading models are by Niteb1rd (GPL-3.0).
 - Follows the Star Citizen window and shows a frameless, transparent
   in-game overlay on top of it.
 - Play mode: the overlay is click-through and draws name tags with SENTRY
-  data next to each player name.
-- Interact mode (a later build step): the overlay takes input so you can
-  interact with HUD elements, add reputation reports and look up citizens
-  and organizations.
+  data next to each player name. The filtered contact lists stay visible
+  (dimmed and click-through) in play mode.
+- Interact mode: the overlay takes input so you can arrange the contacts
+  widgets and the filtered contact lists, add reputation reports and look
+  up citizens and organizations. Enter it with Ctrl+Shift+S (or the
+  control-window toggle) and leave it with Esc or the Done button.
 - Reads no Star Citizen telemetry, never injects into the game, never reads
   game memory and never sends input to the game. The game is only located
   as a window to follow.
