@@ -166,8 +166,9 @@ const root = path.join(__dirname, "..");
   vm.createContext(sandbox);
   vm.runInContext(preloadSrc, sandbox);
   assert.ok(exposed && exposed.key === "sentryHud");
-  // HUD-5 added onAccount (hud:account) to the overlay preload surface.
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "onAccount"]);
+  // HUD-5 added onAccount (hud:account) and the HUD-5 correction added
+  // onDeviceSignIn (hud:device-signin) to the overlay preload surface.
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "onAccount", "onDeviceSignIn"]);
   exposed.api.onTags(() => {});
   exposed.api.onWidgetSettings(() => {});
   exposed.api.onMode(() => {});
