@@ -192,13 +192,16 @@
   }
 
   // HUD-4 correction: keep only well-formed position entries ({ id ->
-  // {x, y} } with 0..1 fractions). Junk is dropped, never stored.
+  // {x, y} } with 0..1 fractions). Junk is dropped, never stored. null /
+  // undefined / empty coordinates are junk (Number of them would be 0).
   function normalizePositionsBook(raw) {
     const src = raw && typeof raw === "object" ? raw : {};
     const out = {};
     for (const key of Object.keys(src)) {
       const entry = src[key];
       if (!entry || typeof entry !== "object") continue;
+      if (entry.x === null || entry.x === undefined || entry.x === "") continue;
+      if (entry.y === null || entry.y === undefined || entry.y === "") continue;
       const x = Number(entry.x);
       const y = Number(entry.y);
       if (!Number.isFinite(x) || !Number.isFinite(y)) continue;

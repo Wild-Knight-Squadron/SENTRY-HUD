@@ -24,13 +24,17 @@
 const POSITIONS_KEY = "widgetPositions";
 
 // Normalized positions book: { id -> { x, y } }. Missing, garbage or an
-// empty book -> an empty book. Never throws.
+// empty book -> an empty book. Never throws. Number(null) is 0, so null /
+// undefined / empty-string entries are skipped explicitly before the
+// finite check.
 function normalizePositions(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   const out = {};
   for (const key of Object.keys(src)) {
     const entry = src[key];
     if (!entry || typeof entry !== "object") continue;
+    if (entry.x === null || entry.x === undefined || entry.x === "") continue;
+    if (entry.y === null || entry.y === undefined || entry.y === "") continue;
     const x = Number(entry.x);
     const y = Number(entry.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
@@ -47,11 +51,14 @@ function fromSettings(settings) {
 }
 
 // Validate one drag payload { id, x, y }. Returns { id, x, y } or null for
-// junk. Never throws.
+// junk. Never throws. null/undefined/empty coordinates are junk (Number
+// of them would be 0, a valid fraction).
 function normalizePositionEntry(raw) {
   const e = raw && typeof raw === "object" ? raw : {};
   const id = String(e.id == null ? "" : e.id).trim();
   if (!id) return null;
+  if (e.x === null || e.x === undefined || e.x === "") return null;
+  if (e.y === null || e.y === undefined || e.y === "") return null;
   const x = Number(e.x);
   const y = Number(e.y);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;

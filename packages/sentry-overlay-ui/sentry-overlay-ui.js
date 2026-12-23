@@ -220,7 +220,7 @@
 
   // Escape one id for a CSS attribute selector (querySelectorAll).
   function cssEscape(value) {
-    return String(value == null ? "" : value).replace(/[\\"\]/g, "\\$&");
+    return String(value == null ? "" : value).replace(/["'\\]/g, "\\$&");
   }
 
   function create() {
