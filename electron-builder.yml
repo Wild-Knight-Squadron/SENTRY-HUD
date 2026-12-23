@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# HUD-9 packaging path. Development builds only: a Windows zip (x64) and a
+# Linux AppImage (x64). No deb, rpm or other packages. Unsigned for now;
+# Microsoft Azure Trusted Signing is added later in the marked block below.
+appId: com.wildknightsquadron.sentry-hud
+productName: SENTRY HUD
+copyright: Copyright (C) 2025-2026 Wild Knight Squadron and contributors. Portions Copyright (C) Niteb1rd (IRIS), GPL-3.0.
+asar: true
+forceCodeSigning: false
+publish: null
+directories:
+  output: dist
+# GPL-30: license notices travel with every package. to: is relative to the
+# resources directory, so the names carry no resources/ prefix.
+extraResources:
+  - from: LICENSE
+    to: LICENSE
+  - from: NOTICE
+    to: NOTICE
+  - from: THIRD-PARTY-NOTICES.md
+    to: THIRD-PARTY-NOTICES.md
+files:
+  - src/**/*
+  - packages/**/*
+  - package.json
+  # The Rust toolchain output is a local build product (git-ignored) and is
+  # never shipped: the IRIS models are compiled into iris.wasm at build
+  # time (include_bytes! in native/iris-wasm/src/wasm.rs), so the package
+  # only needs the wasm artifact itself.
+  - "!native/**"
+# Keep the wasm out of the asar so its path stays stable and it can be
+# read next to the main module on both platforms.
+asarUnpack:
+  - src/renderer/iris-reader/iris.wasm
+afterPack: scripts/after-pack.js
+win:
+  # No icon yet: the HUD has no icon.ico of its own; electron-builder
+  # falls back to the default Electron icon when the icon field is unset.
+  # Add icons/icon.ico later for a branded Windows build.
+  # Signing is off for the development builds (no automatic certificate
+  # discovery, no SignPath). Azure Trusted Signing is added here later.
+  # --- AZURE TRUSTED SIGNING PLACEHOLDER (do not remove) ---
+  # Fill the azureSignTool line below when Joe's Azure signing setup is
+  # ready; keep forceCodeSigning false until then.
+  # azureSignTool: <filled in later>
+  signAndEditExecutable: false
+  target:
+    - target: zip
+      arch:
+        - x64
+  artifactName: sentry-hud-${version}-win-${arch}.${ext}
+linux:
+  category: Game
+  executableName: sentry-hud
+  synopsis: Lightweight SENTRY heads-up display for Star Citizen
+  description: Lightweight SENTRY heads-up display for Star Citizen — name reader, public lookups and filtered contact lists.
+  maintainer: Wild Knight Squadron
+  vendor: Wild Knight Squadron
+  desktop:
+    Name: SENTRY HUD
+    Comment: Lightweight SENTRY heads-up display for Star Citizen
+    StartupWMClass: sentry-hud
+    Categories: Game;
+    Keywords: sentry;star citizen;hud;
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  artifactName: sentry-hud-${version}-linux-x64.${ext}

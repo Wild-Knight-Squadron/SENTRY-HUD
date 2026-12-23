@@ -7,9 +7,12 @@
   "license": "GPL-3.0-only",
   "scripts": {
     "start": "electron .",
-    "test": "node scripts/run-unit-tests.js"
+    "test": "node scripts/run-unit-tests.js",
+    "pack:win": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win zip --x64",
+    "pack:linux": "electron-builder --linux AppImage --x64"
   },
   "devDependencies": {
-    "electron": "31.7.7"
+    "electron": "31.7.7",
+    "electron-builder": "^25.1.8"
   }
 }
