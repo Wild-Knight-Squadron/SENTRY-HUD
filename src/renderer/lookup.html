@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <title>SENTRY-HUD Lookup</title>
+  <link rel="stylesheet" href="lookup.css">
+</head>
+<body>
+  <main class="panel">
+    <h1>Look up a citizen or organization</h1>
+    <p class="hint">Enter a citizen handle or an org SID, or search public SENTRY data. Lookups are public; no sign-in needed.</p>
+    <div class="cw-row">
+      <input type="text" id="lk-query" maxlength="96" placeholder="Citizen handle or org SID" autocomplete="off" spellcheck="false">
+      <button type="button" id="lk-look-up">Look up</button>
+      <button type="button" id="lk-search">Search</button>
+    </div>
+    <p class="notice" id="lk-status" role="status" hidden></p>
+    <section id="lk-results-section" hidden>
+      <h2>Results</h2>
+      <div id="lk-results" class="result-list"></div>
+    </section>
+    <section id="lk-answer-section" hidden>
+      <h2 id="lk-answer-title">Answer</h2>
+      <div id="lk-rows" class="row-list"></div>
+      <div class="cw-row">
+        <button type="button" id="lk-add-contact">Add to contacts</button>
+        <button type="button" id="lk-report" hidden>Add reputation report</button>
+      </div>
+    </section>
+    <p class="notice" id="lk-message" role="status" hidden></p>
+    <div class="cw-row">
+      <button type="button" id="lk-close">Close</button>
+    </div>
+  </main>
+  <script src="lookup-model.js"></script>
+  <script src="lookup.js"></script>
+</body>
+</html>

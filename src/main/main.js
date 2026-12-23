@@ -56,6 +56,8 @@ const { createSettingsStore } = require("./settings-store");
 const authSession = require("./auth-session");
 const navcomSignin = require("./navcom-signin");
 const reputationReportsModule = require("./reputation-reports");
+const orgLookupModule = require("./org-lookup");
+const publicSearchModule = require("./public-search");
 const pkg = require("../../package.json");
 
 const FOLLOW_POLL_MS = 1500;
@@ -1171,7 +1173,10 @@ function pushReportAccount() {
 // display }. Set by rep:open-report, cleared after a submit or cancel.
 let pendingReportTarget = null;
 
-ipcMain.handle("rep:open-report", (_event, targetIn) => {
+// Open the report window for one target { type, id, display }. Shared by
+// the overlay's rep:open-report IPC and the HUD-7 lookup window's
+// lookup:report action (HUD-7, ticket 1418). Returns { ok, target|error }.
+function repOpenReportHandler(_event, targetIn) {
   const t = targetIn && typeof targetIn === "object" ? targetIn : {};
   const type = t.type === "org" ? "org" : t.type === "citizen" ? "citizen" : "";
   const id = String(t.id == null ? "" : t.id).trim();
@@ -1188,7 +1193,9 @@ ipcMain.handle("rep:open-report", (_event, targetIn) => {
   pushReportCatalog();
   pushReportAccount();
   return { ok: true, target: pendingReportTarget };
-});
+}
+
+ipcMain.handle("rep:open-report", (_event, targetIn) => repOpenReportHandler(_event, targetIn));
 
 ipcMain.handle("rep:submit", async (_event, formIn) => {
   const f = formIn && typeof formIn === "object" ? formIn : {};
@@ -1226,6 +1233,257 @@ ipcMain.handle("rep:submit", async (_event, formIn) => {
 ipcMain.handle("rep:cancel", () => {
   pendingReportTarget = null;
   if (reportWindow && !reportWindow.isDestroyed()) reportWindow.hide();
+  return { ok: true };
+});
+
+// --- HUD-7: citizen and org lookup windows in interact mode (ticket 1418) ---
+//
+// In interact mode the player can look up citizens and orgs on SENTRY-API
+// on the fly: a search (the documented public GET /api/v1/search route)
+// or a direct citizen/org answer (GET /api/v1/citizens/{handle} and
+// GET /api/v1/orgs/{sid}, the documented public lookups). Everything is
+// public: a signed-in player sees no extra data (the signed-in extras the
+// Overlay shows come from signed-in-only routes this window never calls).
+// The lookup window is a step-4 auxiliary window: registered in
+// auxiliaryWindows, invisible outside interact mode, hidden immediately
+// when interact mode ends (syncAuxiliaryWindows drives it). From a citizen
+// answer the window offers "Add to contacts" (a local save, no server
+// write) and, for signed-in players, the step-6 reputation report.
+
+let lookupWindow = null;
+let orgLookupClient = null;
+let publicSearchClient = null;
+const lookupModel = require("../renderer/lookup-model.js");
+
+function orgLookupClientInstance() {
+  if (!orgLookupClient) {
+    orgLookupClient = orgLookupModule.createOrgLookup({
+      version: pkg.version,
+      fetch: (url, init) => fetch(url, init),
+    });
+  }
+  return orgLookupClient;
+}
+
+function publicSearchClientInstance() {
+  if (!publicSearchClient) {
+    publicSearchClient = publicSearchModule.createPublicSearch({
+      version: pkg.version,
+      fetch: (url, init) => fetch(url, init),
+    });
+  }
+  return publicSearchClient;
+}
+
+// The lookup window: a small auxiliary window (step-4 rule: visible only
+// in interact mode). Created on first use; hidden (not destroyed) when the
+// user closes it, so a reopen keeps the same window.
+function createLookupWindow() {
+  if (lookupWindow && !lookupWindow.isDestroyed()) return lookupWindow;
+  lookupWindow = new BrowserWindow({
+    width: 460,
+    height: 620,
+    title: "SENTRY-HUD Lookup",
+    backgroundColor: "#0b1420",
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, "..", "preload", "lookup-preload.js"),
+    },
+  });
+  lookupWindow.setMenuBarVisibility(false);
+  lookupWindow.loadFile(rendererPath("lookup.html"));
+  lookupWindow.webContents.once("did-finish-load", () => {
+    if (auxiliaryWindowVisibility(hudMode)) lookupWindow.show();
+    pushLookupAccount();
+  });
+  lookupWindow.on("closed", () => { lookupWindow = null; });
+  // Register as an auxiliary window: the step-4 visibility rule hides it
+  // outside interact mode automatically.
+  auxiliaryWindows.set("lookup", lookupWindow);
+  return lookupWindow;
+}
+
+function pushLookupAccount() {
+  if (!lookupWindow || lookupWindow.isDestroyed()) return;
+  lookupWindow.webContents.send("hud:lookup-account", authAccountPayload());
+}
+
+function pushLookupResult(payload) {
+  if (!lookupWindow || lookupWindow.isDestroyed()) return;
+  lookupWindow.webContents.send("hud:lookup-result", payload);
+}
+
+// Shape one citizen answer for the window: rows from the widget field
+// model's fields (the same picks the name tags use), plus the report
+// target. Never throws.
+function shapeCitizenAnswer(handle, record) {
+  const rec = record && typeof record === "object" ? record : null;
+  const fields = widgetSettings && Array.isArray(widgetSettings.fields) ? widgetSettings.fields : [];
+  let rows = [];
+  try {
+    rows = lookupModel.citizenRows(rec, fields);
+  } catch {
+    rows = [];
+  }
+  const displayName = citizenFieldsDisplayName(rec, handle);
+  const target = lookupModel.reportTarget(rec, "citizen") || { type: "citizen", id: handle, display: displayName || handle };
+  return {
+    kind: "citizen",
+    rows,
+    target: { type: "citizen", id: target.id, display: target.display || displayName || handle },
+  };
+}
+
+function shapeOrgAnswer(sid, record) {
+  const rec = record && typeof record === "object" ? record : null;
+  let rows = [];
+  try {
+    rows = lookupModel.orgRows(rec);
+  } catch {
+    rows = [];
+  }
+  const name = String((rec && rec.profile && rec.profile.name) || (rec && rec.name) || sid);
+  return {
+    kind: "org",
+    rows,
+    target: { type: "org", id: sid, display: name.slice(0, 48) },
+  };
+}
+
+ipcMain.handle("lookup:search", async (_event, reqIn) => {
+  const r = reqIn && typeof reqIn === "object" ? reqIn : {};
+  const query = String(r.query == null ? "" : r.query).trim();
+  const type = r.type === "citizen" || r.type === "organization" ? r.type : "";
+  if (query.length < 2) {
+    return { state: "short", results: [], message: "Type at least two characters to search." };
+  }
+  let res;
+  try {
+    res = await publicSearchClientInstance().search(query, { type });
+  } catch {
+    return { state: "error", results: [], message: "The search service did not answer. Try again." };
+  }
+  if (!res || typeof res !== "object") {
+    return { state: "error", results: [], message: "The search service did not answer. Try again." };
+  }
+  if (res.state === "ready") {
+    return { state: "results", query, results: Array.isArray(res.results) ? res.results : [] };
+  }
+  if (res.state === "not_found") {
+    return { state: "results", query, results: [], message: "No public results for that search." };
+  }
+  return { state: "error", results: [], message: "The search service did not answer. Try again." };
+});
+
+ipcMain.handle("lookup:resolve", async (_event, reqIn) => {
+  const r = reqIn && typeof reqIn === "object" ? reqIn : {};
+  const query = String(r.query == null ? "" : r.query).trim();
+  const kind = r.kind === "org" ? "org" : r.kind === "citizen" ? "citizen" : "";
+  if (!query) return { state: "error", message: "Enter a citizen handle or an org SID first." };
+  // A hinted kind goes straight to its route; with no hint the citizen
+  // route is tried first and a 404 falls back to the org route (a handle
+  // and an SID never collide in the public API).
+  async function tryCitizen() {
+    let res;
+    try {
+      res = await citizenLookupClient().lookup(query);
+    } catch {
+      return null;
+    }
+    if (!res || typeof res !== "object") return null;
+    if (res.state === "ready") {
+      return { state: "ok", ...shapeCitizenAnswer(query, res.record) };
+    }
+    if (res.state === "looking") {
+      return { state: "not_found", message: "That citizen is still being looked up. Try again in a few seconds." };
+    }
+    if (res.state === "error") {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    return { state: "miss" };
+  }
+  async function tryOrg() {
+    let res;
+    try {
+      res = await orgLookupClientInstance().lookup(query);
+    } catch {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    if (!res || typeof res !== "object") {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    if (res.state === "ready") {
+      return { state: "ok", ...shapeOrgAnswer(query, res.record) };
+    }
+    if (res.state === "looking") {
+      return { state: "not_found", message: "That organization is still being looked up. Try again in a few seconds." };
+    }
+    if (res.state === "error") {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    return { state: "miss" };
+  }
+  if (kind === "citizen") {
+    const res = await tryCitizen();
+    if (!res) return { state: "error", message: "The lookup service did not answer. Try again." };
+    if (res.state === "miss") return { state: "not_found", message: "No public data found for that entry." };
+    return res;
+  }
+  if (kind === "org") {
+    return await tryOrg();
+  }
+  const citizenRes = await tryCitizen();
+  if (citizenRes && citizenRes.state === "ok") return citizenRes;
+  if (citizenRes && citizenRes.state === "error") {
+    // A transient citizen failure: still try the org route before giving up.
+    const orgRes = await tryOrg();
+    if (orgRes && orgRes.state === "ok") return orgRes;
+    return { state: "error", message: "The lookup service did not answer. Try again." };
+  }
+  const orgRes = await tryOrg();
+  if (orgRes && orgRes.state === "ok") return orgRes;
+  if (orgRes && orgRes.state === "error") return orgRes;
+  return { state: "not_found", message: "No public data found for that entry." };
+});
+
+ipcMain.handle("lookup:add-contact", (_event, targetIn) => {
+  const t = targetIn && typeof targetIn === "object" ? targetIn : {};
+  if (!settingsStore) {
+    return { ok: false, message: "Contacts cannot be saved right now." };
+  }
+  const res = settingsStore.addContact({
+    type: t.type === "org" ? "org" : "citizen",
+    id: String(t.id == null ? "" : t.id).trim(),
+    name: String(t.display == null ? "" : t.display).trim().slice(0, 96),
+    addedAt: Date.now(),
+  });
+  return { ok: Boolean(res && res.ok), message: (res && res.message) || "" };
+});
+
+ipcMain.handle("lookup:report", (_event, targetIn) => {
+  const t = targetIn && typeof targetIn === "object" ? targetIn : {};
+  const type = t.type === "org" ? "org" : t.type === "citizen" ? "citizen" : "";
+  const id = String(t.id == null ? "" : t.id).trim();
+  if (!type || !id) return { ok: false, message: "Look up a citizen first." };
+  // The report action routes through the step-6 entry point (the report
+  // window is the same auxiliary window; its own visibility rule applies).
+  return repOpenReportHandler(null, { type, id, display: String(t.display == null ? "" : t.display).slice(0, 48) });
+});
+
+ipcMain.handle("lookup:close", () => {
+  if (lookupWindow && !lookupWindow.isDestroyed()) lookupWindow.hide();
+  return { ok: true };
+});
+
+// HUD-7: the overlay's interact-mode action opens the lookup window.
+ipcMain.handle("lookup:open", () => {
+  const win = createLookupWindow();
+  if (auxiliaryWindowVisibility(hudMode)) win.show();
+  pushLookupAccount();
   return { ok: true };
 });
 

@@ -59,4 +59,8 @@ contextBridge.exposeInMainWorld("sentryHud", {
   // a step-4 auxiliary window (invisible outside interact mode); the
   // credential never passes through this bridge.
   openReport: (target) => ipcRenderer.invoke("rep:open-report", target),
+  // HUD-7 (ticket 1418): open the citizen/org lookup window (a step-4
+  // auxiliary window: invisible outside interact mode). All lookups go
+  // through the main process; the overlay renderer does no network.
+  openLookup: () => ipcRenderer.invoke("lookup:open"),
 });
