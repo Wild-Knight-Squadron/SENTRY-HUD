@@ -6,8 +6,9 @@ run must read this file and continue from the "Next step" below, not restart.
 - HESK ticket: 1413 ([HUD-2] IRIS name reader and Star Citizen window capture)
 - Branch: overlay-dev/t1413-hud-2-iris-reader
 - Head SHA: (see `git log -1 --format=%h`)
-- Status: IN PROGRESS (checkpoint push, work continuing this run)
-- Last completed step: all HUD-2 code committed on this branch:
+- Status: CORRECTION RUN IN PROGRESS (review FAIL addressed; checkpoint push, hand-back next)
+- Last completed step: all HUD-2 code committed on this branch, PLUS the
+  supervisor-review correction (5ef6866):
   (1) provenance docs (docs/SHARED-FILES.md, aea40ce);
   (2) capture policy src/main/capture-policy.js (736444b);
   (3) IRIS models + Rust source + build.sh + hash gate
@@ -24,21 +25,31 @@ run must read this file and continue from the "Next step" below, not restart.
   and unloads, waiting/fullscreen pause, capturing starts rounds),
   readerRound feeding the supervisor and pushing tags to the overlay
   window; overlay renderer draws confirmed tags over the hud:tags preload
-  bridge (239c263); new test scripts/test_hud2_reader_wiring.js.
-- Next step: final checkpoint + hand-back. The remaining piece that needs a
-  developer with a Rust toolchain is the real frame capture: desktopCapturer
-  grab of the Star Citizen window source -> iris.wasm detect_and_read ->
-  supervisor round. The round driver currently feeds the supervisor with no
-  frame (the pause path) until iris.wasm exists; the policy, supervisor,
-  confirmation rules, overlay output and tests are all real and green.
-- Tests run and results: `node scripts/run-unit-tests.js` -> 7 passed,
-  0 failed (7 files) at 239c263 (2026-12-23 run).
+  bridge (239c263); new test scripts/test_hud2_reader_wiring.js;
+  (8) CORRECTION (5ef6866): real window capture wired - readerCaptureRound
+  lists desktop-capturer window sources, picks ONLY the Star Citizen window
+  source (never the whole desktop), grabs the frame (injectable capture
+  surface, src/main/capture-round.js), reads it with the IRIS reader when
+  iris.wasm exists, feeds the supervisor; exclusive-fullscreen notice is
+  computed from the game window's _NET_WM_STATE and kept in reader:state
+  (no more hardcoded false); reading pauses when Star Citizen is running
+  but not in front (wmctrl stack order, frontmost first) or minimized
+  (dashed geometry / WM_STATE); new test scripts/test_hud2_window_capture.js.
+- Next step: hand-back. The remaining piece that needs a developer with a
+  Rust toolchain is building iris.wasm (native/iris-wasm/build.sh): until
+  it exists the reader factory stays null and rounds feed the supervisor
+  with no frame (the pause path); the capture wiring, policy decisions,
+  notice and tests are all real and green.
+- Tests run and results: `node scripts/run-unit-tests.js` -> 8 passed,
+  0 failed (8 files) at 5ef6866 (2026-12-23 correction run).
 - Open questions: none.
 - UNVERIFIED: the wasm build (no Rust toolchain on this host; build.sh is
   committed and must be run by a developer with rustup + the
   wasm32-unknown-unknown target); Windows behavior; real in-game overlay
   with live Star Citizen; real desktop-capturer window sources on Linux
-  (this host has no X display).
+  (this host has no X display); the real wmctrl/xprop stack-order and
+  _NET_WM_STATE reads on a live desktop (the parsers are unit-tested with
+  synthetic output only).
 - Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
@@ -86,3 +97,36 @@ run must read this file and continue from the "Next step" below, not restart.
 - UNVERIFIED: real desktop-capturer frame grab + wasm read (needs the Rust
   toolchain to build iris.wasm; the round driver feeds the supervisor with
   no frame - the pause path - until the artifact exists).
+
+### 2026-12-23 05:20 UTC - Run 4 started (correction run, review FAIL)
+
+- Review FAIL (staff 14) named three missing items at d3fd693: window
+  capture not wired (desktopCapturer never called, round driver a
+  placeholder), the exclusive-fullscreen notice unreachable (hardcoded
+  false), and no pause when the game is running but not in front.
+- Resumed from d3fd693 in a scratch checkout (.scratch/sentry-hud-t1413).
+- 5ef6866 (correction):
+  - src/main/capture-round.js: injectable capture surface -
+    listCaptureSources (window types only, never the desktop) and
+    grabGameWindowFrame (validates the RGB24 frame shape, never throws).
+  - main.js: readerCaptureRound lists sources, picks ONLY the Star Citizen
+    window source via the policy, grabs the frame, reads it with the IRIS
+    reader when iris.wasm exists, feeds the supervisor; the round driver is
+    no longer a placeholder. readGameFrontness parses the wmctrl stack
+    order (frontmost first); syncOverlay refreshes the in-front/hidden/
+    fullscreen facts each poll; the fullscreen verdict comes from the game
+    window's _NET_WM_STATE (xprop) and is kept in reader:state; the
+    reader:set-enabled handler no longer hardcodes exclusiveFullscreen.
+  - capture-policy.js: decideCaptureState pauses when the game is found but
+    NOT in front or hidden; gameInFront/gameExclusiveFullscreen/
+    windowHiddenFromWmctrl pure helpers.
+  - game-window.js: parseWmctrlStackOrder/parseXpropStackOrder +
+    gameWindowIsFrontmost (canonical hex normalization, junk never front).
+  - Tests: new scripts/test_hud2_window_capture.js (stack order, frontmost
+    verdict, hidden rules, not-in-front pause, fullscreen verdict,
+    window-source grab, readerCaptureRound with synthetic capturer);
+    test_hud2_capture_policy.js and test_hud2_reader_wiring.js retargeted
+    to the new facts contract.
+- Suite at 5ef6866: 8 passed, 0 failed (8 files).
+- UNVERIFIED: real wmctrl/xprop reads on a live desktop; real
+  desktop-capturer frame grab; wasm build (Rust toolchain).
