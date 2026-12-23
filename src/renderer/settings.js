@@ -1,154 +1,396 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
- * SENTRY-HUD control window script (HUD-2, ticket 1413; HUD-4 interact
- * mode toggle, ticket 1415).
+ * Control/settings window script for SENTRY-HUD.
  *
- * Shows the reader status and, when Star Citizen runs in exclusive
- * fullscreen, the policy notice telling the user to switch the game to
- * borderless (windowed fullscreen) or windowed mode. The state arrives
- * over the hud:reader-state channel through the narrow control preload
- * bridge; this script only displays it.
- *
- * HUD-4: the Mode section's "Toggle interact mode" button routes through
- * sentryHud.setMode("toggle") (the same single entry point the hotkey
- * uses). This script never touches the overlay window directly.
- *
- * HUD-5 (ticket 1416): the Account section. "Sign in with NAVCOM-ID"
- * starts the device-code flow (the code + verification address are shown
- * while it runs), "Use a SENTRY-API key" checks a pasted key once, and
- * "Sign out" clears the session. The state arrives through the
- * sentryHudAccount bridge; the display mapping lives in auth-state.js.
- * The key input is a password field and its value is never kept after the
- * attempt (no token, key, pickup or poll value is stored or logged).
+ * Manages:
+ * - Top-level tabbed options navigation
+ * - Overlay status, interact-mode toggle, and Wayland fallback notice
+ * - Name reader enable/disable toggle and status/notice display
+ * - Tabbed Observed Players readout following saved filter lists
+ * - Account sign-in section (NAVCOM-ID and SENTRY-API key)
+ * - GitHub Releases update checker
  */
 "use strict";
 
 (function () {
-  let noticeEl = document.getElementById("reader-notice");
-  let statusEl = document.getElementById("reader-status");
-  let subscribed = false;
+  let statusEl = null;
+  let noticeEl = null;
+  let readerToggleEl = null;
+  let currentReaderEnabled = false;
+  let activeObservedTabId = "all";
+  let lastObservedPayload = null;
+  let latestUpdateUrl = "";
 
-  function subscribe() {
-    if (subscribed) return;
-    if (window.sentryHud && typeof window.sentryHud.onReaderState === "function") {
-      window.sentryHud.onReaderState(applyReaderState);
-    }
-    if (window.sentryHud && typeof window.sentryHud.getReaderState === "function") {
-      Promise.resolve(window.sentryHud.getReaderState()).then(applyReaderState).catch(() => {});
-    }
-    subscribed = true;
-  }
+  function initTabs() {
+    if (typeof document.querySelectorAll !== "function") return;
+    const buttons = Array.from(document.querySelectorAll(".tab-btn[data-tab]"));
+    const panels = Array.from(document.querySelectorAll(".tab-panel[data-tab-panel]"));
+    if (!buttons.length || !panels.length) return;
 
-  // The script tag runs after the reader elements in the document, but if
-  // it ever runs before them (or they are missing), wait for
-  // DOMContentLoaded instead of dropping the subscription for good.
-  function start() {
-    noticeEl = document.getElementById("reader-notice");
-    statusEl = document.getElementById("reader-status");
-    if (!noticeEl && !statusEl) return false;
-    subscribe();
-    return true;
-  }
-
-  if (!start() && typeof document.addEventListener === "function") {
-    document.addEventListener("DOMContentLoaded", start, { once: true });
-  }
-
-  // HUD-4: the Mode section toggle routes through the main process's
-  // single entry point (the hotkey does the same from anywhere). It is
-  // bound in the SAME deferred boot path as the reader subscription, so
-  // the script keeps exactly one DOMContentLoaded registration.
-  function bindModeToggle() {
-    const btn = document.getElementById("mode-toggle");
-    if (!btn || typeof btn.addEventListener !== "function") return false;
-    btn.addEventListener("click", () => {
-      if (window.sentryHud && typeof window.sentryHud.setMode === "function") {
-        Promise.resolve(window.sentryHud.setMode("toggle")).catch(() => { /* never throw in the UI */ });
+    function activate(tabId) {
+      for (const b of buttons) {
+        const active = b.getAttribute("data-tab") === tabId;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
       }
+      for (const p of panels) {
+        p.hidden = p.getAttribute("data-tab-panel") !== tabId;
+      }
+    }
+
+    for (const b of buttons) {
+      b.addEventListener("click", () => {
+        const id = b.getAttribute("data-tab");
+        if (id) activate(id);
+      });
+    }
+  }
+
+  function applyModeDisplay(mode) {
+    const isInteract = String(mode || "") === "interact";
+    const badge = document.getElementById("header-mode-badge");
+    const modeBtn = document.getElementById("mode-toggle");
+    if (badge) {
+      badge.textContent = isInteract ? "Interact mode" : "Play mode";
+      if (badge.classList && typeof badge.classList.toggle === "function") {
+        badge.classList.toggle("badge-interact", isInteract);
+      }
+    }
+    if (modeBtn) {
+      modeBtn.textContent = isInteract ? "Exit interact mode" : "Enter interact mode";
+    }
+  }
+
+  function applyOverlayStatus(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    const statusLine = document.getElementById("overlay-status-text");
+    const waylandNote = document.getElementById("wayland-note");
+    const keepCheck = document.getElementById("overlay-keep-visible");
+    const verBadge = document.getElementById("header-version-badge");
+    if (verBadge && p.version) verBadge.textContent = "v" + String(p.version);
+    if (waylandNote) waylandNote.hidden = !p.isWayland;
+    if (keepCheck) keepCheck.checked = Boolean(p.keepOverlayVisible);
+    if (p.mode) applyModeDisplay(p.mode);
+    if (statusLine) {
+      let gameTxt = "Star Citizen not detected.";
+      if (p.gameFound) {
+        gameTxt = p.detectedVia === "proc-wayland"
+          ? "Star Citizen detected (Wayland display attach)."
+          : "Star Citizen window detected.";
+      }
+      const visTxt = p.overlayVisible ? "Overlay visible." : "Overlay hidden.";
+      statusLine.textContent = gameTxt + " " + visTxt;
+    }
+  }
+
+  function formatTime(ts) {
+    if (!Number.isFinite(Number(ts)) || Number(ts) <= 0) return "";
+    try {
+      return new Date(Number(ts)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    } catch {
+      return "";
+    }
+  }
+
+  function renderObservedPlayers(payload) {
+    lastObservedPayload = payload && typeof payload === "object" ? payload : { totalObserved: 0, tabs: [] };
+    const tabsEl = document.getElementById("observed-tabs");
+    const bodyEl = document.getElementById("observed-body");
+    const noteEl = document.getElementById("observed-note");
+    const badgeEl = document.getElementById("observed-count-badge");
+    const tabs = Array.isArray(lastObservedPayload.tabs) ? lastObservedPayload.tabs : [];
+    const total = Number(lastObservedPayload.totalObserved) || 0;
+
+    if (badgeEl) badgeEl.textContent = String(total);
+    if (!tabsEl || !bodyEl) return;
+
+    if (!tabs.some((t) => t.id === activeObservedTabId)) {
+      activeObservedTabId = tabs.length ? tabs[0].id : "all";
+    }
+
+    tabsEl.textContent = "";
+    for (const tab of tabs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "subtab-btn" + (tab.id === activeObservedTabId ? " is-active" : "");
+      btn.textContent = tab.name + " (" + String(tab.total || 0) + ")";
+      btn.addEventListener("click", () => {
+        activeObservedTabId = tab.id;
+        renderObservedPlayers(lastObservedPayload);
+      });
+      tabsEl.appendChild(btn);
+    }
+
+    const activeTab = tabs.find((t) => t.id === activeObservedTabId) || tabs[0] || null;
+    if (noteEl) {
+      if (activeTab && activeTab.repUnavailable) {
+        noteEl.textContent = "Reputation data is not available yet for observed players; other filters still apply.";
+        noteEl.hidden = false;
+      } else {
+        noteEl.textContent = "";
+        noteEl.hidden = true;
+      }
+    }
+
+    bodyEl.textContent = "";
+    if (!activeTab || !Array.isArray(activeTab.rows) || activeTab.rows.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "observed-empty";
+      empty.textContent = total === 0
+        ? "No player names observed yet. Start Star Citizen with the name reader enabled to populate this readout."
+        : "No observed players match this filter list yet.";
+      bodyEl.appendChild(empty);
+      return;
+    }
+
+    const table = document.createElement("table");
+    table.className = "observed-table";
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    for (const col of ["Player", "Org", "Rep", "Tags", "Last Seen"]) {
+      const th = document.createElement("th");
+      th.textContent = col;
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const row of activeTab.rows) {
+      const tr = document.createElement("tr");
+
+      const tdHandle = document.createElement("td");
+      tdHandle.textContent = row.handle || row.id || "";
+      tr.appendChild(tdHandle);
+
+      const tdOrg = document.createElement("td");
+      tdOrg.textContent = row.org || (row.lookupState === "looking" ? "Looking up..." : "-");
+      tr.appendChild(tdOrg);
+
+      const tdRep = document.createElement("td");
+      tdRep.textContent = row.rep !== null && row.rep !== undefined && Number.isFinite(Number(row.rep))
+        ? String(row.rep)
+        : "-";
+      tr.appendChild(tdRep);
+
+      const tdTags = document.createElement("td");
+      const allTags = []
+        .concat(Array.isArray(row.conduct) ? row.conduct : [])
+        .concat(Array.isArray(row.playstyle) ? row.playstyle : []);
+      if (allTags.length) {
+        for (const t of allTags) {
+          const span = document.createElement("span");
+          span.className = "observed-tag";
+          span.textContent = String(t);
+          tdTags.appendChild(span);
+        }
+      } else {
+        tdTags.textContent = "-";
+      }
+      tr.appendChild(tdTags);
+
+      const tdSeen = document.createElement("td");
+      tdSeen.textContent = formatTime(row.lastSeenAt) || "-";
+      tr.appendChild(tdSeen);
+
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    bodyEl.appendChild(table);
+  }
+
+  function wireObserved() {
+    const bridge = window.sentryHudObserved;
+    if (!bridge) return;
+    if (typeof bridge.onUpdate === "function") {
+      bridge.onUpdate((payload) => renderObservedPlayers(payload));
+    }
+    if (typeof bridge.get === "function") {
+      Promise.resolve(bridge.get()).then(renderObservedPlayers).catch(() => {});
+    }
+    const refreshBtn = document.getElementById("observed-refresh");
+    if (refreshBtn && typeof refreshBtn.addEventListener === "function") {
+      refreshBtn.addEventListener("click", () => {
+        if (typeof bridge.refresh === "function") {
+          Promise.resolve(bridge.refresh()).then(renderObservedPlayers).catch(() => {});
+        }
+      });
+    }
+    const clearBtn = document.getElementById("observed-clear");
+    if (clearBtn && typeof clearBtn.addEventListener === "function") {
+      clearBtn.addEventListener("click", () => {
+        if (typeof bridge.clear === "function") {
+          Promise.resolve(bridge.clear()).then(renderObservedPlayers).catch(() => {});
+        }
+      });
+    }
+  }
+
+  function wireUpdates() {
+    const bridge = window.sentryHudUpdates;
+    const checkBtn = document.getElementById("update-check-btn");
+    const openBtn = document.getElementById("update-open-btn");
+    const statusText = document.getElementById("update-status");
+    if (!bridge || !checkBtn) return;
+
+    checkBtn.addEventListener("click", () => {
+      checkBtn.disabled = true;
+      if (statusText) statusText.textContent = "Checking for updates...";
+      Promise.resolve(bridge.check())
+        .then((res) => {
+          checkBtn.disabled = false;
+          const r = res && typeof res === "object" ? res : {};
+          if (statusText) statusText.textContent = r.message || "Update check finished.";
+          latestUpdateUrl = r.updateAvailable && r.releaseUrl ? String(r.releaseUrl) : "";
+          if (openBtn) openBtn.hidden = !latestUpdateUrl;
+        })
+        .catch(() => {
+          checkBtn.disabled = false;
+          if (statusText) statusText.textContent = "Could not check for updates.";
+          latestUpdateUrl = "";
+          if (openBtn) openBtn.hidden = true;
+        });
     });
+
+    if (openBtn) {
+      openBtn.addEventListener("click", () => {
+        if (latestUpdateUrl && typeof bridge.openRelease === "function") {
+          Promise.resolve(bridge.openRelease(latestUpdateUrl)).catch(() => {});
+        }
+      });
+    }
+  }
+
+  function wire() {
+    statusEl = document.getElementById("reader-status");
+    noticeEl = document.getElementById("reader-notice");
+    readerToggleEl = document.getElementById("reader-toggle");
+    const modeBtnEarly = document.getElementById("mode-toggle");
+    if (!statusEl && !noticeEl && !modeBtnEarly) return false;
+
+    initTabs();
+
+    if (window.sentryHud) {
+      if (typeof window.sentryHud.onReaderState === "function") {
+        window.sentryHud.onReaderState(applyReaderState);
+      }
+      if (typeof window.sentryHud.getReaderState === "function") {
+        Promise.resolve(window.sentryHud.getReaderState())
+          .then(applyReaderState)
+          .catch(() => { /* leave unknown until the main process answers */ });
+      }
+      if (readerToggleEl && typeof readerToggleEl.addEventListener === "function" && typeof window.sentryHud.setReaderEnabled === "function") {
+        readerToggleEl.addEventListener("click", () => {
+          Promise.resolve(window.sentryHud.setReaderEnabled(!currentReaderEnabled))
+            .then(applyReaderState)
+            .catch(() => {});
+        });
+      }
+      if (typeof window.sentryHud.onMode === "function") {
+        window.sentryHud.onMode(applyModeDisplay);
+      }
+      if (typeof window.sentryHud.onOverlayStatus === "function") {
+        window.sentryHud.onOverlayStatus(applyOverlayStatus);
+      }
+      if (typeof window.sentryHud.getOverlayStatus === "function") {
+        Promise.resolve(window.sentryHud.getOverlayStatus())
+          .then(applyOverlayStatus)
+          .catch(() => {});
+      }
+      const modeBtn = document.getElementById("mode-toggle");
+      if (modeBtn && typeof modeBtn.addEventListener === "function" && typeof window.sentryHud.setMode === "function") {
+        modeBtn.addEventListener("click", () => {
+          Promise.resolve(window.sentryHud.setMode("toggle"))
+            .then((res) => { if (res && res.mode) applyModeDisplay(res.mode); })
+            .catch(() => { /* the main process owns the mode */ });
+        });
+      }
+      const keepCheck = document.getElementById("overlay-keep-visible");
+      if (keepCheck && typeof keepCheck.addEventListener === "function" && typeof window.sentryHud.setKeepOverlayVisible === "function") {
+        keepCheck.addEventListener("change", () => {
+          Promise.resolve(window.sentryHud.setKeepOverlayVisible(Boolean(keepCheck.checked)))
+            .then(applyOverlayStatus)
+            .catch(() => {});
+        });
+      }
+    }
+
+    wireObserved();
+    wireUpdates();
+    wireAccount();
     return true;
   }
 
-  function bootAll() {
-    const readerOk = start();
-    const toggleOk = bindModeToggle();
-    const accountOk = bindAccount();
-    return readerOk && toggleOk && accountOk;
-  }
-  if (!bootAll() && typeof document.addEventListener === "function") {
-    document.addEventListener("DOMContentLoaded", bootAll, { once: true });
+  let accountWired = false;
+  function tryWireAccount() {
+    if (accountWired) return;
+    if (wireAccount()) accountWired = true;
   }
 
-  // --- HUD-5: Account section (ticket 1416) ---
-  function bindAccount() {
-    const accountStatusEl = document.getElementById("account-status");
+  if (!wire()) {
+    if (typeof document.addEventListener === "function") {
+      document.addEventListener("DOMContentLoaded", () => { wire(); tryWireAccount(); }, { once: true });
+    }
+  } else {
+    accountWired = Boolean(document.getElementById("account-status") && window.sentryHudAccount && window.SentryHudAuth);
+    if (!accountWired && typeof document.addEventListener === "function") {
+      document.addEventListener("DOMContentLoaded", tryWireAccount, { once: true });
+    }
+  }
+
+  function wireAccount() {
+    const statusText = document.getElementById("account-status");
+    const bridge = window.sentryHudAccount;
+    const auth = window.SentryHudAuth;
+    if (!statusText || !bridge || !auth) return false;
     const navcomBtn = document.getElementById("account-navcom");
-    const apiKeyBtn = document.getElementById("account-api-key-go");
-    const apiKeyInput = document.getElementById("account-api-key");
     const signOutBtn = document.getElementById("account-signout");
     const cancelBtn = document.getElementById("account-cancel");
+    const apiKeyInput = document.getElementById("account-api-key");
+    const apiKeyBtn = document.getElementById("account-api-key-go");
     const deviceRow = document.getElementById("account-device");
     const deviceCode = document.getElementById("account-device-code");
     const deviceUrlRow = document.getElementById("account-device-url");
     const deviceUrlText = document.getElementById("account-device-url-text");
-    const errorEl = document.getElementById("account-error");
-    if (!accountStatusEl && !navcomBtn) return false;
-
-    const auth = window.SentryHudAuth && typeof window.SentryHudAuth.normalizeAccount === "function"
-      ? window.SentryHudAuth
-      : null;
-    const bridge = window.sentryHudAccount && typeof window.sentryHudAccount.status === "function"
-      ? window.sentryHudAccount
-      : null;
-    if (!auth || !bridge) return false;
+    const errEl = document.getElementById("account-error");
 
     let busy = false;
 
-    function showError(text) {
-      if (!errorEl) return;
-      const msg = String(text || "");
-      errorEl.textContent = msg;
-      errorEl.hidden = msg === "";
+    function showError(message) {
+      if (!errEl) return;
+      const text = String(message || "");
+      errEl.textContent = text;
+      errEl.hidden = text === "";
+    }
+
+    function setBusy(on) {
+      busy = Boolean(on);
+      if (navcomBtn) navcomBtn.disabled = busy;
+      if (apiKeyBtn) apiKeyBtn.disabled = busy;
+      if (apiKeyInput) apiKeyInput.disabled = busy;
+      if (cancelBtn) cancelBtn.hidden = !busy;
     }
 
     function applyAccount(payload) {
       const a = auth.normalizeAccount(payload);
-      if (accountStatusEl) {
-        accountStatusEl.textContent = auth.statusText(a);
-      }
+      statusText.textContent = auth.statusText(a);
       const vis = auth.methodVisibility(a);
-      if (navcomBtn) navcomBtn.hidden = busy || !vis.navcom;
-      if (apiKeyBtn) apiKeyBtn.hidden = busy || !vis.apiKey;
-      if (apiKeyInput) apiKeyInput.hidden = busy || !vis.apiKey;
-      if (signOutBtn) signOutBtn.hidden = busy || !vis.signOut;
-      if (cancelBtn) cancelBtn.hidden = !busy;
-      if (deviceRow) deviceRow.hidden = !busy || !lastDeviceCode;
-      if (deviceCode) deviceCode.textContent = lastDeviceCode;
-      if (deviceUrlRow) deviceUrlRow.hidden = !busy || !lastDeviceUrl;
-      if (deviceUrlText) deviceUrlText.textContent = lastDeviceUrl;
+      if (navcomBtn) navcomBtn.hidden = !vis.navcom;
+      if (apiKeyBtn) apiKeyBtn.hidden = !vis.apiKey;
+      if (apiKeyInput) apiKeyInput.hidden = !vis.apiKey;
+      if (signOutBtn) signOutBtn.hidden = !vis.signOut;
     }
 
-    let lastDeviceCode = "";
-    let lastDeviceUrl = "";
-
-    // The main process sends the user code + verification display address
-    // while a NAVCOM-ID device-code sign-in runs (never a poll token, a
-    // pickup or a session token); an empty payload clears the row.
     function applyDeviceSignIn(payload) {
       const p = payload && typeof payload === "object" ? payload : {};
-      lastDeviceCode = busy ? String(p.userCode || "") : "";
-      lastDeviceUrl = busy ? String(p.verificationDisplay || "") : "";
-      if (deviceCode) deviceCode.textContent = lastDeviceCode;
-      if (deviceUrlText) deviceUrlText.textContent = lastDeviceUrl;
-      if (deviceRow) deviceRow.hidden = !busy || !lastDeviceCode;
-      if (deviceUrlRow) deviceUrlRow.hidden = !busy || !lastDeviceUrl;
-    }
-
-    function setBusy(next) {
-      busy = Boolean(next);
-      if (!busy) {
-        lastDeviceCode = "";
-        lastDeviceUrl = "";
+      const code = typeof p.userCode === "string" ? p.userCode : "";
+      const url = typeof p.verificationDisplay === "string" ? p.verificationDisplay : "";
+      if (busy && code && url) {
+        if (deviceCode) deviceCode.textContent = code;
+        if (deviceUrlText) deviceUrlText.textContent = url;
+        if (deviceRow) deviceRow.hidden = false;
+        if (deviceUrlRow) deviceUrlRow.hidden = false;
+      } else {
         if (deviceCode) deviceCode.textContent = "";
         if (deviceUrlText) deviceUrlText.textContent = "";
         if (deviceRow) deviceRow.hidden = true;
@@ -158,6 +400,7 @@
 
     function finishSignIn(result) {
       setBusy(false);
+      applyDeviceSignIn(null);
       showError(result && result.error ? result.error : "");
       applyAccount(result && result.account ? result.account : { signedIn: false });
     }
@@ -195,7 +438,6 @@
         applyAccount({ signedIn: false, method: "none" });
         Promise.resolve(bridge.signInApiKey(key))
           .then((result) => {
-            // The key is cleared right after the attempt; never kept.
             if (apiKeyInput) apiKeyInput.value = "";
             finishSignIn(result);
           })
@@ -233,15 +475,22 @@
   };
 
   function applyReaderState(payload) {
-    const state = payload && typeof payload === "object" ? String(payload.state || "") : "";
-    const notice = payload && typeof payload === "object" && typeof payload.notice === "string"
-      ? payload.notice
-      : "";
+    const p = payload && typeof payload === "object" ? payload : {};
+    const state = String(p.state || "");
+    const notice = typeof p.notice === "string" ? p.notice : "";
+    if (typeof p.readerEnabled === "boolean") {
+      currentReaderEnabled = p.readerEnabled;
+    } else if (state) {
+      currentReaderEnabled = state !== "idle";
+    }
+    if (readerToggleEl) {
+      readerToggleEl.textContent = currentReaderEnabled ? "Turn name reader off" : "Turn name reader on";
+    }
     if (statusEl) {
       statusEl.textContent = STATE_TEXT[state] || "Reader state unknown.";
     }
     if (noticeEl) {
-      const show = state === "fullscreen-blocked" && notice !== "";
+      const show = notice !== "" && (state === "fullscreen-blocked" || state === "waiting" || state === "error");
       noticeEl.textContent = show ? notice : "";
       noticeEl.hidden = !show;
     }
