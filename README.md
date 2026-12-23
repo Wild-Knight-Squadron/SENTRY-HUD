@@ -15,22 +15,26 @@ The IRIS name-reading models are by Niteb1rd (GPL-3.0).
 - Follows the Star Citizen window and shows a frameless, transparent
   in-game overlay on top of it.
 - Play mode: the overlay is click-through and draws name tags with SENTRY
-  data next to each player name.
-- Interact mode (a later build step): the overlay takes input so you can
-  interact with HUD elements, add reputation reports and look up citizens
-  and organizations.
+  data next to each player name. The filtered contact lists stay visible
+  (dimmed and click-through) in play mode.
+- Interact mode: the overlay takes input so you can arrange the contacts
+  widgets and the filtered contact lists, add reputation reports and look
+  up citizens and organizations. Enter it with Ctrl+Shift+S (or the
+  control-window toggle) and leave it with Esc or the Done button.
 - Reads no Star Citizen telemetry, never injects into the game, never reads
   game memory and never sends input to the game. The game is only located
   as a window to follow.
 
 ## Build steps
 
-SENTRY-HUD is built in eight steps (HUD-1 through HUD-8). The current step
-(HUD-1) provides the repository scaffold: license, notices, the app shell
-(main process, control/settings window, in-game overlay window), a
-drop-in overlay module (`packages/sentry-overlay-ui/`) with a documented
-data contract, and the unit-test runner. Name reading, API lookups,
-contacts, interact mode, sign-in and reputation arrive in later steps.
+SENTRY-HUD is built in eight steps (HUD-1 through HUD-8). The series is
+complete through HUD-8: the repository scaffold (license, notices, the app
+shell), the IRIS name reader, the contacts widgets, interact mode, optional
+sign-in, public reputation reports, the citizen and org lookup windows, and
+the filtered contact lists (filter players by org, reputation, conduct,
+playstyle reports and handle, plus the "players NOT on other lists"
+cross-view rule). Name reading, API lookups, contacts, interact mode,
+sign-in, reputation reports and filtered lists are all in place.
 
 ## Stack
 

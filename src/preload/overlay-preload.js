@@ -63,4 +63,12 @@ contextBridge.exposeInMainWorld("sentryHud", {
   // auxiliary window: invisible outside interact mode). All lookups go
   // through the main process; the overlay renderer does no network.
   openLookup: () => ipcRenderer.invoke("lookup:open"),
+  // HUD-8 (ticket 1419): the filtered contact lists payload channel
+  // (hud:contact-lists): one entry per shown list, built in the main
+  // process from the contacts book + the public lookups. The renderer
+  // never does network and never sees a token or key.
+  onContactLists: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:contact-lists", (_event, payload) => callback(payload));
+  },
 });

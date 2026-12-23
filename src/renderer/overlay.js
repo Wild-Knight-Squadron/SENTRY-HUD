@@ -51,9 +51,93 @@
   // only). It opens the lookup window (a step-4 auxiliary window, invisible
   // outside interact mode) through the main process.
   const lookupOpenEl = document.getElementById("hud-lookup-open");
+  // HUD-8 (ticket 1419): the filtered contact lists panel. The lists are
+  // arranged in interact mode; in play mode the list widgets stay visible
+  // and click-through (the main process owns the window state).
+  const listsPanelEl = document.getElementById("hud-lists");
+  // The last contact-lists payload from the main process (one entry per
+  // shown list: { id, name, selected, repUnavailable, fields, rows, total }).
+  let contactListsPayloadData = null;
 
   function hostSize() {
     return { width: window.innerWidth || 1, height: window.innerHeight || 1 };
+  }
+
+  // HUD-8: draw the filtered contact lists into the panel (interact mode
+  // only). Each shown list becomes one widget: the list name as the header
+  // and one row per matching player (handle + the picked fields). A list
+  // whose reputation filters cannot be answered yet shows the explicit
+  // "Reputation not available yet" state instead of rows; the other
+  // filters keep working. No inline style attributes anywhere (the CSP
+  // refuses them); placement is the CSS class default.
+  function renderContactLists() {
+    if (!listsPanelEl) return;
+    listsPanelEl.textContent = "";
+    const data = contactListsPayloadData;
+    const lists = data && Array.isArray(data.lists) ? data.lists : [];
+    for (const v of lists) {
+      if (!v || typeof v !== "object") continue;
+      const card = document.createElement("section");
+      card.className = "overlay-lists-card";
+      card.dataset.list = String(v.id == null ? "" : v.id);
+      if (v.selected) card.setAttribute("data-selected", "1");
+      const head = document.createElement("h3");
+      head.className = "overlay-lists-name";
+      head.textContent = String(v.name == null ? v.id : v.name);
+      card.appendChild(head);
+      if (v.repUnavailable) {
+        const note = document.createElement("p");
+        note.className = "overlay-lists-note";
+        note.textContent = "Reputation not available yet";
+        card.appendChild(note);
+      }
+      const ul = document.createElement("ul");
+      ul.className = "overlay-lists-rows";
+      const fields = Array.isArray(v.fields) ? v.fields : [];
+      const rows = Array.isArray(v.rows) ? v.rows : [];
+      for (const r of rows) {
+        if (!r || typeof r !== "object") continue;
+        const li = document.createElement("li");
+        li.className = "overlay-lists-row";
+        const nameEl = document.createElement("span");
+        nameEl.className = "overlay-lists-handle";
+        nameEl.textContent = String(r.name == null ? "" : r.name);
+        li.appendChild(nameEl);
+        const detail = [];
+        if (fields.indexOf("mainOrg") !== -1 && r.org) detail.push(String(r.org));
+        if (fields.indexOf("reputation") !== -1 && r.rep !== null && r.rep !== undefined) {
+          detail.push("Rep " + String(r.rep));
+        }
+        if (detail.length) {
+          const meta = document.createElement("span");
+          meta.className = "overlay-lists-meta";
+          meta.textContent = detail.join(" · ");
+          li.appendChild(meta);
+        }
+        ul.appendChild(li);
+      }
+      if (!rows.length && !v.repUnavailable) {
+        const li = document.createElement("li");
+        li.className = "overlay-lists-empty";
+        li.textContent = "No matching players yet.";
+        ul.appendChild(li);
+      }
+      card.appendChild(ul);
+      const count = document.createElement("p");
+      count.className = "overlay-lists-count";
+      const total = Number(v.total);
+      count.textContent = Number.isFinite(total) ? String(total) + " player" + (total === 1 ? "" : "s") : "";
+      card.appendChild(count);
+      listsPanelEl.appendChild(card);
+    }
+  }
+
+  // HUD-8: the main process pushes one payload per change (and on window
+  // load). Junk falls back to the empty state; the render never throws.
+  function applyContactLists(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    contactListsPayloadData = p;
+    renderContactLists();
   }
 
   function repaint() {
@@ -78,6 +162,12 @@
     // HUD-7: the lookup action needs interact mode only (a search or a
     // direct handle/SID lookup needs no confirmed tag).
     if (lookupOpenEl) lookupOpenEl.hidden = !interact;
+    // HUD-8: the filtered contact lists stay visible in BOTH modes: they
+    // are arranged (brighter, full opacity) in interact mode and stay
+    // visible but dimmed and click-through in play mode (the main process
+    // owns the window's click-through state). The panel is never hidden by
+    // the mode; only its look changes (see overlay.css body[data-mode]).
+    if (listsPanelEl) listsPanelEl.hidden = false;
   }
 
   // HUD-4: leave interact mode through the main process (the single entry
@@ -203,6 +293,10 @@
   }
   if (window.sentryHud && typeof window.sentryHud.onAccount === "function") {
     window.sentryHud.onAccount(applyAccount);
+  }
+  // HUD-8: the filtered contact lists payload from the main process.
+  if (window.sentryHud && typeof window.sentryHud.onContactLists === "function") {
+    window.sentryHud.onContactLists(applyContactLists);
   }
 
   // HUD-4: Done button and Esc leave interact mode (main-process entry).

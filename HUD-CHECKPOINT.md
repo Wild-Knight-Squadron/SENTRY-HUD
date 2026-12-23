@@ -3,33 +3,123 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-- HESK ticket: 1418 ([HUD-7] citizen and org lookup windows in interact mode)
-- Branch: overlay-dev/t1418-hud-7-lookup-windows
-- Base: overlay-dev/t1417-hud-6-reputation-reports at 7b59522 (the step-6
-  head; this branch was created from it and tracks it). HUD-7 adds on top
-  of HUD-6; the HUD-6 branch itself is unchanged.
-- Head SHA: 6f2a175 (updated per commit below)
-- Status: COMPLETE for hand-in (this checkpoint is updated and pushed with
-  the code)
-- Last completed step: HUD-7 implementation complete - org lookup client,
-  public search client, lookup display model, lookup window (HTML/CSS/JS),
-  narrow preload bridge, contacts book in the settings store, main-process
-  wiring (lookup window IPC + overlay open action), overlay interact-mode
-  action, and the acceptance test suite.
-- Next step: none for this ticket (hand-in posted; NAVCOM-Manager opens the
-  draft PR and runs the Windows checks).
-- Tests run and results: `node scripts/run-unit-tests.js` -> 19 passed, 0
-  failed, 19 files. The suite includes the new HUD-7 test
-  (test_hud7_lookup_windows.js) plus the HUD-1..HUD-6 tests.
+- HESK ticket: 1419 ([HUD-8] SENTRY-HUD (5080): filtered contact lists,
+  including players NOT on other lists)
+- Branch: overlay-dev/t1419-hud-8-filtered-lists
+- Base: overlay-dev/t1418-hud-7-lookup-windows at 1d1f3ba (the step-7
+  head; this branch was created from it). HUD-8 adds on top of HUD-7;
+  the HUD-7 branch itself is unchanged.
+- Head SHA: bf32b7b (docs + checkpoint commit on top of the correction
+  commit 05f6f15)
+- Status: CORRECTION COMPLETE for hand-in (this checkpoint is updated and
+  pushed with the code)
+- Last completed step: HUD-8 correction complete. Fixed the five review
+  items: (1) the control-window list editor (contact-lists-editor.js +
+  the settings.html "Filtered contact lists" section + the new
+  contact-lists:book IPC + sentryHudLists.book) so a player can create,
+  change, delete, save and refresh lists incl. the cross-view
+  include/exclude choice; (2) the lists panel stays visible in BOTH modes
+  (arranged in interact, dimmed + click-through in play; no longer
+  mode-hidden); (3) the overlay.js card class names now match the
+  overlay-lists-* rules in overlay.css; (4) the series docs added
+  (docs/USAGE.md, docs/ARCHITECTURE.md, CHANGELOG.md) and the README
+  "What it does" no longer calls interact mode a later build step;
+  (5) tests added for the editor save path and the play-mode visibility.
+- Next step: none for this ticket (hand-in posted; NAVCOM-Manager opens
+  the draft PR and runs the Windows checks).
+- Tests run and results: `node scripts/run-unit-tests.js` -> see the hand
+  back. The suite includes the updated HUD-8 test
+  (test_hud8_contact_lists.js: editor save path, play-mode visibility,
+  CSS class match) plus the HUD-1..HUD-7 tests.
 - Open questions: none.
-- UNVERIFIED: Windows behavior; the real public citizen/org/search routes
-  against the live server (the test uses mocked fetch); the lookup window
-  on a real desktop session; the contacts book across a real app restart
-  (the test drives the real store with a temp directory); the report action
-  opening the step-6 window from a real lookup.
+- UNVERIFIED: Windows behavior; the real in-game overlay; live public
+  reputation endpoints (the test uses mocked clients); the row book across
+  a real app restart (the test drives the real store with a temp directory).
 - Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
+
+### 2026-12-23 - HUD-8 correction (ticket 1419, review FAIL on 0023ed2)
+
+- contact-lists-editor.js (new): the control-window editor. Loads the full
+  saved book through sentryHudLists.book (the editing shape; the overlay
+  payload is the display shape and is never used to rebuild the book), the
+  rule catalog through sentryHudLists.catalog. Add / pick / delete lists,
+  edit name, show toggle, filter rules (field/op/value, match all/any),
+  the cross-view rule (off / on one other list / on all other lists, with
+  the cycle-safe note) and the row fields. Save sends the whole book
+  through sentryHudLists.set (the main process normalizes it as a unit,
+  persists, rebuilds the rows and pushes); Refresh routes through
+  sentryHudLists.refresh. No network in the renderer.
+- main.js: new contact-lists:book IPC handler (the full saved book for
+  editing). settings-preload.js: sentryHudLists.book added.
+- settings.html: the "Filtered contact lists" section (#lists-editor) +
+  the contact-lists-editor.js script tag (after the section). settings.css:
+  the editor styles (.cl-*).
+- overlay.js: the lists panel is no longer hidden by the mode (it stays
+  visible in play and interact; applyChrome sets it visible always). The
+  card class names changed from hud-lists-* to the overlay-lists-* classes
+  that overlay.css actually defines (card/name/rows/row/handle/meta/note/
+  empty/count).
+- overlay.css: the panel gets the play/interact opacity treatment (dimmed
+  0.72 in play, full in interact) instead of the hidden rule.
+- overlay.html: #hud-lists no longer carries the hidden attribute.
+- README.md: "What it does" no longer calls interact mode a later build
+  step; the play/interact bullets describe the real behaviour (lists
+  visible in both modes).
+- docs/USAGE.md, docs/ARCHITECTURE.md, CHANGELOG.md (new): the series docs
+  (this repo carried only README.md + docs/SHARED-FILES.md before). Public
+  and clean: no private notes, IPs, hostnames, secrets or tokens.
+- test_hud8_contact_lists.js: updated for the new sentryHudLists.book
+  surface; new play-mode-visibility block (the panel is visible in play and
+  interact, never mode-hidden, and the markup carries no hidden); the card
+  class names are asserted against overlay.css; new editor block (loads the
+  saved book, adds a list, saves the whole book through .set, refreshes
+  through .refresh; the section + script are wired in settings.html).
+
+### 2026-12-23 - HUD-8 filtered contact lists (ticket 1419)
+
+- contact-lists.js: the ported Overlay view model (pure CommonJS, no
+  Electron/network). PROPS handle/org (text), rep (num), conduct/playstyle
+  (set); OPS text/num/set + known/unknown. rule/group/baseList/defaults
+  (starter lists friends rep gte 50 + watch rep lt 30), normalizeList
+  (id regex, name slice 38, limit 1..12 default 8, sort default handle),
+  normalizeContactLists (<=32 lists, dedupe by id, defaults fallback,
+  invalid list rejected as a unit), normalizeCrossView (off/in/notIn,
+  target ""/"*"/viewId, junk -> off), validGroup (depth <=5, <=64 rules,
+  value <=120 chars). Evaluation: matches (never throws; rep/conduct/
+  playstyle null while the public reputation view is unavailable),
+  include (base membership), baseIds, crossSet (one list's or the union
+  of all other lists' base memberships; missing/self target -> inactive),
+  includeIn (cycle-safe), bySort, select, selectIn, withRowLists.
+  rowFromCitizen(handle, record, repView) -> row { id, kind, handle, org,
+  rep, conduct, playstyle, repAvailable }.
+- settings-store.js: the contactLists block (SETTINGS_KEY): load()/
+  loadLists()/saveLists(book) normalize the book (missing or garbage ->
+  defaults; an explicit empty lists array is respected).
+- main.js: the lists book loaded at startup (initSettingsStore), row book
+  rebuilt from the saved citizen contacts via the paced citizen lookup +
+  optional public reputation views (only when a saved list uses a
+  reputation field), contactListsPayload (shown lists + selected list,
+  repUnavailable state, per-list row caps, totals), pushContactListsToOverlay
+  (hud:contact-lists), the IPC handlers (contact-lists:get / :catalog /
+  :set / :refresh / :payload), and the contacts add/remove hooks that
+  rebuild the row book.
+- overlay-preload.js / settings-preload.js: sentryHud.onContactLists on
+  hud:contact-lists (overlay) and sentryHudLists get/catalog/set/refresh
+  (control window).
+- overlay.html/overlay.css/overlay.js: the interact-mode lists panel
+  (#hud-lists): one card per shown list (name header, rows with handle +
+  picked fields, the explicit "Reputation not available yet" note when
+  the reputation view does not answer, empty state, per-list count).
+  Hidden in play mode; the list widgets in the stage stay visible and
+  click-through.
+- test_hud8_contact_lists.js: 6 sections, synthetic fixtures only
+  (SynthPilotA/SynthPilotB, mocked clients). Covers the view model +
+  cross-view (off/in/notIn, one list vs all lists, cycle safety, deleted
+  target inactive), the store round trip + garbage fallback, the main
+  seams (row building, payload, repUnavailable), the preload surfaces and
+  the overlay panel render (incl. junk payloads never throwing).
 
 ### 2026-12-23 - HUD-7 citizen and org lookup windows (ticket 1418)
 

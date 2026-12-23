@@ -67,6 +67,21 @@
       </div>
       <div id="cw-error" class="cw-error" hidden></div>
     </section>
+    <section id="lists-editor">
+      <h2>Filtered contact lists</h2>
+      <p class="tagline">Build filtered lists of player contacts by org,
+        reputation, conduct, playstyle reports and handle. A list can also
+        include or exclude the players that are on one other list, or on
+        all other lists. Shown lists appear in the overlay (arranged in
+        interact mode, visible and click-through in play mode).</p>
+      <div id="lists-book" aria-label="Saved lists"></div>
+      <div class="cw-row">
+        <button type="button" id="lists-add">Add list</button>
+        <button type="button" id="lists-save">Save lists</button>
+        <button type="button" id="lists-refresh">Refresh rows</button>
+      </div>
+      <div id="lists-error" class="cw-error" hidden></div>
+    </section>
     <section id="account">
       <h2>Account</h2>
       <p id="account-status" role="status">Signed out. Public lookups only.</p>
@@ -98,5 +113,6 @@
   <script src="settings.js"></script>
   <script src="auth-state.js"></script>
   <script src="contacts-widget-picker.js"></script>
+  <script src="contact-lists-editor.js"></script>
 </body>
 </html>
