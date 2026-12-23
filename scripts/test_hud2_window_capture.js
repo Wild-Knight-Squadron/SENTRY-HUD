@@ -35,8 +35,9 @@ const supervisorMod = require(path.join(__dirname, "..", "src", "main", "reader-
   // Decimal ids (some window managers) normalize to hex.
   assert.strictEqual(gameWindow.gameWindowIsFrontmost(order, "3"), true); // decimal 3 = 0x3
   assert.strictEqual(gameWindow.gameWindowIsFrontmost(order, "0x00000003"), true);
-  // xprop stacking property: frontmost first.
-  const xp = gameWindow.parseXpropStackOrder("_NET_CLIENT_LIST_STACKING(WINDOW MANAGER): window id # 0xa00007, 0x500011, 0x3000003");
+  // xprop _NET_CLIENT_LIST_STACKING is BOTTOM-TO-TOP (EWMH); the parser
+  // reverses it so the result is frontmost first, like the wmctrl order.
+  const xp = gameWindow.parseXpropStackOrder("_NET_CLIENT_LIST_STACKING(WINDOW MANAGER): window id # 0x3000003, 0x500011, 0xa00007");
   assert.deepStrictEqual(xp, ["0xa00007", "0x500011", "0x3000003"]);
   assert.strictEqual(gameWindow.gameWindowIsFrontmost(xp, "0xa00007"), true);
   assert.strictEqual(gameWindow.gameWindowIsFrontmost(xp, 0x500011), false);

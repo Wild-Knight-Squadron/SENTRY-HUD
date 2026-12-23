@@ -53,8 +53,10 @@ function parseWmctrlStackOrder(text) {
   return ids;
 }
 
-// Stack order from xprop _NET_CLIENT_LIST_STACKING output: hex ids after
-// the colon, in stacking order (frontmost first).
+// Stack order from xprop _NET_CLIENT_LIST_STACKING output. The raw EWMH
+// property lists windows BOTTOM-TO-TOP (bottom of the stack first), so the
+// parsed list is REVERSED here: the result is frontmost first, matching
+// parseWmctrlStackOrder and gameWindowIsFrontmost. Junk input returns [].
 function parseXpropStackOrder(text) {
   const colon = String(text == null ? "" : text).indexOf(":");
   if (colon < 0) return [];
@@ -66,6 +68,7 @@ function parseXpropStackOrder(text) {
     out.push(m[0].toLowerCase());
     m = re.exec(rest);
   }
+  out.reverse();
   return out;
 }
 

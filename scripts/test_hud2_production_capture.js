@@ -317,11 +317,25 @@ function testFullscreenNoticeWiring() {
   // A destroyed/missing control window never crashes the push.
   sandbox.syncReaderState({ readerEnabled: false, gameFound: false, windowCaptureAvailable: true });
 
-  // (b) settings.js: the control window page shows the notice.
+  // (b) settings.js: the control window page shows the notice, and the
+  // page document order guarantees the elements exist when the script runs.
+  const settingsHtml = fs.readFileSync(path.join(root, "src", "renderer", "settings.html"), "utf8");
+  const scriptPos = settingsHtml.indexOf('src="settings.js"');
+  const statusPos = settingsHtml.indexOf('id="reader-status"');
+  const noticePos = settingsHtml.indexOf('id="reader-notice"');
+  assert.ok(scriptPos > 0 && statusPos > 0 && noticePos > 0, "settings.html must carry the script tag and both reader elements");
+  assert.ok(statusPos < scriptPos && noticePos < scriptPos,
+    "settings.js must load AFTER #reader-status and #reader-notice exist in the document order");
+
   const settingsSrc = fs.readFileSync(path.join(root, "src", "renderer", "settings.js"), "utf8");
   const noticeEl = { textContent: "", hidden: true };
   const statusEl = { textContent: "" };
   let bridgeCb = null;
+  let domReadyCb = null;
+  // Element availability follows the settings.html document order: before
+  // the script tag position the elements do not exist yet, so this also
+  // proves the script no longer depends on load order alone.
+  let elementsExist = false;
   const sandbox2 = {
     window: {
       sentryHud: {
@@ -331,9 +345,13 @@ function testFullscreenNoticeWiring() {
     },
     document: {
       getElementById: (id) => {
+        if (!elementsExist) return null;
         if (id === "reader-notice") return noticeEl;
         if (id === "reader-status") return statusEl;
         return null;
+      },
+      addEventListener: (ev, cb) => {
+        if (ev === "DOMContentLoaded") domReadyCb = cb;
       },
     },
     Promise,
@@ -341,7 +359,14 @@ function testFullscreenNoticeWiring() {
   };
   vm.createContext(sandbox2);
   vm.runInContext(settingsSrc, sandbox2);
-  assert.strictEqual(typeof bridgeCb, "function", "settings.js must subscribe over the bridge");
+  // Script ran before the elements existed (worst case): it must defer,
+  // not drop the subscription.
+  assert.strictEqual(typeof domReadyCb, "function",
+    "settings.js must wait for DOMContentLoaded when the reader elements are missing");
+  assert.strictEqual(bridgeCb, null, "no bridge subscription before the elements exist");
+  elementsExist = true;
+  domReadyCb();
+  assert.strictEqual(typeof bridgeCb, "function", "settings.js must subscribe over the bridge after DOMContentLoaded");
   bridgeCb({
     state: "fullscreen-blocked",
     notice: "Star Citizen is in exclusive fullscreen. Switch the game to borderless (windowed fullscreen) or windowed mode so the overlay can capture the game window.",
@@ -396,7 +421,9 @@ function testFrontnessWithOverlay() {
     runTool: async (tool, args) => {
       toolCalls.push({ tool, args });
       if (tool === "xprop" && args.includes("_NET_CLIENT_LIST_STACKING")) {
-        return "_NET_CLIENT_LIST_STACKING(WINDOW MANAGER): window id # 0x3, 0xa00007, 0x500011";
+        // Real EWMH order is BOTTOM-TO-TOP: firefox at the bottom, then
+        // the game, then the always-on-top overlay at the top.
+        return "_NET_CLIENT_LIST_STACKING(WINDOW MANAGER): window id # 0x500011, 0xa00007, 0x3";
       }
       return null;
     },
@@ -407,8 +434,14 @@ function testFrontnessWithOverlay() {
   vm.runInContext(fsBlock, sandbox);
   vm.runInContext("this.readGameFrontness = readGameFrontness; this.listXpropStackOrder = listXpropStackOrder; this.overlayIgnoreIds = overlayIgnoreIds;", sandbox);
   return sandbox.readGameFrontness().then((inFront) => {
-    assert.strictEqual(inFront, true, "the game must be in front when only the overlay is above it");
+    assert.strictEqual(inFront, true, "the game must be in front when only the overlay is above it (bottom-to-top xprop fixture)");
     assert.strictEqual(sandbox.overlayIgnoreIds().join(","), "0x00000003", "the overlay row must be ignored by title");
+    // The game at the BOTTOM of a real stack with another window above it
+    // (not the overlay) must read NOT in front.
+    sandbox.runTool = async () => "_NET_CLIENT_LIST_STACKING(WINDOW MANAGER): window id # 0xa00007, 0x500011, 0x3";
+    return sandbox.readGameFrontness();
+  }).then((inFront) => {
+    assert.strictEqual(inFront, false, "the game at the bottom of the stack must pause reading");
     // xprop unavailable: wmctrl list order fallback still works with the
     // overlay ignored.
     sandbox.runTool = async () => null;

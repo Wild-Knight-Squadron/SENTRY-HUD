@@ -6,10 +6,10 @@ run must read this file and continue from the "Next step" below, not restart.
 - HESK ticket: 1413 ([HUD-2] IRIS name reader and Star Citizen window capture)
 - Branch: overlay-dev/t1413-hud-2-iris-reader
 - Head SHA: (see `git log -1 --format=%h`)
-- Status: HANDED IN (correction 2 addressed, tests green, reply posted)
+- Status: HANDED IN (correction 3 addressed, tests green, reply posted)
 - Last completed step: all HUD-2 code committed on this branch, PLUS the
-  supervisor-review correction (5ef6866) and correction 2 (9825885 +
-  6377e84):
+  supervisor-review correction (5ef6866), correction 2 (9825885 +
+  6377e84) and correction 3 (see work log):
   (1) provenance docs (docs/SHARED-FILES.md, aea40ce);
   (2) capture policy src/main/capture-policy.js (736444b);
   (3) IRIS models + Rust source + build.sh + hash gate
@@ -42,7 +42,7 @@ run must read this file and continue from the "Next step" below, not restart.
   with no frame (the pause path); the capture wiring, policy decisions,
   notice and tests are all real and green.
 - Tests run and results: `node scripts/run-unit-tests.js` -> 9 passed,
-  0 failed (9 files) at 6377e84 (2026-12-23 correction-2 run).
+  0 failed (9 files) at the correction-3 head (2026-12-23 correction-3 run).
 - Open questions: none.
 - UNVERIFIED: the wasm build (no Rust toolchain on this host; build.sh is
   committed and must be run by a developer with rustup + the
@@ -169,3 +169,29 @@ run must read this file and continue from the "Next step" below, not restart.
     retargeted.
 - Suite at 6377e84: 9 passed, 0 failed (9 files). Pushed 9825885..6377e84.
 - Hand-back posted as Replied.
+
+### 2026-12-23 10:12 UTC - Run 6 started (correction 3, third review FAIL)
+
+- Review FAIL (staff 14) at abf26fb named two items:
+  (1) settings.js loads at the START of body, before #reader-status /
+  #reader-notice exist, so it returns early and never shows the notice;
+  (2) _NET_CLIENT_LIST_STACKING is BOTTOM-TO-TOP (EWMH) but the parsers
+  treated the first id as frontmost, reversing the real frontness verdict.
+- Resumed from abf26fb in the scratch checkout; fixes:
+  - settings.html: the settings.js script tag moved to the END of body,
+    after the Name reader section (document order guarantees the elements
+    exist); settings.js additionally defers to DOMContentLoaded when the
+    elements are still missing instead of dropping the subscription.
+  - game-window.js parseXpropStackOrder: the raw EWMH list is REVERSED so
+    the returned order is frontmost first (matches parseWmctrlStackOrder
+    and gameWindowIsFrontmost); the wmctrl fallback was already list order.
+- Tests: test_hud2_window_capture.js xprop fixture rebuilt bottom-to-top
+  with the expected reversed result; test_hud2_production_capture.js
+  frontness sandbox now feeds a real bottom-to-top xprop fixture (game in
+  the middle of the stack, overlay on top -> in front; game at the bottom
+  under another window -> paused) and the notice test loads the real
+  settings.html and asserts the script tag comes AFTER both reader
+elements, plus a missing-elements DOMContentLoaded deferral case.
+- Suite: see the head state above (9 passed, 0 failed).
+- UNVERIFIED unchanged: wasm build, real display/capturer/WM behavior,
+  Windows checks.

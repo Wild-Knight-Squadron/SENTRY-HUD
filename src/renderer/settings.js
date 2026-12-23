@@ -11,9 +11,35 @@
 "use strict";
 
 (function () {
-  const noticeEl = document.getElementById("reader-notice");
-  const statusEl = document.getElementById("reader-status");
-  if (!noticeEl && !statusEl) return;
+  let noticeEl = document.getElementById("reader-notice");
+  let statusEl = document.getElementById("reader-status");
+  let subscribed = false;
+
+  function subscribe() {
+    if (subscribed) return;
+    if (window.sentryHud && typeof window.sentryHud.onReaderState === "function") {
+      window.sentryHud.onReaderState(applyReaderState);
+    }
+    if (window.sentryHud && typeof window.sentryHud.getReaderState === "function") {
+      Promise.resolve(window.sentryHud.getReaderState()).then(applyReaderState).catch(() => {});
+    }
+    subscribed = true;
+  }
+
+  // The script tag runs after the reader elements in the document, but if
+  // it ever runs before them (or they are missing), wait for
+  // DOMContentLoaded instead of dropping the subscription for good.
+  function start() {
+    noticeEl = document.getElementById("reader-notice");
+    statusEl = document.getElementById("reader-status");
+    if (!noticeEl && !statusEl) return false;
+    subscribe();
+    return true;
+  }
+
+  if (!start() && typeof document.addEventListener === "function") {
+    document.addEventListener("DOMContentLoaded", start, { once: true });
+  }
 
   const STATE_TEXT = {
     idle: "Reader off.",
@@ -36,12 +62,5 @@
       noticeEl.textContent = show ? notice : "";
       noticeEl.hidden = !show;
     }
-  }
-
-  if (window.sentryHud && typeof window.sentryHud.onReaderState === "function") {
-    window.sentryHud.onReaderState(applyReaderState);
-  }
-  if (window.sentryHud && typeof window.sentryHud.getReaderState === "function") {
-    Promise.resolve(window.sentryHud.getReaderState()).then(applyReaderState).catch(() => {});
   }
 })();
