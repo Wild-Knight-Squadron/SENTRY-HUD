@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <title>SENTRY-HUD Reputation report</title>
+  <link rel="stylesheet" href="report.css">
+</head>
+<body>
+  <main class="panel">
+    <h1>Reputation report</h1>
+    <p class="tagline" id="rep-target"></p>
+    <p class="notice" id="rep-unavailable" role="alert" hidden></p>
+    <p class="notice" id="rep-signin-prompt" hidden>Sign in with NAVCOM-ID to submit a reputation report. Use the control window's Account section.</p>
+    <section>
+      <h2>Rep value</h2>
+      <p class="hint">A whole number from 0 (hostile) to 100 (trusted), or leave empty for tags only.</p>
+      <div class="cw-row">
+        <input type="number" id="rep-score" min="0" max="100" step="1" inputmode="numeric" placeholder="0-100 or empty">
+      </div>
+      <p class="hint" id="rep-score-error" hidden></p>
+    </section>
+    <section>
+      <h2>Conduct tags</h2>
+      <p class="hint">Community-reported conduct. These drive the score.</p>
+      <div id="rep-conduct-tags" class="tag-list"></div>
+    </section>
+    <section>
+      <h2>Playstyle tags</h2>
+      <p class="hint">How the player plays. These never affect the score.</p>
+      <div id="rep-playstyle-tags" class="tag-list"></div>
+    </section>
+    <section>
+      <label class="anon-row"><input type="checkbox" id="rep-anonymous"> Submit anonymously</label>
+    </section>
+    <p class="notice" id="rep-result" role="status" hidden></p>
+    <div class="cw-row">
+      <button type="button" id="rep-submit">Submit report</button>
+      <button type="button" id="rep-cancel">Cancel</button>
+    </div>
+  </main>
+  <script src="report.js"></script>
+</body>
+</html>

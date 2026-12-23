@@ -26,6 +26,11 @@
        from the hud:account channel. The sign-in actions stay in the
        control window. Shown in interact mode only. -->
   <div id="hud-account" class="overlay-account" hidden></div>
+  <!-- HUD-6 (ticket 1417): the "Add reputation report" action, shown in
+       interact mode for the last confirmed contact tag. It opens the
+       report window (a step-4 auxiliary window, invisible outside interact
+       mode) through the main process. -->
+  <button type="button" id="hud-rep-open" class="overlay-rep-open" hidden>Add reputation report</button>
   <div id="hud-stage"></div>
   <script src="../../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
   <script src="citizen-fields.js"></script>
