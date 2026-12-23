@@ -75,6 +75,28 @@ body {
   display: none !important;
 }
 
+/* HUD-5 (ticket 1416): the account status chip. Shown in interact mode
+   only, next to the mode badge; read-only (pointer-events: none like the
+   rest of the chrome). */
+.overlay-account {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 180, 216, 0.45);
+  background: rgba(13, 27, 42, 0.72);
+  color: #7de3ff;
+  font-family: "Share Tech Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  z-index: 4;
+}
+.overlay-account[hidden] {
+  display: none !important;
+}
+
 /* HUD-4: raised opacity of the contacts widgets in interact mode (the
    play-mode look is the dimmer default; interact mode makes the widgets
    readable while they are being arranged). */

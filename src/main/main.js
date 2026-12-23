@@ -24,7 +24,7 @@
 
 "use strict";
 
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut } = require("electron");
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
@@ -53,6 +53,8 @@ const captureLib = require("./capture-round");
 const citizenLookupModule = require("./citizen-lookup");
 const contactsSettings = require("./contacts-settings");
 const { createSettingsStore } = require("./settings-store");
+const authSession = require("./auth-session");
+const navcomSignin = require("./navcom-signin");
 const pkg = require("../../package.json");
 
 const FOLLOW_POLL_MS = 1500;
@@ -860,6 +862,181 @@ ipcMain.handle("widget-field-catalog", () => ({
   fields: contactsSettings.FIELD_FIELDS.map((f) => ({ id: f.id, label: f.label })),
 }));
 
+// --- HUD-5: optional sign-in (ticket 1416) ---
+//
+// One account at a time: signed out / NAVCOM-ID session / SENTRY-API key.
+// The credential (session token or API key) lives in the main process only,
+// encrypted with the operating system's secure storage (safeStorage) when
+// available; without it the session is memory-only and nothing secret is
+// written to disk. Renderer payloads never carry the credential - only
+// { method, signedIn, handle }.
+
+const ACCOUNT_API_BASE = navcomSignin.API_BASE_ALLOWLIST[0];
+let authSessionCtl = null;
+let activeSignIn = null; // { kind, cancel() } while a sign-in flow runs
+
+function authAccountPayload() {
+  return authSessionCtl ? authSessionCtl.account() : { method: authSession.METHOD_NONE, signedIn: false, handle: "" };
+}
+
+function broadcastAccount() {
+  const payload = authAccountPayload();
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send("hud:account", payload);
+  }
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send("hud:account", payload);
+  }
+}
+
+// Persist the current account book (method/handle + safeStorage ciphertext
+// only). The plain credential is never written.
+function persistAccount() {
+  if (!settingsStore || !authSessionCtl) return;
+  try {
+    settingsStore.saveAuth(authSessionCtl.persist());
+  } catch { /* a failed write never blocks the live state */ }
+}
+
+// Restore the account at startup: decrypt the stored ciphertext with
+// safeStorage (memory-only when unavailable or garbage -> signed out).
+function restoreAccount() {
+  const deps = { safeStorage: safeStorage && typeof safeStorage.isEncryptionAvailable === "function" ? safeStorage : null };
+  authSessionCtl = authSession.createAuthSession(deps);
+  let book = null;
+  if (settingsStore) {
+    try { book = settingsStore.loadAuth(); } catch { book = null; }
+  }
+  authSessionCtl.restore(book);
+  if (!authSessionCtl.isSignedIn() && book && typeof book === "object") {
+    // A stored book that could not be decrypted (or had no secure storage)
+    // is stale: clear it so the file never keeps an unusable entry.
+    try { settingsStore.clearAuth(); } catch { /* ignore */ }
+  }
+  return authAccountPayload();
+}
+
+// Open the NAVCOM verification address in the system browser (the same
+// handoff rule SENTRY Overlay uses: the API is never loaded in-window).
+function openVerification(url) {
+  const safe = navcomSignin.safeVerificationUrl(url);
+  if (!safe) return;
+  shell.openExternal(safe).catch(() => { /* the code path still works */ });
+}
+
+// The NAVCOM-ID device-code flow: start (with quiet retries), show the
+// code + verification address, open the browser, poll until approved,
+// redeem the one-time pickup for the session token. Never logs a secret.
+function startNavcomSignIn() {
+  if (activeSignIn) return Promise.resolve({ ok: false, error: "sign-in already running", account: authAccountPayload() });
+  return new Promise((resolve) => {
+    let settled = false;
+    let poller = null;
+    let cancelled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      try { if (poller) poller.stop(); } catch { /* already stopped */ }
+      poller = null;
+      activeSignIn = null;
+      resolve(payload);
+    };
+    activeSignIn = {
+      kind: "navcom",
+      cancel: () => {
+        cancelled = true;
+        try { if (poller) poller.stop(); } catch { /* already stopped */ }
+        finish({ ok: false, cancelled: true, account: authAccountPayload() });
+      },
+    };
+    broadcastAccount();
+    (async () => {
+      let started = await navcomSignin.startDeviceLoginWithRetry(ACCOUNT_API_BASE, fetch, {
+        stopped: () => cancelled,
+      });
+      if (cancelled || !started || started.error) {
+        const err = started && started.error ? started.error : "unavailable";
+        finish({ ok: false, error: err === "cancelled" ? "cancelled" : navcomSignin.deviceStatusText(err), account: authAccountPayload() });
+        return;
+      }
+      openVerification(started.verificationUriComplete || started.verificationUri);
+      const mine = navcomSignin.createDevicePoller({
+        apiBase: ACCOUNT_API_BASE,
+        poll: started.poll,
+        interval: started.interval,
+        expiresIn: started.expiresIn,
+        fetchImpl: fetch,
+      });
+      poller = mine;
+      const result = await mine.start();
+      if (cancelled || settled || poller !== mine) return;
+      if (result.state !== "ok") {
+        finish({ ok: false, error: navcomSignin.deviceStatusText(result.state), account: authAccountPayload() });
+        return;
+      }
+      const redeemed = await navcomSignin.redeemPickup(ACCOUNT_API_BASE, result.pickup, { fetchImpl: fetch });
+      if (cancelled || settled) return;
+      if (!redeemed.ok) {
+        finish({ ok: false, error: "Sign-in could not be completed. Try again.", account: authAccountPayload() });
+        return;
+      }
+      const res = authSessionCtl.signInNavcom(redeemed.token, redeemed.handle);
+      persistAccount();
+      broadcastAccount();
+      finish({ ok: res.ok, error: res.ok ? "" : "missing token", account: authAccountPayload() });
+    })().catch(() => {
+      if (!settled) finish({ ok: false, error: "Sign-in could not be completed. Try again.", account: authAccountPayload() });
+    });
+  });
+}
+
+// The SENTRY-API key path: check the key once against /api/v1/auth/me;
+// a 200 confirms it and the key becomes the active credential.
+function startApiKeySignIn(key) {
+  if (activeSignIn) return Promise.resolve({ ok: false, error: "sign-in already running", account: authAccountPayload() });
+  if (!authSession.isApiKeyShape(key)) {
+    return Promise.resolve({ ok: false, error: "invalid key format", account: authAccountPayload() });
+  }
+  activeSignIn = { kind: "api-key", cancel: () => {} };
+  return navcomSignin.checkApiKey(ACCOUNT_API_BASE, key, { fetchImpl: fetch })
+    .then((result) => {
+      activeSignIn = null;
+      if (!result.ok) {
+        return { ok: false, error: result.error === "unavailable" ? "Key check unavailable. Try again." : "That key was not accepted.", account: authAccountPayload() };
+      }
+      const res = authSessionCtl.signInApiKey(key);
+      if (res.ok && result.handle) authSessionCtl.setHandle(result.handle);
+      persistAccount();
+      broadcastAccount();
+      return { ok: res.ok, error: res.ok ? "" : (res.error || "key rejected"), account: authAccountPayload() };
+    })
+    .catch(() => {
+      activeSignIn = null;
+      return { ok: false, error: "Key check unavailable. Try again.", account: authAccountPayload() };
+    });
+}
+
+ipcMain.handle("account:status", () => authAccountPayload());
+
+ipcMain.handle("account:signin-navcom", () => startNavcomSignIn());
+
+ipcMain.handle("account:signin-api-key", (_event, key) => startApiKeySignIn(key));
+
+ipcMain.handle("account:cancel-signin", () => {
+  if (activeSignIn && typeof activeSignIn.cancel === "function") activeSignIn.cancel();
+  return { ok: true, account: authAccountPayload() };
+});
+
+ipcMain.handle("account:signout", () => {
+  if (activeSignIn && typeof activeSignIn.cancel === "function") {
+    try { activeSignIn.cancel(); } catch { /* never block the sign-out */ }
+  }
+  if (authSessionCtl) authSessionCtl.signOut();
+  persistAccount();
+  broadcastAccount();
+  return { ok: true, account: authAccountPayload() };
+});
+
 // HUD-4: Esc and Done on the overlay leave interact mode through the main
 // process (the overlay renderer never flips the window's mouse state itself).
 ipcMain.handle("hud:exit-interact", () => {
@@ -883,6 +1060,7 @@ ipcMain.handle("hud:set-mode", (_event, modeIn) => {
 
 app.whenReady().then(() => {
   initSettingsStore();
+  restoreAccount();
   createControlWindow();
   createOverlayWindow();
   startFollowing();
@@ -969,5 +1147,16 @@ module.exports = {
     widgetSettingsPayload,
     getWidgetSettings: () => widgetSettings,
     initSettingsStore,
+    // HUD-5 test seams (account sign-in).
+    authSession,
+    navcomSignin,
+    authAccountPayload,
+    broadcastAccount,
+    persistAccount,
+    restoreAccount,
+    startNavcomSignIn,
+    startApiKeySignIn,
+    setAuthSession: (ctl) => { authSessionCtl = ctl; },
+    hasActiveSignIn: () => Boolean(activeSignIn),
   },
 };

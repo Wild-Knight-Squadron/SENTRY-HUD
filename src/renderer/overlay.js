@@ -43,6 +43,8 @@
   const grid = document.getElementById("hud-grid");
   const badge = document.getElementById("hud-mode-badge");
   const done = document.getElementById("hud-done");
+  // HUD-5: the account status chip (interact mode only, read-only).
+  const accountEl = document.getElementById("hud-account");
 
   function hostSize() {
     return { width: window.innerWidth || 1, height: window.innerHeight || 1 };
@@ -63,6 +65,7 @@
     if (grid) grid.hidden = !interact;
     if (badge) badge.hidden = !interact;
     if (done) done.hidden = !interact;
+    if (accountEl) accountEl.hidden = !interact || !accountSignedIn;
   }
 
   // HUD-4: leave interact mode through the main process (the single entry
@@ -123,6 +126,22 @@
     repaint();
   }
 
+  // HUD-5: the account state from the main process. The chip is shown in
+  // interact mode only and carries the safe status text (never a token or
+  // key). Junk falls back to the signed-out text.
+  let accountSignedIn = false;
+  function applyAccount(payload) {
+    const auth = window.SentryHudAuth && typeof window.SentryHudAuth.normalizeAccount === "function"
+      ? window.SentryHudAuth
+      : null;
+    const a = auth ? auth.normalizeAccount(payload) : { signedIn: false, method: "none", handle: "" };
+    accountSignedIn = Boolean(a.signedIn);
+    if (accountEl) {
+      accountEl.textContent = auth ? auth.statusText(a) : "";
+    }
+    applyChrome(mode);
+  }
+
   if (window.sentryHud && typeof window.sentryHud.onTags === "function") {
     window.sentryHud.onTags(applyTagsPayload);
   }
@@ -131,6 +150,9 @@
   }
   if (window.sentryHud && typeof window.sentryHud.onMode === "function") {
     window.sentryHud.onMode(applyMode);
+  }
+  if (window.sentryHud && typeof window.sentryHud.onAccount === "function") {
+    window.sentryHud.onAccount(applyAccount);
   }
 
   // HUD-4: Done button and Esc leave interact mode (main-process entry).

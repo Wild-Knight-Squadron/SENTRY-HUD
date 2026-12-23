@@ -21,9 +21,15 @@
   <div id="hud-grid" class="overlay-grid" hidden></div>
   <div id="hud-mode-badge" class="overlay-mode-badge" hidden>Interact mode</div>
   <button type="button" id="hud-done" class="overlay-done" hidden>Done</button>
+  <!-- HUD-5 (ticket 1416): the account status chip. Read-only: it shows
+       the renderer-safe account state (signed out / NAVCOM-ID / API key)
+       from the hud:account channel. The sign-in actions stay in the
+       control window. Shown in interact mode only. -->
+  <div id="hud-account" class="overlay-account" hidden></div>
   <div id="hud-stage"></div>
   <script src="../../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
   <script src="citizen-fields.js"></script>
+  <script src="auth-state.js"></script>
   <script src="overlay.js"></script>
 </body>
 </html>
