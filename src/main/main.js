@@ -24,7 +24,7 @@
 
 "use strict";
 
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain } = require("electron");
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
@@ -40,6 +40,9 @@ const {
   MODE_INTERACT,
   normalizeMode,
   overlayIgnoreMouseOptions,
+  lookupWindowsVisible,
+  HUD_INTERACT_HOTKEY,
+  shouldAcceptHotkeyTrigger,
 } = require("./window-policy");
 const capturePolicy = require("./capture-policy");
 const {
@@ -65,6 +68,10 @@ let hudMode = MODE_PLAY;
 let followTimer = null;
 let gameFound = false;
 let lastRows = [];
+// HUD-4: auxiliary windows that may appear in interact mode (citizen/org
+// lookup windows, report windows; later steps register them here). Outside
+// interact mode they are hidden (the visibility rule every step shares).
+const auxiliaryWindows = new Map();
 
 // --- HUD-2 reader state (ticket 1413) ---
 let readerEnabled = false;          // the user turned reading on
@@ -157,6 +164,59 @@ function applyMode(mode) {
     overlayWindow.setIgnoreMouseEvents(overlayIgnoreMouseOptions(hudMode).ignore, { forward: true });
     overlayWindow.webContents.send("hud:mode", hudMode);
   }
+}
+
+// --- HUD-4: interact mode (ticket 1415) ---
+//
+// Interact mode (the HUD equivalent of SENTRY Overlay's config mode) is the
+// only mode where the overlay takes the mouse and shows the interact-mode
+// visuals. Outside it the overlay is always click-through and only the
+// contacts widgets are drawn. The mode flips through this single entry
+// point (hotkey, Esc and Done all land here); the hotkey dedupe keeps a
+// keypress seen by two backends from toggling twice.
+
+let lastHotkeyTriggerAt = null;
+
+// The single entry point: set the mode, apply it to the overlay window and
+// re-apply the auxiliary-window visibility rule. Returns the new mode.
+function setHudMode(mode) {
+  applyMode(mode);
+  syncAuxiliaryWindows();
+  return hudMode;
+}
+
+// Toggle interact mode from a hotkey trigger. Triggers inside the dedupe
+// window of the last accepted one are ignored (two hotkey backends can see
+// one keypress). Returns true when the toggle was applied.
+function hotkeyToggleHudMode(now) {
+  const decision = shouldAcceptHotkeyTrigger({
+    now: Number.isFinite(Number(now)) ? Number(now) : Date.now(),
+    prevAt: lastHotkeyTriggerAt,
+  });
+  if (!decision.accept) return false;
+  lastHotkeyTriggerAt = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  setHudMode(hudMode === MODE_INTERACT ? MODE_PLAY : MODE_INTERACT);
+  return true;
+}
+
+// The visibility rule shared by every later step: lookup/report windows
+// (registered in auxiliaryWindows) are visible only in interact mode.
+// Pure decision, exported for the tests; applyAuxiliaryVisibility drives
+// the registered windows.
+function auxiliaryWindowVisibility(mode) {
+  return lookupWindowsVisible(mode);
+}
+
+function applyAuxiliaryVisibility(visible) {
+  for (const win of auxiliaryWindows.values()) {
+    if (!win || win.isDestroyed()) continue;
+    if (visible) win.show();
+    else win.hide();
+  }
+}
+
+function syncAuxiliaryWindows() {
+  applyAuxiliaryVisibility(auxiliaryWindowVisibility(hudMode));
 }
 
 // --- game-window following (X11: wmctrl, as SENTRY Overlay does on Linux) ---
@@ -800,14 +860,48 @@ ipcMain.handle("widget-field-catalog", () => ({
   fields: contactsSettings.FIELD_FIELDS.map((f) => ({ id: f.id, label: f.label })),
 }));
 
+// HUD-4: Esc and Done on the overlay leave interact mode through the main
+// process (the overlay renderer never flips the window's mouse state itself).
+ipcMain.handle("hud:exit-interact", () => {
+  setHudMode(MODE_PLAY);
+  return { mode: hudMode };
+});
+
+// HUD-4: the control window can enter/leave interact mode without the
+// hotkey (the Mode section toggle). "toggle" flips the current mode; any
+// other value is normalized to play/interact through the single entry
+// point.
+ipcMain.handle("hud:set-mode", (_event, modeIn) => {
+  const m = String(modeIn);
+  if (m === "toggle") {
+    setHudMode(hudMode === MODE_INTERACT ? MODE_PLAY : MODE_INTERACT);
+  } else {
+    setHudMode(m === MODE_INTERACT ? MODE_INTERACT : MODE_PLAY);
+  }
+  return { mode: hudMode };
+});
+
 app.whenReady().then(() => {
   initSettingsStore();
   createControlWindow();
   createOverlayWindow();
   startFollowing();
+  // HUD-4: the interact-mode hotkey (the combo SENTRY Overlay uses). On
+  // Linux this is an X11 grab: on a Wayland session the desktop may not
+  // deliver the combo (the control window shows the hint).
+  try {
+    const ok = globalShortcut.register(HUD_INTERACT_HOTKEY, () => hotkeyToggleHudMode(Date.now()));
+    if (!ok) console.error("interact-mode hotkey already in use");
+  } catch (err) {
+    console.error("interact-mode hotkey failed", err && err.message);
+  }
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createControlWindow();
   });
+});
+
+app.on("will-quit", () => {
+  try { globalShortcut.unregisterAll(); } catch { /* never crash the quit */ }
 });
 
 // HUD-3: the overlay window needs the current widget settings as soon as it
@@ -828,6 +922,18 @@ module.exports = {
     parseWmctrlLine,
     applyMode,
     getHudMode: () => hudMode,
+    // HUD-4 interact-mode seams (pure-ish; no Electron needed by callers).
+    setHudMode,
+    hotkeyToggleHudMode,
+    auxiliaryWindowVisibility,
+    applyAuxiliaryVisibility,
+    syncAuxiliaryWindows,
+    registerAuxiliaryWindow: (key, win) => {
+      if (key) auxiliaryWindows.set(String(key), win);
+    },
+    unregisterAuxiliaryWindow: (key) => {
+      auxiliaryWindows.delete(String(key));
+    },
     // HUD-2 test seams (pure-ish; no Electron needed by the callers).
     readerRound,
     syncReaderState,

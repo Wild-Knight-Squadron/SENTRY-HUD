@@ -11,7 +11,9 @@ The host feeds the module one payload object per frame:
 
 ```
 {
-  mode: "play" | "interact",        // optional, default "play"
+  mode: "play" | "interact",        // optional, default "play";
+                                     // "interact" also draws the sample
+                                     // contacts widgets (made-up names)
   tags: [                            // optional, default []
     {
       id: string,                    // stable key for the tag
@@ -46,5 +48,10 @@ positions are fractions of it.
 - The layer and every tag element are `pointer-events: none` at all times
   in play mode; in interact mode the HOST decides whether the window takes
   the mouse (the module itself never enables interaction).
+- HUD-4: in interact mode the module draws the sample contacts widgets
+  (SynthPilotA / SynthPilotB) on top of the payload tags so the player can
+  arrange them; play mode draws only the payload. The interact-mode grid,
+  "Interact mode" badge and Done button are host elements, not part of the
+  module.
 - No network, no reader, no lookup: pure drawing from the payload.
 - Synthetic fixtures only in tests (SynthPilotA, SynthPilotB, SYNTHORG).

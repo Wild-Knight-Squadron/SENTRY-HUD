@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
- * SENTRY-HUD control window script (HUD-2, ticket 1413).
+ * SENTRY-HUD control window script (HUD-2, ticket 1413; HUD-4 interact
+ * mode toggle, ticket 1415).
  *
  * Shows the reader status and, when Star Citizen runs in exclusive
  * fullscreen, the policy notice telling the user to switch the game to
  * borderless (windowed fullscreen) or windowed mode. The state arrives
  * over the hud:reader-state channel through the narrow control preload
  * bridge; this script only displays it.
+ *
+ * HUD-4: the Mode section's "Toggle interact mode" button routes through
+ * sentryHud.setMode("toggle") (the same single entry point the hotkey
+ * uses). This script never touches the overlay window directly.
  */
 "use strict";
 
@@ -39,6 +44,30 @@
 
   if (!start() && typeof document.addEventListener === "function") {
     document.addEventListener("DOMContentLoaded", start, { once: true });
+  }
+
+  // HUD-4: the Mode section toggle routes through the main process's
+  // single entry point (the hotkey does the same from anywhere). It is
+  // bound in the SAME deferred boot path as the reader subscription, so
+  // the script keeps exactly one DOMContentLoaded registration.
+  function bindModeToggle() {
+    const btn = document.getElementById("mode-toggle");
+    if (!btn || typeof btn.addEventListener !== "function") return false;
+    btn.addEventListener("click", () => {
+      if (window.sentryHud && typeof window.sentryHud.setMode === "function") {
+        Promise.resolve(window.sentryHud.setMode("toggle")).catch(() => { /* never throw in the UI */ });
+      }
+    });
+    return true;
+  }
+
+  function bootAll() {
+    const readerOk = start();
+    const toggleOk = bindModeToggle();
+    return readerOk && toggleOk;
+  }
+  if (!bootAll() && typeof document.addEventListener === "function") {
+    document.addEventListener("DOMContentLoaded", bootAll, { once: true });
   }
 
   const STATE_TEXT = {

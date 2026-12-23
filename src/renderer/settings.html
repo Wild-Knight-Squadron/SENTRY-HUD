@@ -21,8 +21,16 @@
     </section>
     <section>
       <h2>Mode</h2>
-      <p>The in-game overlay is click-through in play mode. Interact mode is
-        added in a later step; until then the overlay always ignores the mouse.</p>
+      <p>The in-game overlay is click-through in play mode and only shows
+        the contacts widgets. Interact mode is entered with
+        Ctrl+Shift+S (or exited with Esc / the Done button on the overlay):
+        the overlay then takes the mouse, shows the grid and the
+        "Interact mode" badge, draws sample name tags and lets the player
+        move and arrange the contacts widgets. The button below toggles the
+        same mode without the hotkey.</p>
+      <div class="cw-row">
+        <button type="button" id="mode-toggle">Toggle interact mode</button>
+      </div>
     </section>
     <section>
       <h2>Name reader</h2>

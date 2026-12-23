@@ -14,6 +14,12 @@
  * side has no room inside the host. Stacked = one line per entry; inline =
  * one line joined by " · ". Everything drawn is pointer-events: none; the
  * host window decides click-through.
+ *
+ * HUD-4 (ticket 1415): the payload carries mode ("play" | "interact"). In
+ * interact mode the module shows the interact-mode chrome the host provides
+ * (grid + "Interact mode" badge are host elements, toggled by the host
+ * script) and draws the sample contacts widgets with made-up names so the
+ * player can arrange them. Sample tags are never drawn in play mode.
  */
 
 (function (root, factory) {
@@ -30,6 +36,20 @@
   const TONES = ["good", "bad", "neutral"];
 
   const ANCHORS = ["top", "topLeft", "topRight", "left", "right", "bottom", "bottomLeft", "bottomRight"];
+
+  // HUD-4: sample contacts widgets drawn ONLY in interact mode, with
+  // made-up names (synthetic fixtures convention: SynthPilotA/B).
+  const SAMPLE_TAGS = [
+    { id: "sample-synthpilota", display: "SynthPilotA", x: 0.3, y: 0.35, tone: "good", lines: [{ text: "Sample widget", tone: "neutral" }] },
+    { id: "sample-synthpilotp", display: "SynthPilotB", x: 0.62, y: 0.55, tone: "neutral", lines: [{ text: "Drag me in interact mode", tone: "neutral" }] },
+  ];
+
+  // The mode a payload renders in: "interact" only when explicitly set,
+  // "play" for anything else (missing, junk).
+  function modeOf(payload) {
+    const m = payload && typeof payload === "object" ? payload.mode : null;
+    return m === "interact" ? "interact" : "play";
+  }
 
   function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
@@ -190,14 +210,20 @@
     }
 
     // Draw the payload into stage. cfg: { anchor, layout, gapPx } placement
-    // options (HUD-3). Returns the number of tags drawn; never throws.
+    // options (HUD-3). payload.mode (HUD-4): "interact" draws the sample
+    // contacts widgets (made-up names) on top of the payload tags; play
+    // mode draws only the payload. Returns the number of tags drawn; never
+    // throws.
     function render(stage, payload, host, cfg) {
       const el = ensureLayer(stage);
       if (!el) return 0;
       const size = hostSize(host);
-      const tags = (payload && Array.isArray(payload.tags) ? payload.tags : [])
+      const sourceTags = (payload && Array.isArray(payload.tags) ? payload.tags : [])
         .map(normalizeTag)
         .filter(Boolean);
+      const tags = modeOf(payload) === "interact"
+        ? sourceTags.concat(SAMPLE_TAGS.map(normalizeTag).filter(Boolean))
+        : sourceTags;
       const html = tags.map((tag) => tagHtml(tag, layoutTag(tag, size, cfg))).join("");
       el.innerHTML = html;
       return tags.length;
@@ -215,6 +241,8 @@
     normalizeTag,
     layoutTag,
     escapeHtml,
+    modeOf,
+    SAMPLE_TAGS,
     TONES,
     ANCHORS,
   };

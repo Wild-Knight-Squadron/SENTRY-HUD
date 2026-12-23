@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
  * In-game overlay host page script (HUD-2 scaffold, ticket 1413; HUD-3
- * contacts widgets, ticket 1414).
+ * contacts widgets, ticket 1414; HUD-4 interact mode, ticket 1415).
  *
  * Loads the drop-in overlay module (packages/sentry-overlay-ui) and draws
  * the name tags the main process pushes over the hud:tags IPC channel.
@@ -15,6 +15,14 @@
  * HUD-3 placement/field settings arrive over hud:widget-settings (one
  * broadcast from the main process, same shape every time) and are applied
  * to the render call: { enabled, fields, layout, anchor, gapPx }.
+ *
+ * HUD-4: the mode arrives over hud:mode ("play" | "interact"). The main
+ * process owns the mode (hotkey / Esc / Done all go through it); this
+ * script only shows/hides the interact-mode chrome (grid, "Interact mode"
+ * badge, Done button), passes the mode into every render (interact mode
+ * draws the sample contacts widgets with made-up names) and asks the main
+ * process to leave interact mode on Esc or Done. The renderer never flips
+ * the window's click-through state itself.
  */
 "use strict";
 
@@ -29,13 +37,41 @@
   let tags = [];
   // HUD-3 placement options; defaults match the settings model.
   let widgetCfg = { enabled: true, layout: "stacked", anchor: "right", gapPx: 4 };
+  // HUD-4: the mode the main process last sent ("play" | "interact").
+  let mode = "play";
+
+  const grid = document.getElementById("hud-grid");
+  const badge = document.getElementById("hud-mode-badge");
+  const done = document.getElementById("hud-done");
 
   function hostSize() {
     return { width: window.innerWidth || 1, height: window.innerHeight || 1 };
   }
 
   function repaint() {
-    ui.render(stage, { mode: "play", tags: tags }, hostSize(), widgetCfg);
+    ui.render(stage, { mode: mode, tags: tags }, hostSize(), widgetCfg);
+  }
+
+  // HUD-4: show the interact-mode visuals only in interact mode (grid,
+  // "Interact mode" badge, Done button). body data-mode drives the CSS
+  // (raised opacity of the contacts widgets in interact mode).
+  function applyChrome(nextMode) {
+    const interact = nextMode === "interact";
+    if (document.body && typeof document.body.setAttribute === "function") {
+      document.body.setAttribute("data-mode", interact ? "interact" : "play");
+    }
+    if (grid) grid.hidden = !interact;
+    if (badge) badge.hidden = !interact;
+    if (done) done.hidden = !interact;
+  }
+
+  // HUD-4: leave interact mode through the main process (the single entry
+  // point; the window's click-through state is the main process's job).
+  function exitInteract() {
+    if (mode !== "interact") return;
+    if (window.sentryHud && typeof window.sentryHud.exitInteract === "function") {
+      window.sentryHud.exitInteract().catch(() => { /* never throw in the UI */ });
+    }
   }
 
   // HUD-2: the main process sends confirmed names { tags: [...] }; junk is
@@ -79,13 +115,35 @@
     repaint();
   }
 
+  // HUD-4: the mode from the main process. Junk falls back to play mode
+  // (the safe default: click-through, contacts widgets only).
+  function applyMode(payload) {
+    mode = payload === "interact" ? "interact" : "play";
+    applyChrome(mode);
+    repaint();
+  }
+
   if (window.sentryHud && typeof window.sentryHud.onTags === "function") {
     window.sentryHud.onTags(applyTagsPayload);
   }
   if (window.sentryHud && typeof window.sentryHud.onWidgetSettings === "function") {
     window.sentryHud.onWidgetSettings(applyWidgetSettings);
   }
+  if (window.sentryHud && typeof window.sentryHud.onMode === "function") {
+    window.sentryHud.onMode(applyMode);
+  }
+
+  // HUD-4: Done button and Esc leave interact mode (main-process entry).
+  if (done && typeof done.addEventListener === "function") {
+    done.addEventListener("click", exitInteract);
+  }
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("keydown", (event) => {
+      if (event && event.key === "Escape") exitInteract();
+    });
+  }
 
   // Initial paint: empty payload so the layer exists.
+  applyChrome(mode);
   repaint();
 })();
