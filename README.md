@@ -25,12 +25,14 @@ The IRIS name-reading models are by Niteb1rd (GPL-3.0).
 
 ## Build steps
 
-SENTRY-HUD is built in eight steps (HUD-1 through HUD-8). The current step
-(HUD-1) provides the repository scaffold: license, notices, the app shell
-(main process, control/settings window, in-game overlay window), a
-drop-in overlay module (`packages/sentry-overlay-ui/`) with a documented
-data contract, and the unit-test runner. Name reading, API lookups,
-contacts, interact mode, sign-in and reputation arrive in later steps.
+SENTRY-HUD is built in eight steps (HUD-1 through HUD-8). The series is
+complete through HUD-8: the repository scaffold (license, notices, the app
+shell), the IRIS name reader, the contacts widgets, interact mode, optional
+sign-in, public reputation reports, the citizen and org lookup windows, and
+the filtered contact lists (filter players by org, reputation, conduct,
+playstyle reports and handle, plus the "players NOT on other lists"
+cross-view rule). Name reading, API lookups, contacts, interact mode,
+sign-in, reputation reports and filtered lists are all in place.
 
 ## Stack
 
