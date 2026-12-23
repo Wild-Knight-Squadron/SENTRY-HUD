@@ -3,79 +3,75 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-- HESK ticket: 1415 ([HUD-4] interact mode, lookup windows hidden outside it)
-- Branch: overlay-dev/t1415-hud-4-interact-mode
-- Base: overlay-dev/t1414-hud-3-contacts-widgets-v2 at 758227f (the accepted
-  step 3 head, which carries every accepted HUD-2 correction on top of
-  139badf). The original step 3 branch (6410df0, based on d3fd693) was sent
-  back by the review; the v2 rebuild is the accepted step 3.
-- Head SHA: (see `git log -1 --format=%h`)
+- HESK ticket: 1416 ([HUD-5] optional sign-in with NAVCOM-ID or a SENTRY-API key)
+- Branch: overlay-dev/t1416-hud-5-signin
+- Base: overlay-dev/t1415-hud-4-interact-mode at b6a5d31 (the accepted HUD-4
+  head). HUD-5 branches from the HUD-4 head; the HUD-4 branch itself is
+  unchanged.
+- Head SHA: 88e157d
 - Status: COMPLETE for this hand-in (all work committed and pushed)
-- Last completed step: HUD-4 interact mode (see work log below).
+- Last completed step: HUD-5 optional sign-in (see work log below).
 - Next step: none for this ticket. NAVCOM-Manager opens the draft PR from
-  base 758227f...this branch head and runs the Windows checks. Later series
-  steps (HUD-5+) branch from this head.
-- Tests run and results: `node scripts/run-unit-tests.js` -> see the work
-  log below for the counts at this head. The suite includes the new HUD-4
-  test (test_hud4_interact_mode.js) plus the HUD-1..HUD-3 tests.
+  base b6a5d31...this branch head and runs the Windows checks.
+- Tests run and results: `node scripts/run-unit-tests.js` -> 17 passed, 0
+  failed, 17 files. The suite includes the new HUD-5 test
+  (test_hud5_signin.js) plus the HUD-1..HUD-4 tests.
 - Open questions: none.
-- UNVERIFIED: Windows behavior; the hotkey on a real desktop session (the
-  Linux hotkey is an Electron globalShortcut X11 grab: on a Wayland session
-  the desktop may not deliver the combo - the control window's Mode section
-  carries a toggle button as the no-hotkey path); real in-game overlay
-  visuals with live Star Citizen; widget dragging is later steps (HUD-4 adds
-  the mode state, the visibility rule and the sample widgets, not the drag
-  handlers).
+- UNVERIFIED: Windows behavior; the real NAVCOM-ID device-code flow against
+  the live server (the test uses mocked fetch); real SENTRY-API key check
+  against /auth/me (mocked); safeStorage encryption on Windows (the test
+  uses a fake encryptString/decryptString); the overlay account chip on a
+  real desktop session; the control window Account section on Windows.
 - Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
 
-### 2026-12-23 - HUD-4 interact mode (ticket 1415)
+### 2026-12-23 - HUD-5 optional sign-in (ticket 1416)
 
-- window-policy.js: the interact hotkey combo (CommandOrControl+Shift+S,
-  the same combo SENTRY Overlay uses for config mode), the 300 ms trigger
-  dedupe (shouldAcceptHotkeyTrigger, pure) - two hotkey backends can see
-  one keypress and a double toggle is a net no-change.
-- main.js: interact mode is owned by one entry point (setHudMode):
-  - setHudMode(mode) applies the mode to the overlay window (click-through
-    follows the mode strictly through window-policy) and re-applies the
-    auxiliary-window visibility rule.
-  - hotkeyToggleHudMode(now): hotkey trigger -> dedupe -> toggle.
-  - globalShortcut.register at startup; unregisterAll on will-quit.
-  - auxiliaryWindows registry + applyAuxiliaryVisibility: lookup/report
-    windows (registered by later steps) are visible ONLY in interact mode
-    (the lookupWindowsVisible rule from HUD-1, now wired).
-  - IPC: hud:exit-interact (Done/Esc) and hud:set-mode (control-window
-    toggle, "toggle" flips; anything else normalizes to play/interact).
-  - _test seams: setHudMode, hotkeyToggleHudMode, auxiliaryWindowVisibility,
-    applyAuxiliaryVisibility, syncAuxiliaryWindows, register/unregister
-    auxiliary windows.
-- overlay-preload.js: hud:mode channel (onMode) + exitInteract() action.
-- overlay.js: shows/hides the interact-mode chrome (grid, "Interact mode"
-  badge, Done button) from the hud:mode channel; passes the mode into every
-  render; Esc and Done ask the main process to leave interact mode (the
-  renderer never flips click-through itself). Junk mode falls back to play.
-- overlay.html/overlay.css: chrome elements + styles (grid, badge, Done;
-  raised opacity of the tag layer in interact mode; the Done button is the
-  one pointer-events: auto element, reachable only when the window takes
-  the mouse in interact mode).
-- packages/sentry-overlay-ui: mode-driven rendering - interact mode draws
-  the sample contacts widgets (SynthPilotA/SynthPilotB, made-up names) on
-  top of the payload tags; play mode draws only the payload. README data
-  contract updated. The module stays pointer-events: none; the host window
-  decides click-through.
-- settings.html/settings.js/settings-preload.js: the Mode section documents
-  interact mode + the hotkey and carries a "Toggle interact mode" button
-  routed through hud:set-mode (the no-hotkey path; same single entry
-  point). settings.js keeps exactly one DOMContentLoaded registration
-  (bootAll binds reader subscription + toggle).
-- test_hud2_reader_wiring.js retargeted for the new preload surface
-  (onMode/exitInteract) and the overlay.js sandbox (document.body,
-  window.addEventListener). New test_hud4_interact_mode.js covers: mode
-  switching, click-through outside interact mode (strict boolean), non-
-  contacts windows hidden outside interact mode, Esc/Done exit paths,
-  hotkey dedupe, the control-window toggle, and the sample-widget mode
-  rule in the drop-in module.
+- auth-session.js: the account state machine (createAuthSession). One
+  method active at a time (none / navcom-id / api-key). Credential
+  encrypted via safeStorage (base64 ciphertext under authEnc, never plain
+  text). No secure storage => memory-only session (never a plaintext
+  fallback). Exports: AUTH_KEY, METHOD_NONE, METHOD_NAVCOM, METHOD_API_KEY,
+  accountPayload, createAuthSession, isApiKeyShape, isHandle,
+  normalizeMethod, persistableBook, restoreFromBook.
+- navcom-signin.js: NAVCOM-ID device-code flow (RFC 8628 style). Functions:
+  normalizeApiBase, apiRoot, deviceStartUrl, devicePollUrl, pickupRedeemUrl,
+  meUrl, clampInt, safeVerificationUrl, displayUrl, normalizeUserCode,
+  parseDeviceStart, classifyDevicePoll, deviceStatusText,
+  isTransientStartError, createDevicePoller, pickupFromDoneUrl,
+  startDeviceLogin, startDeviceLoginWithRetry, redeemPickup, checkApiKey.
+  Allowlist: https://sentry.wildknightsquadron.com only. Verification host:
+  navcom.ai only. API key: one-shot GET {apiBase}/api/v1/auth/me with
+  Authorization: Bearer <key>.
+- settings-store.js: saveAuth/loadAuth/clearAuth for the encrypted book.
+  persistableBook stores authEnc as base64 ciphertext string.
+- main.js: account IPC wiring (account:status, account:signin-navcom,
+  account:signin-api-key, account:cancel-signin, account:signout; broadcast
+  hud:account). restoreAccount on startup; startNavcomSignIn (device-code
+  flow); startApiKeySignIn (key check). Renderer payloads carry only
+  {method, signedIn, handle}.
+- auth-state.js: renderer display model (UMD). normalizeAccount,
+  statusText, methodVisibility. Pure display logic, no network/storage.
+- settings-preload.js: sentryHudAccount bridge (status, signInNavcom,
+  signInApiKey, signOut, cancelSignIn, onAccount).
+- overlay-preload.js: sentryHud.onAccount bridge.
+- settings.html/settings.js: Account section (sign in with NAVCOM-ID,
+  use SENTRY-API key, sign out). API key input cleared after attempt.
+  bindAccount() uses local accountStatusEl (not clobbering module-level
+  statusEl for reader-status). bootAll() binds reader + toggle + account.
+- overlay.html/overlay.css/overlay.js: account chip (read-only status in
+  the overlay; actions live in the control window). Chip visible only in
+  interact mode. overlay.js reads window.SentryHudAuth.
+- test_hud5_signin.js: 590 lines, 8 sections. Synthetic fixtures only
+  (SynthPilotA/SynthPilotB handles, mocked fetch). Covers: auth-session
+  state machine, settings-store book storage, auth-state display model,
+  secret logging scan, overlay account chip, settings account section,
+  navcom-signin mocked API responses, main.js account IPC wiring.
+  Async blocks collected in _pending array so '# done' prints last
+  (runner requires last stdout line).
+- test_hud2_reader_wiring.js / test_hud4_interact_mode.js: retargeted for
+  the new preload surfaces (onAccount, sentryHudAccount).
 
 ### Earlier steps (accepted)
 
@@ -85,3 +81,5 @@ run must read this file and continue from the "Next step" below, not restart.
 - HUD-3 contacts widgets: branch
   overlay-dev/t1414-hud-3-contacts-widgets-v2 at 758227f (the v2 rebuild
   on the accepted step 2 head; the original 6410df0 branch was sent back).
+- HUD-4 interact mode: branch overlay-dev/t1415-hud-4-interact-mode at
+  b6a5d31 (the accepted HUD-4 head).
