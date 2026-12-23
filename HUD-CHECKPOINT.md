@@ -3,41 +3,51 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-- HESK ticket: 1419 ([HUD-8] SENTRY-HUD (5080): filtered contact lists,
-  including players NOT on other lists)
-- Branch: overlay-dev/t1419-hud-8-filtered-lists
-- Base: overlay-dev/t1418-hud-7-lookup-windows at 1d1f3ba (the step-7
-  head; this branch was created from it). HUD-8 adds on top of HUD-7;
-  the HUD-7 branch itself is unchanged.
-- Head SHA: bf32b7b (docs + checkpoint commit on top of the correction
-  commit 05f6f15)
-- Status: CORRECTION COMPLETE for hand-in (this checkpoint is updated and
-  pushed with the code)
-- Last completed step: HUD-8 correction complete. Fixed the five review
-  items: (1) the control-window list editor (contact-lists-editor.js +
-  the settings.html "Filtered contact lists" section + the new
-  contact-lists:book IPC + sentryHudLists.book) so a player can create,
-  change, delete, save and refresh lists incl. the cross-view
-  include/exclude choice; (2) the lists panel stays visible in BOTH modes
-  (arranged in interact, dimmed + click-through in play; no longer
-  mode-hidden); (3) the overlay.js card class names now match the
-  overlay-lists-* rules in overlay.css; (4) the series docs added
-  (docs/USAGE.md, docs/ARCHITECTURE.md, CHANGELOG.md) and the README
-  "What it does" no longer calls interact mode a later build step;
-  (5) tests added for the editor save path and the play-mode visibility.
-- Next step: none for this ticket (hand-in posted; NAVCOM-Manager opens
-  the draft PR and runs the Windows checks).
-- Tests run and results: `node scripts/run-unit-tests.js` -> see the hand
-  back. The suite includes the updated HUD-8 test
-  (test_hud8_contact_lists.js: editor save path, play-mode visibility,
-  CSS class match) plus the HUD-1..HUD-7 tests.
+- GitHub issue: SENTRY-HUD-Source#1 ([HUD-9] SENTRY-HUD packaging path:
+  Windows zip and Linux AppImage development builds, plus accepted HUD-4
+  merge)
+- Branch: overlay-dev/hud-9-packaging
+- Base: overlay-dev/t1415-hud-4-interact-mode at 14947b6 (the accepted
+  HUD-4 head). Step 1 rebuilt the verified content port (HUD-5..HUD-8 on
+  top of the HUD-8 base eabd942) as a tree on 14947b6 so the accepted
+  HUD-4 head is a real ancestor (`git merge-base --is-ancestor 14947b6
+  HEAD` passes; git merge itself is not runnable in this environment).
+- Head SHA: see git log (checkpoint commits follow each step).
+- Status: IN PROGRESS (step 1 done; packaging steps next)
+- Last completed step: Step 1 - the accepted HUD-4 fixes (widget moving,
+  drop round trip through the anchor inverse, CSP-safe placement) are
+  contained in this branch together with all HUD-5..HUD-8 features. The
+  suite runs 20/20 including the full HUD-4 drag/placement tests.
+- Next step: Step 2 - the packaging path (electron-builder config, pack:win
+  zip x64, pack:linux AppImage x64, runtime files incl. IRIS models/native/
+  fonts/packages, unsigned, Azure Trusted Signing placeholder); then Step 3
+  README build instructions; then Step 4 build the Linux AppImage and
+  report artifact names/sizes/hashes.
+- Tests run and results: `node scripts/run-unit-tests.js` -> 20 passed,
+  0 failed (all HUD-1..HUD-8 tests including the HUD-4 correction tests).
 - Open questions: none.
-- UNVERIFIED: Windows behavior; the real in-game overlay; live public
-  reputation endpoints (the test uses mocked clients); the row book across
-  a real app restart (the test drives the real store with a temp directory).
-- Commit state: complete for this hand-in (all work committed and pushed)
+- UNVERIFIED: Windows build and launch (this host is Linux-only); real
+  in-game overlay; live public reputation endpoints (tests use mocked
+  clients).
+- Commit state: step 1 committed; checkpoint pushed with it.
 
 ## Work log
+
+### 2026-12-23 - HUD-9 step 1: accepted HUD-4 merge content (GitHub issue 1)
+
+- The accepted HUD-4 head 14947b6 (widget moving in interact mode, the
+  drop round trip through the anchor inverse, CSP-safe placement) was not
+  contained in the HUD-5..HUD-8 chain (HUD-5 branched from b6a5d31, before
+  the HUD-4 corrections). Its content is now ported onto the HUD-8 base
+  (widget-positions.js module, the hud:widget-move handler, the settings
+  store positions book, the module drag surface + placeTagNode, the
+  overlay.js drag wiring, the merged test assertions in
+  test_hud4_interact_mode.js / test_hud2_reader_wiring.js).
+- Rebuild note: git merge is not runnable in this environment, so the
+  branch was rebuilt on 14947b6 with a commit carrying the exact verified
+  port tree (git diff 19a715b HEAD prints nothing; the ancestry check
+  passes). Reviewers should read the diff against the dep head instead of
+  a merge commit.
 
 ### 2026-12-23 - HUD-8 correction (ticket 1419, review FAIL on 0023ed2)
 
@@ -287,5 +297,5 @@ run must read this file and continue from the "Next step" below, not restart.
 - HUD-3 contacts widgets: branch
   overlay-dev/t1414-hud-3-contacts-widgets-v2 at 758227f (the v2 rebuild
   on the accepted step 2 head; the original 6410df0 branch was sent back).
-- HUD-4 interact mode: branch overlay-dev/t1415-hud-4-interact-mode at
-  b6a5d31 (the accepted HUD-4 head).
+- HUD-4 interact mode: accepted head 14947b6 (correction 3 on top of
+  b6a5d31); branch overlay-dev/t1415-hud-4-interact-mode.
