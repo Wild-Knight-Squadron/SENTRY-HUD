@@ -2,9 +2,9 @@
 /*
  * SENTRY-HUD: narrow preload bridge for the control/settings window
  * (HUD-2 reader state, ticket 1413; HUD-3 contacts widget settings,
- * ticket 1414).
+ * ticket 1414; HUD-5 account sign-in, ticket 1416).
  *
- * Two surfaces, nothing else:
+ * Three surfaces, nothing else:
  * - sentryHud (reader state + mode): onReaderState(cb) subscribes to
  *   hud:reader-state -> { readerEnabled, readerUnloaded, delayMs, state,
  *   notice }; getReaderState() asks for the current state once;
@@ -15,6 +15,13 @@
  *   payload, set(patch) -> persists + returns the new payload, reset() ->
  *   defaults (field picker reset), getFieldCatalog() -> the field picker
  *   catalog.
+ * - sentryHudAccount (HUD-5): status() -> the renderer-safe account
+ *   payload { method, signedIn, handle } (never a token or key),
+ *   signInNavcom() -> starts the NAVCOM-ID device-code sign-in and
+ *   resolves the final account payload, signInApiKey(key) -> checks the
+ *   key once and resolves the account payload, signOut() -> clears the
+ *   session and resolves the account payload, onAccount(cb) -> subscribes
+ *   to hud:account broadcasts.
  * No other main-process surface is exposed (nodeIntegration false,
  * contextIsolation true, sandbox true).
  */
@@ -39,4 +46,20 @@ contextBridge.exposeInMainWorld("sentryHudSettings", {
   set: (patch) => ipcRenderer.invoke("widget-settings:set", patch),
   reset: () => ipcRenderer.invoke("widget-settings:reset"),
   getFieldCatalog: () => ipcRenderer.invoke("widget-field-catalog"),
+});
+
+// HUD-5 (ticket 1416): the account surface. The payloads never carry a
+// token, an API key, a pickup or a poll value - only
+// { method, signedIn, handle }. The device-code sign-in resolves when the
+// user approves (or the flow ends); the control window can also cancel it.
+contextBridge.exposeInMainWorld("sentryHudAccount", {
+  status: () => ipcRenderer.invoke("account:status"),
+  signInNavcom: () => ipcRenderer.invoke("account:signin-navcom"),
+  signInApiKey: (key) => ipcRenderer.invoke("account:signin-api-key", String(key == null ? "" : key)),
+  signOut: () => ipcRenderer.invoke("account:signout"),
+  cancelSignIn: () => ipcRenderer.invoke("account:cancel-signin"),
+  onAccount: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:account", (_event, payload) => callback(payload));
+  },
 });

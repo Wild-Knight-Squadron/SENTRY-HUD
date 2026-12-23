@@ -12,6 +12,14 @@
  * HUD-4: the Mode section's "Toggle interact mode" button routes through
  * sentryHud.setMode("toggle") (the same single entry point the hotkey
  * uses). This script never touches the overlay window directly.
+ *
+ * HUD-5 (ticket 1416): the Account section. "Sign in with NAVCOM-ID"
+ * starts the device-code flow (the code + verification address are shown
+ * while it runs), "Use a SENTRY-API key" checks a pasted key once, and
+ * "Sign out" clears the session. The state arrives through the
+ * sentryHudAccount bridge; the display mapping lives in auth-state.js.
+ * The key input is a password field and its value is never kept after the
+ * attempt (no token, key, pickup or poll value is stored or logged).
  */
 "use strict";
 
@@ -64,10 +72,129 @@
   function bootAll() {
     const readerOk = start();
     const toggleOk = bindModeToggle();
-    return readerOk && toggleOk;
+    const accountOk = bindAccount();
+    return readerOk && toggleOk && accountOk;
   }
   if (!bootAll() && typeof document.addEventListener === "function") {
     document.addEventListener("DOMContentLoaded", bootAll, { once: true });
+  }
+
+  // --- HUD-5: Account section (ticket 1416) ---
+  function bindAccount() {
+    statusEl = document.getElementById("account-status");
+    const navcomBtn = document.getElementById("account-navcom");
+    const apiKeyBtn = document.getElementById("account-api-key-go");
+    const apiKeyInput = document.getElementById("account-api-key");
+    const signOutBtn = document.getElementById("account-signout");
+    const cancelBtn = document.getElementById("account-cancel");
+    const deviceRow = document.getElementById("account-device");
+    const deviceCode = document.getElementById("account-device-code");
+    const errorEl = document.getElementById("account-error");
+    if (!statusEl && !navcomBtn) return false;
+
+    const auth = window.SentryHudAuth && typeof window.SentryHudAuth.normalizeAccount === "function"
+      ? window.SentryHudAuth
+      : null;
+    const bridge = window.sentryHudAccount && typeof window.sentryHudAccount.status === "function"
+      ? window.sentryHudAccount
+      : null;
+    if (!auth || !bridge) return false;
+
+    let busy = false;
+
+    function showError(text) {
+      if (!errorEl) return;
+      const msg = String(text || "");
+      errorEl.textContent = msg;
+      errorEl.hidden = msg === "";
+    }
+
+    function applyAccount(payload) {
+      const a = auth.normalizeAccount(payload);
+      if (statusEl) {
+        statusEl.textContent = auth.statusText(a);
+      }
+      const vis = auth.methodVisibility(a);
+      if (navcomBtn) navcomBtn.hidden = busy || !vis.navcom;
+      if (apiKeyBtn) apiKeyBtn.hidden = busy || !vis.apiKey;
+      if (apiKeyInput) apiKeyInput.hidden = busy || !vis.apiKey;
+      if (signOutBtn) signOutBtn.hidden = busy || !vis.signOut;
+      if (cancelBtn) cancelBtn.hidden = !busy;
+      if (deviceRow) deviceRow.hidden = !busy || !lastDeviceCode;
+      if (deviceCode) deviceCode.textContent = lastDeviceCode;
+    }
+
+    let lastDeviceCode = "";
+
+    function setBusy(next, code) {
+      busy = Boolean(next);
+      lastDeviceCode = busy ? String(code || "") : "";
+      if (deviceCode) deviceCode.textContent = lastDeviceCode;
+    }
+
+    function finishSignIn(result) {
+      setBusy(false);
+      showError(result && result.error ? result.error : "");
+      applyAccount(result && result.account ? result.account : { signedIn: false });
+    }
+
+    if (typeof bridge.onAccount === "function") {
+      bridge.onAccount((payload) => { applyAccount(payload); });
+    }
+    Promise.resolve(bridge.status()).then(applyAccount).catch(() => { applyAccount({ signedIn: false }); });
+
+    if (navcomBtn && typeof navcomBtn.addEventListener === "function") {
+      navcomBtn.addEventListener("click", () => {
+        if (busy) return;
+        setBusy(true);
+        showError("");
+        applyAccount({ signedIn: false, method: "none" });
+        Promise.resolve(bridge.signInNavcom())
+          .then(finishSignIn)
+          .catch(() => finishSignIn({ error: "Sign-in could not start. Try again.", account: { signedIn: false } }));
+      });
+    }
+
+    if (apiKeyBtn && typeof apiKeyBtn.addEventListener === "function") {
+      apiKeyBtn.addEventListener("click", () => {
+        if (busy) return;
+        const key = apiKeyInput && typeof apiKeyInput.value === "string" ? apiKeyInput.value.trim() : "";
+        if (!auth.validApiKey(key)) {
+          showError("Enter a valid SENTRY-API key.");
+          return;
+        }
+        showError("");
+        setBusy(true);
+        applyAccount({ signedIn: false, method: "none" });
+        Promise.resolve(bridge.signInApiKey(key))
+          .then((result) => {
+            // The key is cleared right after the attempt; never kept.
+            if (apiKeyInput) apiKeyInput.value = "";
+            finishSignIn(result);
+          })
+          .catch(() => {
+            if (apiKeyInput) apiKeyInput.value = "";
+            finishSignIn({ error: "Key check could not run. Try again.", account: { signedIn: false } });
+          });
+      });
+    }
+
+    if (signOutBtn && typeof signOutBtn.addEventListener === "function") {
+      signOutBtn.addEventListener("click", () => {
+        if (busy) return;
+        Promise.resolve(bridge.signOut())
+          .then((result) => { showError(""); applyAccount(result && result.account ? result.account : { signedIn: false }); })
+          .catch(() => applyAccount({ signedIn: false }));
+      });
+    }
+
+    if (cancelBtn && typeof cancelBtn.addEventListener === "function") {
+      cancelBtn.addEventListener("click", () => {
+        Promise.resolve(bridge.cancelSignIn()).catch(() => {});
+      });
+    }
+
+    return true;
   }
 
   const STATE_TEXT = {

@@ -8,6 +8,12 @@
  * on every write, so a garbage file or a partial patch can never store an
  * invalid block.
  *
+ * HUD-5 (ticket 1416): the account book (authSession.AUTH_KEY) holds ONLY
+ * the sign-in method, the display handle and the safeStorage ciphertext
+ * (authEnc) - never a plain-text token or key. loadAuth() returns the book;
+ * saveAuth() replaces it; clearAuth() removes it. The store itself never
+ * decrypts (only the main process holds safeStorage).
+ *
  * deps: { userDataPath: string, now() } - both injectable for tests.
  */
 
@@ -16,6 +22,7 @@
 const fs = require("fs");
 const path = require("path");
 const contactsSettings = require("./contacts-settings");
+const authSession = require("./auth-session");
 
 function createSettingsStore(deps) {
   const d = deps && typeof deps === "object" ? deps : {};
@@ -77,7 +84,33 @@ function createSettingsStore(deps) {
     return next;
   }
 
-  return { load, patch, resetContactsWidgets, file };
+  // --- HUD-5: account book (method/handle + safeStorage ciphertext only) ---
+  function loadAuth() {
+    const raw = readRaw();
+    const book = raw[authSession.AUTH_KEY];
+    return book && typeof book === "object" ? book : null;
+  }
+
+  function saveAuth(book) {
+    const next = load();
+    const b = book && typeof book === "object" ? book : {};
+    next[authSession.AUTH_KEY] = {
+      method: authSession.normalizeMethod(b.method),
+      handle: authSession.isHandle(b.handle) ? String(b.handle) : "",
+      ...(b.authEnc ? { authEnc: String(b.authEnc) } : {}),
+    };
+    writeRaw(next);
+    return next;
+  }
+
+  function clearAuth() {
+    const next = load();
+    delete next[authSession.AUTH_KEY];
+    writeRaw(next);
+    return next;
+  }
+
+  return { load, patch, resetContactsWidgets, loadAuth, saveAuth, clearAuth, file };
 }
 
 module.exports = { createSettingsStore };
