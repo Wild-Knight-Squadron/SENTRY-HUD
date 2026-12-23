@@ -173,6 +173,7 @@ function createOrgLookup(deps) {
   }
 
   async function runLookup(key, sid) {
+    let lastRetryInMs = 0;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
       const res = await fetchOnce(key, sid);
       if (res.state === "ready" || res.state === "not_found") {
@@ -180,11 +181,13 @@ function createOrgLookup(deps) {
         return res;
       }
       if (res.state === "looking") return res; // never cached; the user retries
+      if (Number.isFinite(Number(res.retryInMs))) lastRetryInMs = Math.max(lastRetryInMs, Number(res.retryInMs));
       if (attempt < MAX_ATTEMPTS) {
         await sleep(Math.min(BACKOFF_CAP_MS, res.retryInMs || PACING_MIN_MS));
       }
     }
     const res = entry(sid, "error", null, { reason: "exhausted" });
+    if (lastRetryInMs > 0) res.retryInMs = lastRetryInMs;
     cacheSet(key, MISS_TTL_ERROR_MS, res);
     return res;
   }

@@ -3,30 +3,80 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-- HESK ticket: 1417 ([HUD-6] public reputation reports from the overlay in interact mode)
-- Branch: overlay-dev/t1417-hud-6-reputation-reports
-- Base: overlay-dev/t1416-hud-5-signin at 1363e11 (the step-5 head; this
-  branch was created from it and tracks it). HUD-6 adds on top of HUD-5;
-  the HUD-5 branch itself is unchanged.
-- Head SHA: c30c6ea (updated per commit below)
-- Status: COMPLETE for hand-in (this checkpoint is updated and pushed with the code)
-- Last completed step: HUD-6 implementation complete - reputation report
-  client, report window UI, overlay report action, reputation widget
-  extension point, preload bridges, and the acceptance test suite.
+- HESK ticket: 1418 ([HUD-7] citizen and org lookup windows in interact mode)
+- Branch: overlay-dev/t1418-hud-7-lookup-windows
+- Base: overlay-dev/t1417-hud-6-reputation-reports at 7b59522 (the step-6
+  head; this branch was created from it and tracks it). HUD-7 adds on top
+  of HUD-6; the HUD-6 branch itself is unchanged.
+- Head SHA: 6f2a175 (updated per commit below)
+- Status: COMPLETE for hand-in (this checkpoint is updated and pushed with
+  the code)
+- Last completed step: HUD-7 implementation complete - org lookup client,
+  public search client, lookup display model, lookup window (HTML/CSS/JS),
+  narrow preload bridge, contacts book in the settings store, main-process
+  wiring (lookup window IPC + overlay open action), overlay interact-mode
+  action, and the acceptance test suite.
 - Next step: none for this ticket (hand-in posted; NAVCOM-Manager opens the
   draft PR and runs the Windows checks).
-- Tests run and results: `node scripts/run-unit-tests.js` -> 18 passed, 0
-  failed, 18 files. The suite includes the new HUD-6 test
-  (test_hud6_reputation_reports.js) plus the HUD-1..HUD-5 tests.
+- Tests run and results: `node scripts/run-unit-tests.js` -> 19 passed, 0
+  failed, 19 files. The suite includes the new HUD-7 test
+  (test_hud7_lookup_windows.js) plus the HUD-1..HUD-6 tests.
 - Open questions: none.
-- UNVERIFIED: Windows behavior; the real NAVCOM-ID device-code flow against
-  the live server (the test uses mocked fetch); the real public reputation
-  routes against the live server (the test uses mocked fetch); the report
-  window on a real desktop session; the reputation widget display with a
-  live API answer.
+- UNVERIFIED: Windows behavior; the real public citizen/org/search routes
+  against the live server (the test uses mocked fetch); the lookup window
+  on a real desktop session; the contacts book across a real app restart
+  (the test drives the real store with a temp directory); the report action
+  opening the step-6 window from a real lookup.
 - Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
+
+### 2026-12-23 - HUD-7 citizen and org lookup windows (ticket 1418)
+
+- org-lookup.js: the pure public org client (createOrgLookup). GET
+  /api/v1/orgs/{sid} (documented public lookup, no sign-in, no token),
+  User-Agent names SENTRY-HUD, ~1 req/s pacing, LRU cache, 404 remembered,
+  429/503 Retry-After + jitter, bounded retries; never throws. Placeholder
+  records surface a "looking" state (the window re-asks on retry; no
+  automatic re-check timer).
+- public-search.js: the pure public search client (createPublicSearch). GET
+  /api/v1/search?query=... (documented public lookup); results parsed
+  defensively (only documented kinds survive, junk dropped, capped 20);
+  short queries (<2 chars) never request; same pacing/cache/rate rules.
+- lookup-model.js: the display model (pure UMD). citizenRows/orgRows turn
+  one answer into ordered label/value rows (the citizen rows follow the
+  widget field model's picks; hidden memberships never show; reputation
+  fields are widget-only and never shown here); resultRows builds the
+  search result cards; reportTarget builds the step-6 report target.
+  Public fields only: a signed-in player sees no extra data (the
+  signed-in extras the Overlay shows come from signed-in-only routes this
+  window never calls).
+- lookup.html/lookup.css/lookup.js + lookup-preload.js: the lookup window
+  (a step-4 auxiliary window). Search or direct handle/SID lookup; results
+  list with clickable cards; the answer shows the rows + "Add to contacts"
+  (a local save) and, signed-in, "Add reputation report" (routes through
+  the step-6 entry point). No network in the renderer; everything goes
+  through the narrow sentryHudLookup bridge.
+- settings-store.js: the contacts book (CONTACTS_KEY): loadContacts /
+  addContact / removeContact. Public identities only ({ type, id, name,
+  addedAt }); dedupe by type+id, capped 200; junk entries refused. No
+  server write (a SENTRY-HUD contacts server route is a later step).
+- main.js: lookup window factory (createLookupWindow, registered in
+  auxiliaryWindows -> hidden immediately when interact mode ends) + the
+  lookup IPC handlers (lookup:open / lookup:search / lookup:resolve /
+  lookup:add-contact / lookup:report / lookup:close). lookup:resolve tries
+  the citizen route first and falls back to the org route (a handle and an
+  SID never collide). The rep:open-report handler was refactored into
+  repOpenReportHandler so the lookup window reuses the step-6 entry point.
+- overlay.html/overlay.css/overlay.js + overlay-preload.js: the
+  "Look up citizen / org" action (interact mode only) opens the lookup
+  window through lookup:open.
+- test_hud7_lookup_windows.js: 11 sections, synthetic fixtures only
+  (SynthPilotA/SynthPilotB, SYNTHORG, mocked fetch). Covers citizen
+  lookup, org lookup, search (public route + short query), not found,
+  rate limit (Retry-After honored), the display rows, the contacts book,
+  the auxiliary-window wiring, the narrow preload bridge, the window
+  logic (vm slice) and the overlay action (interact-mode only).
 
 ### 2026-12-23 - HUD-6 public reputation reports (ticket 1417)
 

@@ -162,14 +162,17 @@ function createPublicSearch(deps) {
   }
 
   async function runSearch(key, query, type) {
+    let lastRetryInMs = 0;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
       const res = await fetchOnce(key, query, type);
       if (res.state === "ready" || res.state === "not_found") return res;
+      if (Number.isFinite(Number(res.retryInMs))) lastRetryInMs = Math.max(lastRetryInMs, Number(res.retryInMs));
       if (attempt < MAX_ATTEMPTS) {
         await sleep(Math.min(BACKOFF_CAP_MS, res.retryInMs || PACING_MIN_MS));
       }
     }
     const out = { state: "error", results: [], reason: "exhausted" };
+    if (lastRetryInMs > 0) out.retryInMs = lastRetryInMs;
     cacheSet(key, MISS_TTL_ERROR_MS, out);
     return out;
   }
