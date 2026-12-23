@@ -30,11 +30,14 @@ const path = require("path");
 const { execFile } = require("child_process");
 const {
   isStarCitizenWindow,
+  isStarCitizenProcessCmdline,
   overlayBoundsForGameRect,
   overlayVisible,
   parseXpropStackOrder,
   gameWindowIsFrontmost,
 } = require("./game-window");
+const observedPlayers = require("./observed-players");
+const updateChecker = require("./update-checker");
 const {
   MODE_PLAY,
   MODE_INTERACT,
@@ -74,7 +77,13 @@ let overlayWindow = null;
 let hudMode = MODE_PLAY;
 let followTimer = null;
 let gameFound = false;
+let gameDetectedVia = "";
+let keepOverlayVisible = false;
 let lastRows = [];
+const IS_WAYLAND = process.platform === "linux"
+  && (String(process.env.XDG_SESSION_TYPE || "").toLowerCase() === "wayland"
+      || Boolean(process.env.WAYLAND_DISPLAY));
+const observedBook = observedPlayers.createObservedPlayersBook();
 // HUD-4: auxiliary windows that may appear in interact mode (citizen/org
 // lookup windows, report windows; later steps register them here). Outside
 // interact mode they are hidden (the visibility rule every step shares).
@@ -106,11 +115,48 @@ function rendererPath(file) {
   return path.join(__dirname, "..", "renderer", file);
 }
 
+function attachLocalInteractShortcut(win) {
+  if (!win || win.isDestroyed() || !win.webContents) return;
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input && input.type === "keyDown" && input.control && input.shift && !input.alt
+        && String(input.key || "").toLowerCase() === "s") {
+      event.preventDefault();
+      hotkeyToggleHudMode(Date.now());
+    }
+  });
+}
+
+function overlayStatusPayload() {
+  return {
+    gameFound: Boolean(gameFound),
+    detectedVia: gameDetectedVia || "",
+    overlayVisible: Boolean(overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()),
+    mode: hudMode,
+    keepOverlayVisible: Boolean(keepOverlayVisible),
+    isWayland: Boolean(IS_WAYLAND),
+    platform: process.platform,
+    version: String((pkg && pkg.version) || "0.1.1"),
+  };
+}
+
+function pushOverlayStatus() {
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send("hud:overlay-status", overlayStatusPayload());
+  }
+}
+
+function primaryDisplayArea() {
+  const primary = typeof screen !== "undefined" && screen ? screen.getPrimaryDisplay() : null;
+  if (primary && primary.bounds) return primary.bounds;
+  if (primary && primary.workArea) return primary.workArea;
+  return { x: 0, y: 0, width: 1280, height: 720 };
+}
+
 function createControlWindow() {
   if (controlWindow && !controlWindow.isDestroyed()) return controlWindow;
   controlWindow = new BrowserWindow({
-    width: 900,
-    height: 640,
+    width: 960,
+    height: 700,
     title: "SENTRY-HUD",
     backgroundColor: "#0b1420",
     autoHideMenuBar: true,
@@ -123,7 +169,13 @@ function createControlWindow() {
       preload: path.join(__dirname, "..", "preload", "settings-preload.js"),
     },
   });
+  attachLocalInteractShortcut(controlWindow);
   controlWindow.loadFile(rendererPath("settings.html"));
+  controlWindow.webContents.once("did-finish-load", () => {
+    pushReaderState();
+    pushOverlayStatus();
+    pushObservedPlayersToControl();
+  });
   controlWindow.on("closed", () => { controlWindow = null; });
   return controlWindow;
 }
@@ -146,6 +198,7 @@ function createOverlayWindow() {
     fullscreenable: false,
     skipTaskbar: true,
     show: false,
+    focusable: false,
     hasShadow: false,
     alwaysOnTop: true,
     title: OVERLAY_WINDOW_TITLE,
@@ -157,11 +210,21 @@ function createOverlayWindow() {
     },
   });
   overlayWindow.setMenuBarVisibility(false);
+  try { overlayWindow.setAlwaysOnTop(true, "screen-saver"); } catch { /* platform optional */ }
+  try { overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* platform optional */ }
+  attachLocalInteractShortcut(overlayWindow);
   overlayWindow.loadFile(rendererPath("overlay.html"));
   overlayWindow.webContents.once("did-finish-load", () => {
     applyMode(hudMode);
     broadcastWidgetSettings();
-    if (gameFound) overlayWindow.show();
+    if (gameFound || hudMode === MODE_INTERACT || keepOverlayVisible) {
+      if (typeof overlayWindow.showInactive === "function" && hudMode !== MODE_INTERACT) {
+        overlayWindow.showInactive();
+      } else {
+        overlayWindow.show();
+      }
+    }
+    pushOverlayStatus();
   });
   overlayWindow.on("closed", () => { overlayWindow = null; });
   return overlayWindow;
@@ -170,9 +233,35 @@ function createOverlayWindow() {
 function applyMode(mode) {
   hudMode = normalizeMode(mode);
   if (overlayWindow && !overlayWindow.isDestroyed()) {
+    const isInteract = hudMode === MODE_INTERACT;
+    if (typeof overlayWindow.setFocusable === "function") {
+      try { overlayWindow.setFocusable(isInteract); } catch { /* platform optional */ }
+    }
     overlayWindow.setIgnoreMouseEvents(overlayIgnoreMouseOptions(hudMode).ignore, { forward: true });
     overlayWindow.webContents.send("hud:mode", hudMode);
+    if (isInteract) {
+      const rect = typeof lastGameRect !== "undefined" ? lastGameRect : null;
+      const target = (typeof overlayBoundsForGameRect === "function" ? overlayBoundsForGameRect(rect) : null)
+        || (typeof primaryDisplayArea === "function" ? primaryDisplayArea() : null);
+      if (target && typeof overlayWindow.setBounds === "function") {
+        try { overlayWindow.setBounds(target); } catch { /* platform optional */ }
+      }
+      if (typeof overlayWindow.isVisible === "function" && !overlayWindow.isVisible()) {
+        if (typeof overlayWindow.show === "function") overlayWindow.show();
+      }
+      if (typeof overlayWindow.focus === "function") {
+        try { overlayWindow.focus(); } catch { /* platform optional */ }
+      }
+    } else if ((typeof gameFound === "undefined" || !gameFound) && (typeof keepOverlayVisible === "undefined" || !keepOverlayVisible)) {
+      if (typeof overlayWindow.isVisible === "function" && overlayWindow.isVisible()) {
+        if (typeof overlayWindow.hide === "function") overlayWindow.hide();
+      }
+    }
   }
+  if (typeof controlWindow !== "undefined" && controlWindow && !controlWindow.isDestroyed() && controlWindow.webContents) {
+    controlWindow.webContents.send("hud:mode", hudMode);
+  }
+  if (typeof pushOverlayStatus === "function") pushOverlayStatus();
 }
 
 // --- HUD-4: interact mode (ticket 1415) ---
@@ -302,18 +391,54 @@ function readGameWindowProps(row) {
   });
 }
 
+function findStarCitizenInProc() {
+  if (process.platform !== "linux") return false;
+  try {
+    const pids = fs.readdirSync("/proc");
+    for (const entry of pids) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const raw = fs.readFileSync("/proc/" + entry + "/cmdline", "utf8");
+        if (isStarCitizenProcessCmdline(raw)) return true;
+      } catch { /* process exited or unreadable */ }
+    }
+  } catch { /* /proc unavailable */ }
+  return false;
+}
+
 function findGameWindow() {
   return listWindows().then((out) => {
-    if (out == null) return null;
-    const rows = out.split(/\r?\n/).map(parseWmctrlLine).filter(Boolean);
-    lastRows = rows;
-    // Prefer a process-name match via xprop is not available here; the
-    // window class SDL_app plus an executable-style class is the signal.
-    const match = rows.find((row) => isStarCitizenWindow({
-      windowClass: row.windowClass,
-      title: row.title,
-    }));
-    return match || null;
+    if (out != null) {
+      const rows = out.split(/\r?\n/).map(parseWmctrlLine).filter(Boolean);
+      lastRows = rows;
+      const match = rows.find((row) => isStarCitizenWindow({
+        windowClass: row.windowClass,
+        title: row.title,
+      }));
+      if (match) {
+        match.via = "wmctrl";
+        return match;
+      }
+    } else {
+      lastRows = [];
+    }
+    // Wayland / no-wmctrl fallback on Linux: if StarCitizen.exe is running in
+    // /proc, attach the overlay to the primary display bounds.
+    if (findStarCitizenInProc()) {
+      const area = primaryDisplayArea();
+      return {
+        id: "wayland-proc",
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: area.height,
+        state: "",
+        windowClass: "StarCitizen.exe",
+        title: "Star Citizen",
+        via: IS_WAYLAND ? "proc-wayland" : "proc",
+      };
+    }
+    return null;
   });
 }
 
@@ -345,12 +470,15 @@ function overlayIgnoreIds() {
 
 function readGameFrontness() {
   if (!lastGameRow || !lastGameRow.id) return Promise.resolve(false);
+  if (lastGameRow.via === "proc-wayland" || lastGameRow.via === "proc") {
+    return Promise.resolve(true);
+  }
   const ignoreIds = overlayIgnoreIds();
   return listXpropStackOrder().then((stack) => {
     const order = Array.isArray(stack) && stack.length > 0
       ? stack
       : (lastRows || []).map((row) => (row && row.id ? String(row.id) : "")).filter((id) => id !== "");
-    if (order.length === 0) return false;
+    if (order.length === 0) return Boolean(IS_WAYLAND);
     return gameWindowIsFrontmost(order, lastGameRow.id, ignoreIds);
   });
 }
@@ -382,6 +510,7 @@ let lastGameRow = null;
 function syncOverlay() {
   findGameWindow().then((row) => {
     gameFound = Boolean(row);
+    gameDetectedVia = row && row.via ? String(row.via) : "";
     lastGameRow = row;
     lastGameRect = row
       ? { x: row.x, y: row.y, width: row.width, height: row.height }
@@ -390,13 +519,23 @@ function syncOverlay() {
     const state = row
       ? { attached: true, bounds: { x: row.x, y: row.y, width: row.width, height: row.height } }
       : { attached: false };
-    if (overlayVisible(state)) {
-      const bounds = overlayBoundsForGameRect(state.bounds);
+    const shouldShow = overlayVisible(state) || hudMode === MODE_INTERACT || keepOverlayVisible;
+    if (shouldShow) {
+      const bounds = overlayVisible(state)
+        ? overlayBoundsForGameRect(state.bounds)
+        : primaryDisplayArea();
       if (bounds) overlayWindow.setBounds(bounds);
-      if (!overlayWindow.isVisible()) overlayWindow.show();
+      if (!overlayWindow.isVisible()) {
+        if (hudMode === MODE_INTERACT || typeof overlayWindow.showInactive !== "function") {
+          overlayWindow.show();
+        } else {
+          overlayWindow.showInactive();
+        }
+      }
     } else if (overlayWindow.isVisible()) {
       overlayWindow.hide();
     }
+    pushOverlayStatus();
     refreshReaderFactsAndSync();
   });
 }
@@ -597,9 +736,16 @@ function contactListsPayload() {
   };
 }
 
+function pushObservedPlayersToControl() {
+  if (!controlWindow || controlWindow.isDestroyed()) return;
+  controlWindow.webContents.send("hud:observed-players", observedBook.buildTabbedPayload(listsBook, contactLists));
+}
+
 function pushContactListsToOverlay() {
-  if (!overlayWindow || overlayWindow.isDestroyed()) return;
-  overlayWindow.webContents.send("hud:contact-lists", contactListsPayload());
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send("hud:contact-lists", contactListsPayload());
+  }
+  pushObservedPlayersToControl();
 }
 
 // Rebuild the rows and push (the one entry point the IPC handlers use).
@@ -651,11 +797,16 @@ async function enrichTagsForOverlay(tags) {
     }
     out.push(tag);
   }
+  // Record confirmed observed players in the session book so the tabbed
+  // Observed Players readout stays live even if name-tag widgets are toggled.
+  if (typeof observedBook !== "undefined" && observedBook) {
+    observedBook.recordObserved(out);
+  }
   // HUD-6: attach the public reputation view when the user picked the
-  // reputation/tags fields, then rebuild the info lines so the reputation
-  // lines render. A missing or unavailable view simply leaves the tag
-  // without a reputation line - basic lookups never depend on it.
-  const wantRep = widgetSettings.fields.indexOf("reputation") !== -1 || widgetSettings.fields.indexOf("tags") !== -1;
+  // reputation/tags fields OR when any saved filter list uses reputation.
+  const wantRep = widgetSettings.fields.indexOf("reputation") !== -1
+    || widgetSettings.fields.indexOf("tags") !== -1
+    || listsNeedReputation(listsBook.lists);
   if (wantRep) {
     for (const tag of out) {
       if (!tag.repHandle) continue;
@@ -669,6 +820,14 @@ async function enrichTagsForOverlay(tags) {
         tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view);
       }
     }
+  }
+  if (typeof observedBook !== "undefined" && observedBook) {
+    for (const tag of out) {
+      const rec = records.get(tag.id) || null;
+      const row = rec ? contactLists.rowFromCitizen(tag.repHandle || tag.display, rec, tag.repView || null) : null;
+      observedBook.updateEnrichment(tag.repHandle || tag.display, row, tag.state);
+    }
+    pushObservedPlayersToControl();
   }
   return out;
 }
@@ -839,6 +998,7 @@ async function defaultGrabSourceFrame(opts) {
 }
 
 const IRIS_WASM_PATH = path.join(__dirname, "..", "renderer", "iris-reader", "iris.wasm");
+const IRIS_WASM_UNPACKED_PATH = IRIS_WASM_PATH.replace("app.asar", "app.asar.unpacked");
 
 // The ported IRIS reader module (src/renderer/iris-reader/). Kept behind a
 // variable so a unit test can stub the module without touching require.
@@ -851,8 +1011,17 @@ const requireIrisReaderModule = () => require("../renderer/iris-reader/iris-read
 // captureDeps.irisReader so the round driver and the unload path share it.
 function ensureIrisReader() {
   if (captureDeps.irisReader) return captureDeps.irisReader;
+  let wasmFile = IRIS_WASM_PATH;
   let hasWasm = false;
   try { hasWasm = fs.existsSync(IRIS_WASM_PATH); } catch (err) { hasWasm = false; }
+  if (!hasWasm && IRIS_WASM_UNPACKED_PATH !== IRIS_WASM_PATH) {
+    try {
+      if (fs.existsSync(IRIS_WASM_UNPACKED_PATH)) {
+        hasWasm = true;
+        wasmFile = IRIS_WASM_UNPACKED_PATH;
+      }
+    } catch (err) { hasWasm = false; }
+  }
   if (!hasWasm) return null;
   let mod = null;
   try { mod = requireIrisReaderModule(); } catch (err) { return null; }
@@ -863,7 +1032,10 @@ function ensureIrisReader() {
   captureDeps.irisReader = {
     get loaded() { return Boolean(instance && instance.running); },
     async load() {
-      if (instance && !instance.running) await instance.start();
+      if (instance && !instance.running) {
+        const bytes = fs.readFileSync(wasmFile);
+        await instance.start(bytes);
+      }
     },
     async detectAndRead(bytes, width, height) {
       if (!instance) throw new Error("iris-reader: not loaded");
@@ -1721,12 +1893,82 @@ ipcMain.handle("hud:set-mode", (_event, modeIn) => {
   return { mode: hudMode };
 });
 
+ipcMain.handle("hud:overlay-status", () => overlayStatusPayload());
+
+ipcMain.handle("hud:set-keep-visible", (_event, enabled) => {
+  keepOverlayVisible = Boolean(enabled);
+  syncOverlay();
+  return overlayStatusPayload();
+});
+
+ipcMain.handle("observed-players:get", () => observedBook.buildTabbedPayload(listsBook, contactLists));
+
+ipcMain.handle("observed-players:clear", () => {
+  observedBook.clear();
+  pushObservedPlayersToControl();
+  return observedBook.buildTabbedPayload(listsBook, contactLists);
+});
+
+ipcMain.handle("observed-players:refresh", async () => {
+  const rows = observedBook.allRows();
+  const wantRep = listsNeedReputation(listsBook.lists);
+  const client = citizenLookupClient();
+  for (const r of rows) {
+    let rec = null;
+    try {
+      const res = await client.lookup(r.handle);
+      if (res && res.state === "ready") rec = res.record;
+    } catch { rec = null; }
+    let view = null;
+    if (rec && wantRep) {
+      try {
+        const rep = await reputationReportsClient().publicView("citizen", r.handle);
+        if (rep && rep.state === "ok") view = rep.view;
+      } catch { view = null; }
+    }
+    const enriched = rec ? contactLists.rowFromCitizen(r.handle, rec, view) : null;
+    observedBook.updateEnrichment(r.handle, enriched, rec ? "ready" : r.lookupState);
+  }
+  pushObservedPlayersToControl();
+  return observedBook.buildTabbedPayload(listsBook, contactLists);
+});
+
+ipcMain.handle("updates:check", () => updateChecker.checkForUpdates(pkg.version, { fetchImpl: fetch }));
+
+ipcMain.handle("updates:open-release", (_event, urlIn) => {
+  const safe = updateChecker.safeReleaseUrl(urlIn);
+  if (!safe) return { ok: false };
+  try { shell.openExternal(safe); return { ok: true }; } catch { return { ok: false }; }
+});
+
 app.whenReady().then(() => {
   initSettingsStore();
   restoreAccount();
+  // If a restored session has no handle yet, check /api/v1/auth/me in the
+  // background so the Account tab shows who is signed in.
+  if (authSessionCtl) {
+    const acc = typeof authSessionCtl.account === "function" ? authSessionCtl.account() : null;
+    const hdr = typeof authSessionCtl.authHeader === "function" ? String(authSessionCtl.authHeader() || "") : "";
+    const tok = hdr.startsWith("Bearer ") ? hdr.slice(7).trim() : "";
+    if (acc && acc.signedIn && !acc.handle && tok) {
+      navcomSignin.checkApiKey(ACCOUNT_API_BASE, tok, { fetchImpl: fetch })
+        .then((res) => {
+          if (res && res.ok && res.handle) {
+            authSessionCtl.setHandle(res.handle);
+            persistAccount();
+            broadcastAccount();
+          }
+        })
+        .catch(() => { /* best effort */ });
+    }
+  }
   createControlWindow();
   createOverlayWindow();
   startFollowing();
+  // Start with the name reader enabled so live reading begins automatically
+  // as soon as Star Citizen is detected; the user can toggle it off anytime.
+  readerEnabled = true;
+  applyReaderDecision();
   // HUD-4: the interact-mode hotkey (the combo SENTRY Overlay uses). On
   // Linux this is an X11 grab: on a Wayland session the desktop may not
   // deliver the combo (the control window shows the hint).

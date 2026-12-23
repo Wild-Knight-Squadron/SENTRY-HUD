@@ -1,32 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
- * SENTRY-HUD: narrow preload bridge for the control/settings window
- * (HUD-2 reader state, ticket 1413; HUD-3 contacts widget settings,
- * ticket 1414; HUD-5 account sign-in, ticket 1416).
- *
- * Three surfaces, nothing else:
- * - sentryHud (reader state + mode): onReaderState(cb) subscribes to
- *   hud:reader-state -> { readerEnabled, readerUnloaded, delayMs, state,
- *   notice }; getReaderState() asks for the current state once;
- *   setMode(mode) (HUD-4) invokes hud:set-mode - "toggle" flips the
- *   overlay's interact mode, so the control window can enter/leave it
- *   without the hotkey.
- * - sentryHudSettings (contacts widgets): get() -> current settings
- *   payload, set(patch) -> persists + returns the new payload, reset() ->
- *   defaults (field picker reset), getFieldCatalog() -> the field picker
- *   catalog.
- * - sentryHudAccount (HUD-5): status() -> the renderer-safe account
- *   payload { method, signedIn, handle } (never a token or key),
- *   signInNavcom() -> starts the NAVCOM-ID device-code sign-in and
- *   resolves the final account payload, signInApiKey(key) -> checks the
- *   key once and resolves the account payload, signOut() -> clears the
- *   session and resolves the account payload, onAccount(cb) -> subscribes
- *   to hud:account broadcasts, onDeviceSignIn(cb) -> subscribes to
- *   hud:device-signin (the user code + verification display address shown
- *   while a NAVCOM-ID device-code sign-in runs; never a token, pickup or
- *   poll value).
- * No other main-process surface is exposed (nodeIntegration false,
- * contextIsolation true, sandbox true).
+ * SENTRY-HUD: narrow preload bridge for the control/settings window.
  */
 
 "use strict";
@@ -39,9 +13,18 @@ contextBridge.exposeInMainWorld("sentryHud", {
     ipcRenderer.on("hud:reader-state", (_event, payload) => callback(payload));
   },
   getReaderState: () => ipcRenderer.invoke("reader:state"),
-  // HUD-4: enter/leave interact mode from the control window (the Mode
-  // section toggle; the hotkey does the same from anywhere).
+  setReaderEnabled: (enabled) => ipcRenderer.invoke("reader:set-enabled", Boolean(enabled)),
   setMode: (mode) => ipcRenderer.invoke("hud:set-mode", mode),
+  onMode: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:mode", (_event, mode) => callback(mode));
+  },
+  getOverlayStatus: () => ipcRenderer.invoke("hud:overlay-status"),
+  onOverlayStatus: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:overlay-status", (_event, payload) => callback(payload));
+  },
+  setKeepOverlayVisible: (enabled) => ipcRenderer.invoke("hud:set-keep-visible", Boolean(enabled)),
 });
 
 contextBridge.exposeInMainWorld("sentryHudSettings", {
@@ -51,11 +34,6 @@ contextBridge.exposeInMainWorld("sentryHudSettings", {
   getFieldCatalog: () => ipcRenderer.invoke("widget-field-catalog"),
 });
 
-// HUD-8 (ticket 1419): the filtered contact lists surface. The lists are
-// saved books of filter rules (org, reputation, conduct, playstyle,
-// handle) plus the cross-view rule (include/exclude players on one other
-// list or on all other lists, cycle-safe). The rows are built in the main
-// process; this surface never carries a token or key.
 contextBridge.exposeInMainWorld("sentryHudLists", {
   get: () => ipcRenderer.invoke("contact-lists:get"),
   book: () => ipcRenderer.invoke("contact-lists:book"),
@@ -64,10 +42,21 @@ contextBridge.exposeInMainWorld("sentryHudLists", {
   refresh: () => ipcRenderer.invoke("contact-lists:refresh"),
 });
 
-// HUD-5 (ticket 1416): the account surface. The payloads never carry a
-// token, an API key, a pickup or a poll value - only
-// { method, signedIn, handle }. The device-code sign-in resolves when the
-// user approves (or the flow ends); the control window can also cancel it.
+contextBridge.exposeInMainWorld("sentryHudObserved", {
+  get: () => ipcRenderer.invoke("observed-players:get"),
+  clear: () => ipcRenderer.invoke("observed-players:clear"),
+  refresh: () => ipcRenderer.invoke("observed-players:refresh"),
+  onUpdate: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:observed-players", (_event, payload) => callback(payload));
+  },
+});
+
+contextBridge.exposeInMainWorld("sentryHudUpdates", {
+  check: () => ipcRenderer.invoke("updates:check"),
+  openRelease: (url) => ipcRenderer.invoke("updates:open-release", String(url == null ? "" : url)),
+});
+
 contextBridge.exposeInMainWorld("sentryHudAccount", {
   status: () => ipcRenderer.invoke("account:status"),
   signInNavcom: () => ipcRenderer.invoke("account:signin-navcom"),
@@ -78,10 +67,6 @@ contextBridge.exposeInMainWorld("sentryHudAccount", {
     if (typeof callback !== "function") return;
     ipcRenderer.on("hud:account", (_event, payload) => callback(payload));
   },
-  // While a NAVCOM-ID device-code sign-in runs, the main process sends the
-  // user code and the verification display address here ({ userCode,
-  // verificationDisplay }); an empty payload clears them. Never a poll
-  // token, a pickup or a session token.
   onDeviceSignIn: (callback) => {
     if (typeof callback !== "function") return;
     ipcRenderer.on("hud:device-signin", (_event, payload) => callback(payload));

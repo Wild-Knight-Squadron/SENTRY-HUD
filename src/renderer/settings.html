@@ -10,104 +10,156 @@
 </head>
 <body>
   <main class="panel">
-    <h1>SENTRY-HUD</h1>
-    <p class="tagline">Lightweight SENTRY heads-up display for Star Citizen player lookups.</p>
-    <section>
-      <h2>Status</h2>
-      <ul id="status-list">
-        <li>Name reading (HUD-2) and contacts widgets (HUD-3) are wired. The
-          real window capture needs the IRIS wasm build (native/iris-wasm).</li>
-      </ul>
-    </section>
-    <section>
-      <h2>Mode</h2>
-      <p>The in-game overlay is click-through in play mode and only shows
-        the contacts widgets. Interact mode is entered with
-        Ctrl+Shift+S (or exited with Esc / the Done button on the overlay):
-        the overlay then takes the mouse, shows the grid and the
-        "Interact mode" badge, draws sample name tags and lets the player
-        drag the contacts widgets to new places; the positions are kept
-        after interact mode ends and after the app restarts. Outside
-        interact mode the widgets cannot be moved. The button below toggles
-        the same mode without the hotkey.</p>
-      <div class="cw-row">
-        <button type="button" id="mode-toggle">Toggle interact mode</button>
+    <header class="hud-header">
+      <div>
+        <h1>SENTRY-HUD</h1>
+        <p class="tagline">Lightweight SENTRY heads-up display for Star Citizen player lookups.</p>
       </div>
-    </section>
-    <section>
-      <h2>Name reader</h2>
-      <p id="reader-status" role="status">Reader state unknown.</p>
-      <p id="reader-notice" class="notice" role="alert" hidden></p>
-    </section>
-    <section id="contacts-widgets">
-      <h2>Contacts widgets (name tags)</h2>
-      <p id="cw-hint" class="tagline">Detected names are looked up publicly and
-        shown in the overlay. Changes apply immediately.</p>
-      <label class="cw-row">
-        <input type="checkbox" id="cw-enabled" checked>
-        Show name tags in the overlay
-      </label>
-      <div class="cw-row">
-        <span class="cw-label">Layout</span>
-        <label><input type="radio" name="cw-layout" value="stacked" checked> Stacked</label>
-        <label><input type="radio" name="cw-layout" value="inline"> Inline</label>
+      <div class="hud-badges">
+        <span id="header-mode-badge" class="badge">Play mode</span>
+        <span id="header-version-badge" class="badge badge-muted">v0.1.1</span>
       </div>
-      <div class="cw-row">
-        <span class="cw-label">Anchor</span>
-        <select id="cw-anchor"></select>
-      </div>
-      <div class="cw-row">
-        <span class="cw-label">Gap (px)</span>
-        <input type="number" id="cw-gap" min="0" max="24" step="1" value="4">
-      </div>
-      <h3>Shown on the tag</h3>
-      <ul id="cw-shown" class="cw-list" aria-label="Shown on the tag"></ul>
-      <h3>Available fields</h3>
-      <ul id="cw-available" class="cw-list" aria-label="Available fields"></ul>
-      <div class="cw-row">
-        <button type="button" id="cw-reset">Reset to defaults</button>
-      </div>
-      <div id="cw-error" class="cw-error" hidden></div>
-    </section>
-    <section id="lists-editor">
-      <h2>Filtered contact lists</h2>
-      <p class="tagline">Build filtered lists of player contacts by org,
-        reputation, conduct, playstyle reports and handle. A list can also
-        include or exclude the players that are on one other list, or on
-        all other lists. Shown lists appear in the overlay (arranged in
-        interact mode, visible and click-through in play mode).</p>
-      <div id="lists-book" aria-label="Saved lists"></div>
-      <div class="cw-row">
-        <button type="button" id="lists-add">Add list</button>
-        <button type="button" id="lists-save">Save lists</button>
-        <button type="button" id="lists-refresh">Refresh rows</button>
-      </div>
-      <div id="lists-error" class="cw-error" hidden></div>
-    </section>
-    <section id="account">
-      <h2>Account</h2>
-      <p id="account-status" role="status">Signed out. Public lookups only.</p>
-      <div class="cw-row">
-        <button type="button" id="account-navcom">Sign in with NAVCOM-ID</button>
-        <button type="button" id="account-signout" hidden>Sign out</button>
-        <button type="button" id="account-cancel" hidden>Cancel sign-in</button>
-      </div>
-      <div class="cw-row" id="account-device" hidden>
-        <span class="cw-label">Code</span>
-        <span id="account-device-code"></span>
-      </div>
-      <div class="cw-row" id="account-device-url" hidden>
-        <span class="cw-label">Verify at</span>
-        <span id="account-device-url-text"></span>
-      </div>
-      <p class="tagline">Alternatively, use a SENTRY-API key:</p>
-      <div class="cw-row">
-        <label class="cw-label" for="account-api-key">SENTRY-API key</label>
-        <input type="password" id="account-api-key" autocomplete="off" spellcheck="false">
-        <button type="button" id="account-api-key-go">Use a SENTRY-API key</button>
-      </div>
-      <div id="account-error" class="cw-error" hidden></div>
-    </section>
+    </header>
+
+    <nav class="tab-bar" role="tablist" aria-label="Options sections">
+      <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="overview">Overview</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="observed">Observed Players <span id="observed-count-badge" class="tab-count">0</span></button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="tags">Name Tags</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="lists">Filter Lists</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="account">Account</button>
+    </nav>
+
+    <div class="tab-panel" data-tab-panel="overview">
+      <section class="card">
+        <h2>Overlay &amp; Interact Mode</h2>
+        <p id="overlay-status-text" class="status-line" role="status">Checking Star Citizen window...</p>
+        <p id="wayland-note" class="info-note" hidden>
+          Wayland session detected: global hotkeys (Ctrl+Shift+S) may be blocked by your desktop compositor when another app is focused. Use the button below to enter or exit interact mode anytime, or press Ctrl+Shift+S while a SENTRY-HUD window is focused.
+        </p>
+        <p class="tagline">The in-game overlay is click-through in play mode and shows your contacts widgets. Enter interact mode with Ctrl+Shift+S or the button below to drag widgets, look up citizens or orgs, or add reputation reports; press Esc or Done to return to play mode.</p>
+        <div class="cw-row action-row">
+          <button type="button" id="mode-toggle" class="btn-primary">Toggle interact mode</button>
+          <label class="inline-check">
+            <input type="checkbox" id="overlay-keep-visible">
+            Keep overlay visible even when Star Citizen is not detected
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Name Reader</h2>
+        <div class="cw-row action-row">
+          <button type="button" id="reader-toggle" class="btn-primary">Turn name reader off</button>
+          <span id="reader-status" role="status">Reader state unknown.</span>
+        </div>
+        <p id="reader-notice" class="notice" role="alert" hidden></p>
+      </section>
+
+      <section class="card">
+        <h2>Updates</h2>
+        <div class="cw-row action-row">
+          <button type="button" id="update-check-btn">Check for updates</button>
+          <button type="button" id="update-open-btn" class="btn-primary" hidden>Open release page</button>
+          <span id="update-status" class="status-line" role="status">Development build channel.</span>
+        </div>
+      </section>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="observed" hidden>
+      <section class="card" id="observed-section">
+        <div class="section-head">
+          <div>
+            <h2>Observed Players</h2>
+            <p class="tagline">Live readout of player names observed by the name reader this session, organized by your saved filter lists.</p>
+          </div>
+          <div class="action-row">
+            <button type="button" id="observed-refresh">Refresh</button>
+            <button type="button" id="observed-clear">Clear</button>
+          </div>
+        </div>
+        <div id="observed-tabs" class="subtab-bar" role="tablist" aria-label="Observed player filter tabs"></div>
+        <p id="observed-note" class="info-note" hidden></p>
+        <div id="observed-body" class="observed-body" aria-live="polite"></div>
+      </section>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="tags" hidden>
+      <section class="card" id="contacts-widgets">
+        <h2>Contacts widgets (name tags)</h2>
+        <p id="cw-hint" class="tagline">Detected names are looked up publicly and
+          shown in the overlay. Changes apply immediately.</p>
+        <label class="cw-row">
+          <input type="checkbox" id="cw-enabled" checked>
+          Show name tags in the overlay
+        </label>
+        <div class="cw-row">
+          <span class="cw-label">Layout</span>
+          <label><input type="radio" name="cw-layout" value="stacked" checked> Stacked</label>
+          <label><input type="radio" name="cw-layout" value="inline"> Inline</label>
+        </div>
+        <div class="cw-row">
+          <span class="cw-label">Anchor</span>
+          <select id="cw-anchor"></select>
+        </div>
+        <div class="cw-row">
+          <span class="cw-label">Gap (px)</span>
+          <input type="number" id="cw-gap" min="0" max="24" step="1" value="4">
+        </div>
+        <h3>Shown on the tag</h3>
+        <ul id="cw-shown" class="cw-list" aria-label="Shown on the tag"></ul>
+        <h3>Available fields</h3>
+        <ul id="cw-available" class="cw-list" aria-label="Available fields"></ul>
+        <div class="cw-row">
+          <button type="button" id="cw-reset">Reset to defaults</button>
+        </div>
+        <div id="cw-error" class="cw-error" hidden></div>
+      </section>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="lists" hidden>
+      <section class="card" id="lists-editor">
+        <h2>Filtered contact lists</h2>
+        <p class="tagline">Build filtered lists of player contacts by org,
+          reputation, conduct, playstyle reports and handle. A list can also
+          include or exclude the players that are on one other list, or on
+          all other lists. Shown lists appear in the overlay and as tabs in
+          Observed Players.</p>
+        <div id="lists-book" aria-label="Saved lists"></div>
+        <div class="cw-row action-row">
+          <button type="button" id="lists-add">Add list</button>
+          <button type="button" id="lists-save" class="btn-primary">Save lists</button>
+          <button type="button" id="lists-refresh">Refresh rows</button>
+        </div>
+        <div id="lists-error" class="cw-error" hidden></div>
+      </section>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="account" hidden>
+      <section class="card" id="account">
+        <h2>Account</h2>
+        <p id="account-status" role="status">Signed out. Public lookups only.</p>
+        <div class="cw-row action-row">
+          <button type="button" id="account-navcom" class="btn-primary">Sign in with NAVCOM-ID</button>
+          <button type="button" id="account-signout" hidden>Sign out</button>
+          <button type="button" id="account-cancel" hidden>Cancel sign-in</button>
+        </div>
+        <div class="cw-row" id="account-device" hidden>
+          <span class="cw-label">Code</span>
+          <span id="account-device-code"></span>
+        </div>
+        <div class="cw-row" id="account-device-url" hidden>
+          <span class="cw-label">Verify at</span>
+          <span id="account-device-url-text"></span>
+        </div>
+        <p class="tagline">Alternatively, use a SENTRY-API key:</p>
+        <div class="cw-row action-row">
+          <label class="cw-label" for="account-api-key">SENTRY-API key</label>
+          <input type="password" id="account-api-key" autocomplete="off" spellcheck="false">
+          <button type="button" id="account-api-key-go">Use a SENTRY-API key</button>
+        </div>
+        <div id="account-error" class="cw-error" hidden></div>
+      </section>
+    </div>
   </main>
   <!-- Loaded after the reader elements (#reader-status / #reader-notice)
        exist so the script finds them at load time; settings.js also defers

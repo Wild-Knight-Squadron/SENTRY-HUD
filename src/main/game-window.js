@@ -17,20 +17,7 @@
 
 "use strict";
 
-// The real Star Citizen game window class, as reported by GetClassName for
-// the StarCitizen.exe main window (SDL2 apps report SDL_app). Title is only
-// a secondary signal and may never match on its own.
 const GAME_WINDOW_CLASS = "SDL_app";
-
-// --- desktop window-stack order (frontmost detection, HUD-2 correction) ---
-// The frontmost window is the stack order's first non-empty line. Parsers
-// turn tool output into an ordered id list; the shared rule below decides
-// whether the game window is the frontmost window. Title alone never
-// matches; ids must be non-empty.
-//
-// wmctrl -l prints the stack order (frontmost first), so the same ids the
-// follow poll already parses carry the stack order; the first entry is the
-// frontmost window.
 
 function parseStackOrderLines(text) {
   return String(text == null ? "" : text)
@@ -39,13 +26,11 @@ function parseStackOrderLines(text) {
     .filter((line) => line.length > 0);
 }
 
-// Stack order from wmctrl -l output: frontmost first. Junk lines (too few
-// tokens or a non-hex id) are skipped, never counted.
 function parseWmctrlStackOrder(text) {
   const ids = [];
   for (const line of parseStackOrderLines(text)) {
     const tokens = line.split(/\s+/);
-    if (tokens.length < 7) continue; // not a window row
+    if (tokens.length < 7) continue;
     const id = tokens[0];
     if (!/^0x[0-9a-fA-F]+$/i.test(id)) continue;
     ids.push(id.toLowerCase());
@@ -53,10 +38,6 @@ function parseWmctrlStackOrder(text) {
   return ids;
 }
 
-// Stack order from xprop _NET_CLIENT_LIST_STACKING output. The raw EWMH
-// property lists windows BOTTOM-TO-TOP (bottom of the stack first), so the
-// parsed list is REVERSED here: the result is frontmost first, matching
-// parseWmctrlStackOrder and gameWindowIsFrontmost. Junk input returns [].
 function parseXpropStackOrder(text) {
   const colon = String(text == null ? "" : text).indexOf(":");
   if (colon < 0) return [];
@@ -72,10 +53,6 @@ function parseXpropStackOrder(text) {
   return out;
 }
 
-// Normalize a window id (number 0x53e0007, hex string, or decimal string)
-// to a canonical 0x... lowercase string WITHOUT leading zeros (wmctrl prints
-// zero-padded ids, xprop does not; "3", "0x3" and 3 must all match).
-// Junk returns "".
 function normalizeWindowId(value) {
   if (typeof value === "number" && Number.isFinite(value)) {
     return "0x" + Math.trunc(value).toString(16);
@@ -89,12 +66,6 @@ function normalizeWindowId(value) {
   return "";
 }
 
-// True when the game window is the frontmost window in the desktop stack,
-// ignoring windows in ignoreIds (the always-on-top SENTRY-HUD overlay sits
-// above the game window by design and must never make the game look "not in
-// front"). stackOrder: array of ids, frontmost first. gameWindowId: number
-// or string. Junk ids or stacks return false (an unproven "in front" is not
-// in front).
 function gameWindowIsFrontmost(stackOrderIds, gameWindowId, ignoreIds) {
   if (!Array.isArray(stackOrderIds) || stackOrderIds.length === 0) return false;
   const wanted = normalizeWindowId(gameWindowId);
@@ -119,12 +90,25 @@ function isStarCitizenWindow(row) {
   const proc = String(row.processName || row.exe || row.process || "").replace(/\\/g, "/").toLowerCase();
   const base = proc.split("/").pop();
   if (base === "starcitizen.exe" || base === "starcitizen") return true;
-  // Known non-game processes never match, even with a game-looking title.
   if (/^(chrome|msedge|firefox|opera|brave|vivaldi|edge)\.exe$/.test(base)) return false;
   const cls = String(row.windowClass || "").trim().toLowerCase();
-  if (cls && (cls === GAME_WINDOW_CLASS.toLowerCase() || cls.includes("starcitizen"))) return true;
-  // Title alone is not a match: browsers, wikis and launchers are rejected
-  // even when their title contains "Star Citizen".
+  if (cls) {
+    const parts = cls.split(".");
+    const want = GAME_WINDOW_CLASS.toLowerCase();
+    if (cls === want || cls.includes("starcitizen") || parts.includes(want)) return true;
+  }
+  return false;
+}
+
+function isStarCitizenProcessCmdline(cmdline) {
+  const tokens = Array.isArray(cmdline)
+    ? cmdline
+    : String(cmdline == null ? "" : cmdline).split(/[\0\s]+/);
+  for (const raw of tokens) {
+    const norm = String(raw || "").replace(/\\/g, "/").toLowerCase();
+    const base = norm.split("/").pop();
+    if (base === "starcitizen.exe" || base === "starcitizen") return true;
+  }
   return false;
 }
 
@@ -138,16 +122,10 @@ function roundRect(rect) {
   return { x, y, width, height };
 }
 
-// Place the overlay window exactly over the game window rect. The overlay is
-// frameless and covers the full game window so name tags can be drawn at any
-// game-window fraction. Returns null for junk input (never throws).
 function overlayBoundsForGameRect(rect) {
   return roundRect(rect);
 }
 
-// True when the overlay should be visible: the game window was found and has
-// usable bounds. Junk payloads keep the overlay hidden rather than showing
-// it over nothing.
 function overlayVisible(gameState) {
   const state = gameState && typeof gameState === "object" ? gameState : {};
   const rect = state.bounds || state.clientArea;
@@ -157,6 +135,7 @@ function overlayVisible(gameState) {
 module.exports = {
   GAME_WINDOW_CLASS,
   isStarCitizenWindow,
+  isStarCitizenProcessCmdline,
   roundRect,
   overlayBoundsForGameRect,
   overlayVisible,
