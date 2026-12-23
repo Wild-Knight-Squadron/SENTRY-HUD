@@ -3,19 +3,17 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-- HESK ticket: 1416 ([HUD-5] optional sign-in with NAVCOM-ID or a SENTRY-API key)
-- Branch: overlay-dev/t1416-hud-5-signin
-- Base: overlay-dev/t1415-hud-4-interact-mode at b6a5d31 (the accepted HUD-4
-  head). HUD-5 branches from the HUD-4 head; the HUD-4 branch itself is
-  unchanged.
-- Head SHA: 914f1e9 (this checkpoint update follows as its own commit)
-- Status: COMPLETE for this hand-in (all work committed and pushed)
-- Last completed step: HUD-5 correction - the NAVCOM-ID device-code flow now
-  shows the user code and the verification address in the control window.
-- Next step: none for this ticket. NAVCOM-Manager opens the draft PR from
-  base b6a5d31...this branch head and runs the Windows checks. The HUD-4
-  correction (branch overlay-dev/t1415-hud-4-interact-mode) must be brought
-  into this branch with a normal merge when it is accepted.
+- HESK ticket: 1417 ([HUD-6] public reputation reports from the overlay in interact mode)
+- Branch: overlay-dev/t1417-hud-6-reputation-reports
+- Base: overlay-dev/t1416-hud-5-signin at 1363e11 (the step-5 head; this
+  branch was created from it and tracks it). HUD-6 adds on top of HUD-5;
+  the HUD-5 branch itself is unchanged.
+- Head SHA: (updated per commit below)
+- Status: IN PROGRESS (this checkpoint is updated and pushed with the code)
+- Last completed step: contract re-read from the SENTRY-API draft branch
+  astra/public-reputation-api (read-only); implementation starting.
+- Next step: reputation client module (src/main/reputation-reports.js),
+  overlay interact-mode report UI, preload bridge, tests.
 - Tests run and results: `node scripts/run-unit-tests.js` -> 17 passed, 0
   failed, 17 files. The suite includes the new HUD-5 test
   (test_hud5_signin.js) plus the HUD-1..HUD-4 tests.
