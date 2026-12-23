@@ -96,8 +96,9 @@ const root = path.join(__dirname, "..");
   vm.runInContext(preloadSrc, sandbox);
   assert.ok(exposed && exposed.key === "sentryHud");
   // HUD-3 added onWidgetSettings (hud:widget-settings); HUD-4 added
-  // onMode (hud:mode) + exitInteract (hud:exit-interact) alongside onTags.
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract"]);
+  // onMode (hud:mode) + exitInteract (hud:exit-interact) alongside onTags;
+  // the HUD-4 correction added moveWidget (hud:widget-move).
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget"]);
   // The onTags callback registers exactly one listener, on hud:tags.
   assert.deepStrictEqual(channels, []); // nothing registers until onTags runs
   exposed.api.onTags(() => {});
@@ -110,6 +111,9 @@ const root = path.join(__dirname, "..");
   // HUD-4: the exit action invokes exactly the exit channel.
   exposed.api.exitInteract();
   assert.deepStrictEqual(invokes, ["hud:exit-interact"]);
+  // HUD-4 correction: the drag report invokes the widget-move channel.
+  exposed.api.moveWidget({ id: "t1", x: 0.4, y: 0.6 });
+  assert.deepStrictEqual(invokes, ["hud:exit-interact", "hud:widget-move"]);
   console.log("overlay-preload.js: narrow bridge: ok");
 }
 
