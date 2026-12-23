@@ -240,7 +240,11 @@ function citizenLookupClient() {
   if (!client) {
     client = citizenLookupModule.createCitizenLookup({
       version: pkg.version,
+      // Stored-data-only by default: basic public lookups must not trigger
+      // live RSI checks (ticket 1414). scrape=false is the documented
+      // DB/cache-only option on GET /api/v1/citizens/{handle}.
       fetch: (url, init) => fetch(url, init),
+      scrape: false,
     });
     lookupClients.set("main", client);
   }
@@ -273,6 +277,8 @@ async function enrichTagsForOverlay(tags) {
   if (!widgetSettings.enabled) return base;
   const client = citizenLookupClient();
   const out = [];
+  // Lookups run one at a time so the client's pacing floor (about one
+  // request per second) is honest even with several tags in one round.
   for (const tag of base) {
     if (!tag.display) { out.push(tag); continue; }
     let res;

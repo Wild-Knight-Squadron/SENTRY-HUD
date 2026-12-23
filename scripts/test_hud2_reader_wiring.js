@@ -130,6 +130,10 @@ const root = path.join(__dirname, "..");
     }),
     overlayWindow,
     capturePolicy,
+    // HUD-3: unloadReader resets the citizen lookup clients; the slice of
+    // the reader block reads this module-scope binding, so the sandbox must
+    // seed it (a real Map, empty - the reset loop is a no-op over nothing).
+    lookupClients: new Map(),
     setInterval: () => 1, // never actually fire in the test
     clearInterval: () => {},
     Math,
