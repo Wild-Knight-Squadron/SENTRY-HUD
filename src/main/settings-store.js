@@ -8,6 +8,12 @@
  * on every write, so a garbage file or a partial patch can never store an
  * invalid block.
  *
+ * HUD-7 (ticket 1418): the contacts book (CONTACTS_KEY) holds the locally
+ * saved contacts (the lookup window's "Add to contacts" action). Plain
+ * public identities only ({ type, id, name, addedAt }); no private data,
+ * no tokens. loadContacts() returns the list; addContact() appends one
+ * (dedupe by type+id, capped); removeContact() drops one.
+ *
  * HUD-5 (ticket 1416): the account book (authSession.AUTH_KEY) holds ONLY
  * the sign-in method, the display handle and the safeStorage ciphertext
  * (authEnc) - never a plain-text token or key. loadAuth() returns the book;
@@ -23,6 +29,40 @@ const fs = require("fs");
 const path = require("path");
 const contactsSettings = require("./contacts-settings");
 const authSession = require("./auth-session");
+
+// HUD-7: the local contacts book. Capped so a stray write loop cannot grow
+// the file without bound.
+const CONTACTS_KEY = "contacts";
+const CONTACTS_MAX = 200;
+
+function normalizeContactEntry(entry) {
+  const e = entry && typeof entry === "object" ? entry : {};
+  const type = e.type === "org" ? "org" : e.type === "citizen" ? "citizen" : "";
+  const id = String(e.id == null ? "" : e.id).trim();
+  if (!type || !id) return null;
+  return {
+    type,
+    id: id.slice(0, 96),
+    name: String(e.name == null ? "" : e.name).trim().slice(0, 96),
+    addedAt: Number.isFinite(Number(e.addedAt)) ? Number(e.addedAt) : 0,
+  };
+}
+
+function normalizeContacts(list) {
+  const src = Array.isArray(list) ? list : [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of src) {
+    const e = normalizeContactEntry(raw);
+    if (!e) continue;
+    const key = `${e.type}/${e.id.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(e);
+    if (out.length >= CONTACTS_MAX) break;
+  }
+  return out;
+}
 
 function createSettingsStore(deps) {
   const d = deps && typeof deps === "object" ? deps : {};
@@ -84,6 +124,37 @@ function createSettingsStore(deps) {
     return next;
   }
 
+  // --- HUD-7: contacts book (public identities only) ---
+  function loadContacts() {
+    const raw = readRaw();
+    return normalizeContacts(raw[CONTACTS_KEY]);
+  }
+
+  // Save one contact. Returns { ok, contacts, message }.
+  function addContact(entry) {
+    const e = normalizeContactEntry(entry);
+    if (!e) return { ok: false, contacts: loadContacts(), message: "Not a valid contact." };
+    const list = loadContacts();
+    const key = `${e.type}/${e.id.toLowerCase()}`;
+    const at = list.findIndex((c) => `${c.type}/${c.id.toLowerCase()}` === key);
+    if (at !== -1) return { ok: true, contacts: list, message: "Already in contacts." };
+    list.push(e);
+    while (list.length > CONTACTS_MAX) list.shift();
+    const next = load();
+    next[CONTACTS_KEY] = list;
+    writeRaw(next);
+    return { ok: true, contacts: list, message: "Saved to contacts." };
+  }
+
+  function removeContact(type, id) {
+    const key = `${type === "org" ? "org" : "citizen"}/${String(id == null ? "" : id).trim().toLowerCase()}`;
+    const list = loadContacts().filter((c) => `${c.type}/${c.id.toLowerCase()}` !== key);
+    const next = load();
+    next[CONTACTS_KEY] = list;
+    writeRaw(next);
+    return { ok: true, contacts: list };
+  }
+
   // --- HUD-5: account book (method/handle + safeStorage ciphertext only) ---
   function loadAuth() {
     const raw = readRaw();
@@ -110,7 +181,10 @@ function createSettingsStore(deps) {
     return next;
   }
 
-  return { load, patch, resetContactsWidgets, loadAuth, saveAuth, clearAuth, file };
+  return {
+    load, patch, resetContactsWidgets, loadAuth, saveAuth, clearAuth,
+    loadContacts, addContact, removeContact, file,
+  };
 }
 
-module.exports = { createSettingsStore };
+module.exports = { createSettingsStore, normalizeContactEntry, normalizeContacts, CONTACTS_KEY, CONTACTS_MAX };

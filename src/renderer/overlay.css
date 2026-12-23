@@ -120,6 +120,29 @@ body {
   display: none !important;
 }
 
+/* HUD-7 (ticket 1418): the "Look up citizen / org" action. Shown in
+   interact mode only, under the report action; clickable (the window takes
+   the mouse in interact mode). */
+.overlay-lookup-open {
+  position: absolute;
+  top: 62px;
+  left: 8px;
+  padding: 3px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 180, 216, 0.45);
+  background: rgba(13, 27, 42, 0.85);
+  color: #7de3ff;
+  font-family: "Share Tech Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  pointer-events: auto;
+  z-index: 5;
+}
+.overlay-lookup-open[hidden] {
+  display: none !important;
+}
+
 /* HUD-4: raised opacity of the contacts widgets in interact mode (the
    play-mode look is the dimmer default; interact mode makes the widgets
    readable while they are being arranged). */

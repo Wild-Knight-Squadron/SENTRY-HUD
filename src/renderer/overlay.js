@@ -47,6 +47,10 @@
   const accountEl = document.getElementById("hud-account");
   // HUD-6: the "Add reputation report" action (interact mode only).
   const repOpenEl = document.getElementById("hud-rep-open");
+  // HUD-7 (ticket 1418): the "Look up citizen / org" action (interact mode
+  // only). It opens the lookup window (a step-4 auxiliary window, invisible
+  // outside interact mode) through the main process.
+  const lookupOpenEl = document.getElementById("hud-lookup-open");
 
   function hostSize() {
     return { width: window.innerWidth || 1, height: window.innerHeight || 1 };
@@ -71,6 +75,9 @@
     // HUD-6: the report action needs interact mode AND a confirmed contact
     // tag to report on (the last ready tag).
     if (repOpenEl) repOpenEl.hidden = !interact || !lastReportTarget;
+    // HUD-7: the lookup action needs interact mode only (a search or a
+    // direct handle/SID lookup needs no confirmed tag).
+    if (lookupOpenEl) lookupOpenEl.hidden = !interact;
   }
 
   // HUD-4: leave interact mode through the main process (the single entry
@@ -107,6 +114,15 @@
     if (!lastReportTarget) return;
     if (window.sentryHud && typeof window.sentryHud.openReport === "function") {
       window.sentryHud.openReport(lastReportTarget).catch(() => { /* never throw in the UI */ });
+    }
+  }
+
+  // HUD-7: open the citizen/org lookup window through the main process (the
+  // window is a step-4 auxiliary window: invisible outside interact mode).
+  function openLookup() {
+    if (mode !== "interact") return;
+    if (window.sentryHud && typeof window.sentryHud.openLookup === "function") {
+      window.sentryHud.openLookup().catch(() => { /* never throw in the UI */ });
     }
   }
 
@@ -196,6 +212,10 @@
   // HUD-6: the "Add reputation report" action opens the report window.
   if (repOpenEl && typeof repOpenEl.addEventListener === "function") {
     repOpenEl.addEventListener("click", openReport);
+  }
+  // HUD-7: the "Look up citizen / org" action opens the lookup window.
+  if (lookupOpenEl && typeof lookupOpenEl.addEventListener === "function") {
+    lookupOpenEl.addEventListener("click", openLookup);
   }
   if (typeof window.addEventListener === "function") {
     window.addEventListener("keydown", (event) => {
