@@ -1032,6 +1032,14 @@ ipcMain.handle("widget-field-catalog", () => ({
 
 ipcMain.handle("contact-lists:get", () => contactListsPayload());
 
+// The full saved book (every list, shown or not, with its filter rules and
+// cross-view rule) for the control-window editor. The overlay payload
+// (contact-lists:get) is the display shape; this is the editing shape.
+ipcMain.handle("contact-lists:book", () => ({
+  lists: listsBook.lists.map((v) => ({ ...v, fields: v.fields.slice() })),
+  selected: listsBook.selected,
+}));
+
 // Catalog for the rule editor: the row fields + their operators and the
 // default values (the same labels the Overlay's contact views use).
 ipcMain.handle("contact-lists:catalog", () => ({

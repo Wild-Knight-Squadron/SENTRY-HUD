@@ -19,8 +19,14 @@
  *   (get/refresh/set/catalog), and the contacts add/remove hooks.
  * - overlay-preload.js: sentryHud.onContactLists on hud:contact-lists;
  *   settings-preload.js: sentryHudLists get/catalog/set/refresh.
- * - overlay.js: applyContactLists renders the lists panel (cards, rows,
- *   repUnavailable note, empty state) and never throws on junk.
+ * - overlay.js: applyContactLists renders the lists panel (cards with the
+ *   overlay-lists-* classes that match overlay.css, rows, repUnavailable
+ *   note, empty state) and never throws on junk; the panel stays visible
+ *   in BOTH modes (arranged in interact, dimmed + click-through in play).
+ * - contact-lists-editor.js: the control-window editor loads the saved
+ *   book through sentryHudLists.book, adds/lists/saves through .set and
+ *   refreshes through .refresh; the editor section + script are wired in
+ *   settings.html.
  */
 
 "use strict";
@@ -308,11 +314,12 @@ async function testPreloads() {
   vm.createContext(sandbox2);
   vm.runInContext(settingsSrc, sandbox2);
   assert.ok(listsApi, "sentryHudLists must be exposed");
+  await listsApi.book();
   await listsApi.get();
   await listsApi.catalog();
   await listsApi.set({ lists: [], selected: "" });
   await listsApi.refresh();
-  assert.deepStrictEqual(invokes, ["contact-lists:get", "contact-lists:catalog", "contact-lists:set", "contact-lists:refresh"]);
+  assert.deepStrictEqual(invokes, ["contact-lists:book", "contact-lists:get", "contact-lists:catalog", "contact-lists:set", "contact-lists:refresh"]);
   console.log("settings-preload.js: sentryHudLists surface: ok");
 }
 
@@ -374,8 +381,21 @@ async function testPreloads() {
   });
   assert.strictEqual(panel.children.length, 2, "both shown lists must render a card");
   const card2 = panel.children[1];
-  const note = card2.children.find((c) => c.className === "hud-lists-note");
+  // The card class names must match the overlay.css rules (the FAIL fix:
+  // overlay.js used hud-lists-* while the CSS defines overlay-lists-*).
+  assert.strictEqual(card2.className, "overlay-lists-card", "the card class must match overlay.css");
+  const note = card2.children.find((c) => c.className === "overlay-lists-note");
   assert.ok(note && note.textContent === "Reputation not available yet", "the repUnavailable note must show");
+  // Every rendered class name must be a defined overlay-lists-* class.
+  const cssSrc = fs.readFileSync(path.join(root, "src", "renderer", "overlay.css"), "utf8");
+  const classRe = /className\s*=\s*"([^"]+)"/g;
+  let m;
+  while ((m = classRe.exec(overlaySrc)) !== null) {
+    for (const cls of m[1].split(/\s+/)) {
+      if (!cls.startsWith("overlay-lists")) continue;
+      assert.ok(cssSrc.includes("." + cls), "class " + cls + " must have a rule in overlay.css");
+    }
+  }
   // Junk payload: empty state, never throws.
   listsHandler(null);
   assert.strictEqual(panel.children.length, 0);
@@ -384,9 +404,188 @@ async function testPreloads() {
   console.log("overlay.js: lists panel render: ok");
 }
 
+// --- overlay.js: the lists panel stays visible in play mode ---
+{
+  const overlaySrc = fs.readFileSync(path.join(root, "src", "renderer", "overlay.js"), "utf8");
+  function makeEl(id) {
+    return {
+      id,
+      children: [],
+      hidden: true,
+      dataset: {},
+      attrs: {},
+      className: "",
+      _text: "",
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      get textContent() { return this._text; },
+      set textContent(v) { this._text = String(v); this.children.length = 0; },
+      appendChild(c) { this.children.push(c); return c; },
+    };
+  }
+  const panel = makeEl("hud-lists");
+  const stage = makeEl("hud-stage");
+  const grid = makeEl("hud-grid");
+  const badge = makeEl("hud-mode-badge");
+  const done = makeEl("hud-done");
+  let listsHandler = null;
+  let modeHandler = null;
+  const bodyAttrs = {};
+  const sandbox = {
+    window: {
+      SentryOverlayUi: { create: () => ({ render: () => 0 }) },
+      sentryHud: {
+        onTags: () => {},
+        onMode: (cb) => { modeHandler = cb; },
+        onContactLists: (cb) => { listsHandler = cb; },
+      },
+      innerWidth: 1920,
+      innerHeight: 1080,
+      addEventListener: () => {},
+    },
+    document: {
+      body: { setAttribute: (k, v) => { bodyAttrs[k] = v; } },
+      getElementById: (id) => {
+        if (id === "hud-lists") return panel;
+        if (id === "hud-stage") return stage;
+        if (id === "hud-grid") return grid;
+        if (id === "hud-mode-badge") return badge;
+        if (id === "hud-done") return done;
+        return null;
+      },
+      createElement: (tag) => makeEl(tag),
+    },
+    console,
+  };
+  sandbox.SentryHudAuth = require(path.join(root, "src", "renderer", "auth-state.js"));
+  vm.createContext(sandbox);
+  vm.runInContext(overlaySrc, sandbox);
+
+  // Play mode (the initial mode): the lists panel stays visible (the FAIL
+  // fix: it used to be hidden unless the mode was interact).
+  assert.strictEqual(panel.hidden, false, "the lists panel must be visible in play mode");
+  assert.strictEqual(grid.hidden, true, "the grid stays interact-mode-only");
+
+  // Interact mode: the panel stays visible (arranged), chrome appears.
+  modeHandler("interact");
+  assert.strictEqual(panel.hidden, false, "the lists panel must stay visible in interact mode");
+  assert.strictEqual(grid.hidden, false);
+
+  // Back to play: the panel is still visible (never mode-hidden).
+  modeHandler("play");
+  assert.strictEqual(panel.hidden, false, "the lists panel must never be hidden by the mode");
+
+  // The panel is not mode-hidden in the markup either.
+  const htmlSrc = fs.readFileSync(path.join(root, "src", "renderer", "overlay.html"), "utf8");
+  assert.ok(/id="hud-lists"[^>]*class="overlay-lists"/.test(htmlSrc), "the panel markup must exist");
+  assert.ok(!/id="hud-lists"[^>]*\shidden/.test(htmlSrc), "the panel markup must not carry hidden");
+  console.log("overlay.js: lists panel visible in both modes: ok");
+}
+
+// --- contact-lists-editor.js: the control-window editor (vm + stub DOM) ---
+async function testEditor() {
+  const editorSrc = fs.readFileSync(path.join(root, "src", "renderer", "contact-lists-editor.js"), "utf8");
+  // Minimal DOM stub with event firing.
+  function makeEl(id) {
+    const el = {
+      id,
+      children: [],
+      hidden: false,
+      dataset: {},
+      attrs: {},
+      className: "",
+      _text: "",
+      _value: "",
+      checked: false,
+      disabled: false,
+      listeners: {},
+      type: "",
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      get textContent() { return this._text; },
+      set textContent(v) { this._text = String(v); this.children.length = 0; },
+      get value() { return this._value; },
+      set value(v) { this._value = String(v); },
+      appendChild(c) { this.children.push(c); return c; },
+      addEventListener(type, cb) { (this.listeners[type] = this.listeners[type] || []).push(cb); },
+      fire(type, event) { (this.listeners[type] || []).forEach((cb) => cb(event || {})); },
+    };
+    return el;
+  }
+  const els = {};
+  function byId(id) { return els[id] || (els[id] = makeEl(id)); }
+  const sandbox = {
+    window: {},
+    document: {
+      getElementById: (id) => byId(id),
+      createElement: (tag) => makeEl(tag),
+    },
+    Promise,
+    console,
+  };
+  // A synthetic saved book + catalog served by the stub bridge.
+  const savedBook = {
+    lists: [
+      { id: "friends", name: "Friends", filters: { join: "any", items: [{ f: "rep", op: "gte", value: "50" }] },
+        fields: ["org", "rep"], show: true, limit: 8, sort: "handle", dir: "asc",
+        crossView: { mode: "notIn", target: "watch" } },
+      { id: "watch", name: "Watchlist", filters: { join: "any", items: [{ f: "rep", op: "lt", value: "30" }] },
+        fields: ["org", "rep", "conduct"], show: false, limit: 8, sort: "handle", dir: "asc",
+        crossView: { mode: "off", target: "" } },
+    ],
+    selected: "friends",
+  };
+  const catalog = {
+    props: [
+      { f: "handle", label: "Handle", kind: "text", ops: [{ op: "contains", label: "contains" }] },
+      { f: "rep", label: "Reputation", kind: "num", ops: [{ op: "gte", label: "at least" }] },
+    ],
+  };
+  let savedBookArg = null;
+  let refreshes = 0;
+  sandbox.window.sentryHudLists = {
+    book: () => Promise.resolve(JSON.parse(JSON.stringify(savedBook))),
+    catalog: () => Promise.resolve(JSON.parse(JSON.stringify(catalog))),
+    set: (book) => { savedBookArg = book; return Promise.resolve({ lists: [], selected: "" }); },
+    refresh: () => { refreshes += 1; return Promise.resolve({}); },
+    get: () => Promise.resolve({ lists: [], selected: "" }),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(editorSrc, sandbox);
+  // Let the async init settle.
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // The editor loaded the saved book: both lists render a pick row.
+  const bookEl = byId("lists-book");
+  assert.ok(bookEl.children.length >= 2, "both saved lists must render a pick row");
+
+  // Add a list, then save: the whole book goes through sentryHudLists.set.
+  byId("lists-add").fire("click");
+  assert.ok(savedBookArg === null, "adding must not save yet");
+  byId("lists-save").fire("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(savedBookArg && Array.isArray(savedBookArg.lists), "save must send the whole book");
+  assert.strictEqual(savedBookArg.lists.length, 3, "the added list must be in the saved book");
+  assert.ok(savedBookArg.lists.some((v) => v.id === "friends"), "the saved list must survive");
+  assert.ok(savedBookArg.lists.some((v) => v.id === "list-1"), "the new list must be saved");
+
+  // Refresh routes through the main process.
+  byId("lists-refresh").fire("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(refreshes, 1, "refresh must route through the bridge");
+
+  // The editor surface is wired in the control window markup.
+  const htmlSrc = fs.readFileSync(path.join(root, "src", "renderer", "settings.html"), "utf8");
+  assert.ok(htmlSrc.includes('id="lists-editor"'), "the editor section must exist");
+  assert.ok(htmlSrc.includes('<script src="contact-lists-editor.js">'), "the editor script must load");
+  const editorIdx = htmlSrc.indexOf('<script src="contact-lists-editor.js">');
+  const sectionIdx = htmlSrc.indexOf('id="lists-editor"');
+  assert.ok(sectionIdx > 0 && editorIdx > sectionIdx, "the editor script must load after its section");
+  console.log("contact-lists-editor.js: editor load + save path: ok");
+}
+
 async function main() {
   await testMainSeams();
   await testPreloads();
+  await testEditor();
   console.log("# done test_hud8_contact_lists.js");
 }
 

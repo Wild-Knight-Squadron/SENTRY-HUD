@@ -97,3 +97,99 @@ h3 {
   border-radius: 2px;
   color: #ffb4b8;
 }
+/* HUD-8: filtered contact lists editor (contact-lists-editor.js). */
+.cl-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 1px solid rgba(0, 180, 216, 0.35);
+  border-radius: 2px;
+  margin: 3px 0;
+  background: rgba(8, 20, 32, 0.55);
+}
+.cl-item-selected {
+  border-color: rgba(0, 180, 216, 0.8);
+  background: rgba(13, 27, 42, 0.85);
+}
+.cl-pick {
+  flex: 1;
+  text-align: left;
+  background: none;
+  border: none;
+  color: #cdeef7;
+  cursor: pointer;
+  padding: 1px 4px;
+}
+.cl-shown {
+  color: #9fc6d4;
+  font-size: 12px;
+}
+.cl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.cl-label {
+  min-width: 72px;
+  color: #9fc6d4;
+}
+.cl-name {
+  flex: 1;
+}
+.cl-rule {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+.cl-group {
+  margin: 6px 0 6px 8px;
+  padding-left: 8px;
+  border-left: 1px solid rgba(0, 180, 216, 0.25);
+}
+.cl-value {
+  flex: 1;
+}
+.cl-cross {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.cl-note {
+  color: #9fc6d4;
+  font-size: 12px;
+}
+.cl-fields {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0;
+}
+.cl-field-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0;
+}
+.cl-empty {
+  color: #9fc6d4;
+  font-style: italic;
+}
+#lists-editor button {
+  background: rgba(0, 180, 216, 0.15);
+  color: #cdeef7;
+  border: 1px solid rgba(0, 180, 216, 0.5);
+  border-radius: 2px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+#lists-editor select,
+#lists-editor input[type="text"] {
+  background: rgba(8, 20, 32, 0.7);
+  color: #cdeef7;
+  border: 1px solid rgba(0, 180, 216, 0.4);
+  border-radius: 2px;
+  padding: 2px 6px;
+}

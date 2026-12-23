@@ -143,11 +143,12 @@ body {
   display: none !important;
 }
 
-/* HUD-8 (ticket 1419): the filtered contact lists panel. Shown in
-   interact mode only (arranged there); in play mode it is hidden and the
-   list widgets in the stage stay visible and click-through. The panel
-   itself stays pointer-events: none like the rest of the chrome (the
-   window takes the mouse in interact mode; nothing here is clickable). */
+/* HUD-8 (ticket 1419): the filtered contact lists panel. The lists are
+   arranged in interact mode (full opacity) and stay visible but dimmed and
+   click-through in play mode (the main process owns the window's
+   click-through state; the panel itself is never mode-hidden). The panel
+   stays pointer-events: none like the rest of the chrome (the window takes
+   the mouse in interact mode; nothing here is clickable). */
 .overlay-lists {
   position: absolute;
   top: 94px;
@@ -161,8 +162,11 @@ body {
   pointer-events: none;
   z-index: 4;
 }
-.overlay-lists[hidden] {
-  display: none !important;
+body[data-mode="play"] .overlay-lists {
+  opacity: 0.72;
+}
+body[data-mode="interact"] .overlay-lists {
+  opacity: 1;
 }
 .overlay-lists-card {
   padding: 6px 10px;

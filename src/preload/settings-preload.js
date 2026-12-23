@@ -58,6 +58,7 @@ contextBridge.exposeInMainWorld("sentryHudSettings", {
 // process; this surface never carries a token or key.
 contextBridge.exposeInMainWorld("sentryHudLists", {
   get: () => ipcRenderer.invoke("contact-lists:get"),
+  book: () => ipcRenderer.invoke("contact-lists:book"),
   catalog: () => ipcRenderer.invoke("contact-lists:catalog"),
   set: (book) => ipcRenderer.invoke("contact-lists:set", book),
   refresh: () => ipcRenderer.invoke("contact-lists:refresh"),

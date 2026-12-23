@@ -78,29 +78,29 @@
     for (const v of lists) {
       if (!v || typeof v !== "object") continue;
       const card = document.createElement("section");
-      card.className = "hud-lists-card";
+      card.className = "overlay-lists-card";
       card.dataset.list = String(v.id == null ? "" : v.id);
       if (v.selected) card.setAttribute("data-selected", "1");
       const head = document.createElement("h3");
-      head.className = "hud-lists-name";
+      head.className = "overlay-lists-name";
       head.textContent = String(v.name == null ? v.id : v.name);
       card.appendChild(head);
       if (v.repUnavailable) {
         const note = document.createElement("p");
-        note.className = "hud-lists-note";
+        note.className = "overlay-lists-note";
         note.textContent = "Reputation not available yet";
         card.appendChild(note);
       }
       const ul = document.createElement("ul");
-      ul.className = "hud-lists-rows";
+      ul.className = "overlay-lists-rows";
       const fields = Array.isArray(v.fields) ? v.fields : [];
       const rows = Array.isArray(v.rows) ? v.rows : [];
       for (const r of rows) {
         if (!r || typeof r !== "object") continue;
         const li = document.createElement("li");
-        li.className = "hud-lists-row";
+        li.className = "overlay-lists-row";
         const nameEl = document.createElement("span");
-        nameEl.className = "hud-lists-handle";
+        nameEl.className = "overlay-lists-handle";
         nameEl.textContent = String(r.name == null ? "" : r.name);
         li.appendChild(nameEl);
         const detail = [];
@@ -110,7 +110,7 @@
         }
         if (detail.length) {
           const meta = document.createElement("span");
-          meta.className = "hud-lists-meta";
+          meta.className = "overlay-lists-meta";
           meta.textContent = detail.join(" · ");
           li.appendChild(meta);
         }
@@ -118,13 +118,13 @@
       }
       if (!rows.length && !v.repUnavailable) {
         const li = document.createElement("li");
-        li.className = "hud-lists-empty";
+        li.className = "overlay-lists-empty";
         li.textContent = "No matching players yet.";
         ul.appendChild(li);
       }
       card.appendChild(ul);
       const count = document.createElement("p");
-      count.className = "hud-lists-count";
+      count.className = "overlay-lists-count";
       const total = Number(v.total);
       count.textContent = Number.isFinite(total) ? String(total) + " player" + (total === 1 ? "" : "s") : "";
       card.appendChild(count);
@@ -162,9 +162,12 @@
     // HUD-7: the lookup action needs interact mode only (a search or a
     // direct handle/SID lookup needs no confirmed tag).
     if (lookupOpenEl) lookupOpenEl.hidden = !interact;
-    // HUD-8: the filtered contact lists are arranged in interact mode (the
-    // rows themselves stay visible and click-through in play mode).
-    if (listsPanelEl) listsPanelEl.hidden = !interact;
+    // HUD-8: the filtered contact lists stay visible in BOTH modes: they
+    // are arranged (brighter, full opacity) in interact mode and stay
+    // visible but dimmed and click-through in play mode (the main process
+    // owns the window's click-through state). The panel is never hidden by
+    // the mode; only its look changes (see overlay.css body[data-mode]).
+    if (listsPanelEl) listsPanelEl.hidden = false;
   }
 
   // HUD-4: leave interact mode through the main process (the single entry
