@@ -9,7 +9,8 @@ run must read this file and continue from the "Next step" below, not restart.
 - Base: overlay-dev/t1418-hud-7-lookup-windows at 1d1f3ba (the step-7
   head; this branch was created from it). HUD-8 adds on top of HUD-7;
   the HUD-7 branch itself is unchanged.
-- Head SHA: 05f6f15 (correction commit; docs + checkpoint follow)
+- Head SHA: bf32b7b (docs + checkpoint commit on top of the correction
+  commit 05f6f15)
 - Status: CORRECTION COMPLETE for hand-in (this checkpoint is updated and
   pushed with the code)
 - Last completed step: HUD-8 correction complete. Fixed the five review
