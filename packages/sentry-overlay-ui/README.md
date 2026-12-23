@@ -11,7 +11,9 @@ The host feeds the module one payload object per frame:
 
 ```
 {
-  mode: "play" | "interact",        // optional, default "play"
+  mode: "play" | "interact",        // optional, default "play";
+                                     // "interact" also draws the sample
+                                     // contacts widgets (made-up names)
   tags: [                            // optional, default []
     {
       id: string,                    // stable key for the tag
@@ -34,17 +36,58 @@ never draws a tag without a usable name or on-screen position.
 
 ```
 const ui = SentryOverlayUi.create();
-ui.render(stageEl, payload, host);   // draws tags into stageEl; returns count drawn
-ui.clear();                          // empties the layer
+ui.render(stageEl, payload, host, cfg);  // draws tags into stageEl; returns count drawn
+ui.clear();                              // empties the layer
 ```
 
 `host` is `{ width, height }` in pixels (the game window client area); tag
 positions are fractions of it.
+
+`cfg` (optional) carries the HUD-3 placement options `{ anchor, layout,
+gapPx }` plus the HUD-4 correction drag hooks:
+
+- `overrides`: `{ id -> { x, y } }` positions applied before placement (the
+  player's arrangement; junk entries leave the tag untouched).
+- `onTag(tagEl, entry)`: called once per drawn tag element at the end of an
+  interact-mode render, so the host can bind drag listeners. `entry` carries
+  `{ tag, placed }`: the normalized tag and its placed box (the layout
+  result: left/top/anchor/nameWidth/nameHeight/gap/...), which the host
+  needs to invert the anchor mapping when reporting a drag drop.
+- `onTagMove(tagEl, ev)`: optional pointermove hook per draggable tag.
+- `applyPlacement(node, placed)`: optional applier for one placed box after
+  the tag element is inserted. The module default (`placeTagNode`) writes
+  the position through the CSSOM (`node.style.left/top = ...`) because the
+  SENTRY-HUD overlay page ships `Content-Security-Policy style-src 'self'`,
+  which REFUSES inline style attributes: a `style="left:..."` attribute is
+  dropped by the browser and the plate sits at the host origin. The
+  module therefore emits NO style attribute at all and the host keeps
+  `style-src 'self'`.
+
+`SentryOverlayUi.positionForTopLeft(placed, host, left, top)` (pure)
+inverts the anchor mapping: it returns the `{ x, y }` anchor-point
+fractions that `layoutTag` would place the box at exactly that top-left.
+After a drag the host reports this instead of the raw pointer position, so
+the stored position round-trips through the current anchor and layout and
+the widget stays at the drop place on the next repaint.
+
+In interact mode every drawn tag element carries `data-draggable="1"` so
+the host can find it; in play mode elements are fully inert.
 
 ## Rules
 
 - The layer and every tag element are `pointer-events: none` at all times
   in play mode; in interact mode the HOST decides whether the window takes
   the mouse (the module itself never enables interaction).
+- HUD-4: in interact mode the module draws the sample contacts widgets
+  (SynthPilotA / SynthPilotB) on top of the payload tags so the player can
+  arrange them; play mode draws only the payload. The interact-mode grid,
+  "Interact mode" badge and Done button are host elements, not part of the
+  module.
+- HUD-4 correction: the module never moves a widget itself. It reports
+  drawn tags (cfg.onTag) and applies the host's stored positions
+  (cfg.overrides); dragging, persistence and the play-mode "no moving"
+  rule live in the host (SENTRY-HUD overlay window). The module exports
+  positionForTopLeft (the anchor inverse) so the host can report a drag
+  drop in the same coordinate system placement consumes.
 - No network, no reader, no lookup: pure drawing from the payload.
 - Synthetic fixtures only in tests (SynthPilotA, SynthPilotB, SYNTHORG).

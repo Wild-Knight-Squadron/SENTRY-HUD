@@ -14,7 +14,13 @@
        documented data contract (see packages/sentry-overlay-ui/) and never
        calls reader or lookup code. HUD-3: the main process sends the tag
        payload (hud:tags) plus the placement/field settings (hud:widget-
-       settings); overlay.js merges them before each render. -->
+       settings); overlay.js merges them before each render.
+       HUD-4 (ticket 1415): the mode arrives over hud:mode. Interact-mode
+       chrome (grid, "Interact mode" badge, Done button) is shown only in
+       interact mode; the main process owns click-through and the mode. -->
+  <div id="hud-grid" class="overlay-grid" hidden></div>
+  <div id="hud-mode-badge" class="overlay-mode-badge" hidden>Interact mode</div>
+  <button type="button" id="hud-done" class="overlay-done" hidden>Done</button>
   <div id="hud-stage"></div>
   <script src="../../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
   <script src="citizen-fields.js"></script>

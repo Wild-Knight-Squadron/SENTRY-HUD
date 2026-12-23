@@ -5,9 +5,10 @@
  * Synthetic fixtures only. Covers:
  * - the overlay host page's tag payload handling (src/renderer/overlay.js:
  *   applyTagsPayload drops junk, repaints through the overlay module),
- * - the overlay preload bridge exposes sentryHud.onTags on hud:tags and
- *   sentryHud.onWidgetSettings on hud:widget-settings (HUD-3) and nothing
- *   else (src/preload/overlay-preload.js),
+ * - the overlay preload bridge exposes sentryHud.onTags on hud:tags,
+ *   sentryHud.onWidgetSettings on hud:widget-settings (HUD-3) and
+ *   sentryHud.onMode/exitInteract for HUD-4 (ticket 1415) and nothing else
+ *   (src/preload/overlay-preload.js),
  * - main.js reader wiring seams: readerRound feeds the supervisor and
  *   pushes tags to the overlay window; syncReaderState applies the capture
  *   policy (idle -> stop+unload, waiting -> pause, capturing -> rounds,
@@ -39,8 +40,12 @@ const root = path.join(__dirname, "..");
       sentryHud: { onTags: (cb) => { tagsHandler = cb; } },
       innerWidth: 1920,
       innerHeight: 1080,
+      addEventListener: () => {},
     },
-    document: { getElementById: (id) => (id === "hud-stage" ? stage : null) },
+    document: {
+      body: { setAttribute: () => {} },
+      getElementById: (id) => (id === "hud-stage" ? stage : null),
+    },
     console,
   };
   vm.createContext(sandbox);
@@ -65,17 +70,22 @@ const root = path.join(__dirname, "..");
   console.log("overlay.js: tag payload handling: ok");
 }
 
-// --- preload bridge: onTags on hud:tags + onWidgetSettings (HUD-3) only ---
+// --- preload bridge: onTags on hud:tags + onWidgetSettings (HUD-3) +
+//     onMode/exitInteract (HUD-4) only ---
 {
   const preloadSrc = fs.readFileSync(path.join(root, "src", "preload", "overlay-preload.js"), "utf8");
   let exposed = null;
   const channels = [];
+  const invokes = [];
   const sandbox = {
     require: (name) => {
       if (name === "electron") {
         return {
           contextBridge: { exposeInMainWorld: (key, api) => { exposed = { key, api }; } },
-          ipcRenderer: { on: (channel, _cb) => { channels.push(channel); } },
+          ipcRenderer: {
+            on: (channel, _cb) => { channels.push(channel); },
+            invoke: (channel) => { invokes.push(channel); return Promise.resolve({ mode: "play" }); },
+          },
         };
       }
       throw new Error("unexpected require: " + name);
@@ -85,15 +95,25 @@ const root = path.join(__dirname, "..");
   vm.createContext(sandbox);
   vm.runInContext(preloadSrc, sandbox);
   assert.ok(exposed && exposed.key === "sentryHud");
-  // HUD-3 added onWidgetSettings (hud:widget-settings) alongside onTags.
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings"]);
+  // HUD-3 added onWidgetSettings (hud:widget-settings); HUD-4 added
+  // onMode (hud:mode) + exitInteract (hud:exit-interact) alongside onTags;
+  // the HUD-4 correction added moveWidget (hud:widget-move).
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget"]);
   // The onTags callback registers exactly one listener, on hud:tags.
   assert.deepStrictEqual(channels, []); // nothing registers until onTags runs
   exposed.api.onTags(() => {});
   assert.deepStrictEqual(channels, ["hud:tags"]);
   // The onWidgetSettings callback registers on hud:widget-settings.
   exposed.api.onWidgetSettings(() => {});
-  assert.deepStrictEqual(channels, ["hud:tags", "hud:widget-settings"]);
+  // HUD-4: the mode callback registers on hud:mode.
+  exposed.api.onMode(() => {});
+  assert.deepStrictEqual(channels, ["hud:tags", "hud:widget-settings", "hud:mode"]);
+  // HUD-4: the exit action invokes exactly the exit channel.
+  exposed.api.exitInteract();
+  assert.deepStrictEqual(invokes, ["hud:exit-interact"]);
+  // HUD-4 correction: the drag report invokes the widget-move channel.
+  exposed.api.moveWidget({ id: "t1", x: 0.4, y: 0.6 });
+  assert.deepStrictEqual(invokes, ["hud:exit-interact", "hud:widget-move"]);
   console.log("overlay-preload.js: narrow bridge: ok");
 }
 

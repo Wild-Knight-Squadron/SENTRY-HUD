@@ -2,7 +2,11 @@
 /* In-game overlay window: transparent background. The tag look lives in
    packages/sentry-overlay-ui/sentry-overlay-ui.css (HUD-3: SENTRY Overlay
    name-tag look, bundled OFL fonts). Everything here is
-   pointer-events: none; the host window decides click-through per mode. */
+   pointer-events: none; the host window decides click-through per mode.
+   HUD-4 (ticket 1415): the interact-mode chrome (grid, "Interact mode"
+   badge, Done button) is shown only in interact mode; the contacts
+   widgets get raised opacity in interact mode. The body data-mode attribute
+   is set by overlay.js from the main process's hud:mode channel. */
 html, body {
   margin: 0;
   padding: 0;
@@ -17,4 +21,74 @@ body {
 #hud-stage {
   position: absolute;
   inset: 0;
+}
+
+/* HUD-4: interact-mode chrome. The chrome itself is pointer-events:
+   none except the Done button (the window takes the mouse only in
+   interact mode; in play mode everything is click-through). */
+.overlay-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(0, 180, 216, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 180, 216, 0.07) 1px, transparent 1px);
+  background-size: 16px 16px;
+  pointer-events: none;
+}
+.overlay-mode-badge {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 180, 216, 0.45);
+  background: rgba(13, 27, 42, 0.72);
+  color: #00b4d8;
+  font-family: "Share Tech Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  z-index: 4;
+}
+.overlay-done {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  /* The one clickable element: only reachable in interact mode, when the
+     window takes the mouse (body stays pointer-events: none elsewhere). */
+  pointer-events: auto;
+  padding: 3px 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 180, 216, 0.45);
+  background: rgba(13, 27, 42, 0.85);
+  color: #7de3ff;
+  font-family: "Share Tech Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  z-index: 5;
+}
+.overlay-grid[hidden],
+.overlay-mode-badge[hidden],
+.overlay-done[hidden] {
+  display: none !important;
+}
+
+/* HUD-4: raised opacity of the contacts widgets in interact mode (the
+   play-mode look is the dimmer default; interact mode makes the widgets
+   readable while they are being arranged). */
+body[data-mode="play"] .sou-layer {
+  opacity: 0.72;
+}
+body[data-mode="interact"] .sou-layer {
+  opacity: 1;
+}
+
+/* HUD-4 correction: in interact mode the contacts widgets are drag
+   handles. The host window takes the mouse only in interact mode, so
+   these rules can never make a widget movable in play mode. */
+body[data-mode="interact"] .sou-tag[data-draggable] {
+  pointer-events: auto;
+  cursor: move;
 }

@@ -5,9 +5,12 @@
  * ticket 1414).
  *
  * Two surfaces, nothing else:
- * - sentryHud (reader state): onReaderState(cb) subscribes to
+ * - sentryHud (reader state + mode): onReaderState(cb) subscribes to
  *   hud:reader-state -> { readerEnabled, readerUnloaded, delayMs, state,
- *   notice }; getReaderState() asks for the current state once.
+ *   notice }; getReaderState() asks for the current state once;
+ *   setMode(mode) (HUD-4) invokes hud:set-mode - "toggle" flips the
+ *   overlay's interact mode, so the control window can enter/leave it
+ *   without the hotkey.
  * - sentryHudSettings (contacts widgets): get() -> current settings
  *   payload, set(patch) -> persists + returns the new payload, reset() ->
  *   defaults (field picker reset), getFieldCatalog() -> the field picker
@@ -26,6 +29,9 @@ contextBridge.exposeInMainWorld("sentryHud", {
     ipcRenderer.on("hud:reader-state", (_event, payload) => callback(payload));
   },
   getReaderState: () => ipcRenderer.invoke("reader:state"),
+  // HUD-4: enter/leave interact mode from the control window (the Mode
+  // section toggle; the hotkey does the same from anywhere).
+  setMode: (mode) => ipcRenderer.invoke("hud:set-mode", mode),
 });
 
 contextBridge.exposeInMainWorld("sentryHudSettings", {

@@ -38,6 +38,31 @@ function lookupWindowsVisible(mode) {
   return normalizeMode(mode) === MODE_INTERACT;
 }
 
+// The interact-mode hotkey (HUD-4, ticket 1415): the same combo SENTRY
+// Overlay uses for config mode. Registered through Electron globalShortcut
+// (an X11 grab on Linux; see the handback notes for the Wayland caveat).
+const HUD_INTERACT_HOTKEY = "CommandOrControl+Shift+S";
+
+// A single keypress can be seen by more than one hotkey backend (the X11
+// grab and a desktop portal binding), which would toggle the mode twice
+// (net no change). Triggers within this window of the last accepted one are
+// ignored (same safety net SENTRY Overlay uses).
+const HOTKEY_TRIGGER_DEDUPE_MS = 300;
+
+// Pure decision: given the epoch ms of this trigger and of the previous
+// ACCEPTED trigger (null = none yet), decide whether to accept it.
+// Returns { accept, reason }. Never throws on junk input.
+function shouldAcceptHotkeyTrigger(options) {
+  const o = options && typeof options === "object" ? options : {};
+  const now = Number(o.now);
+  const prev = o.prevAt === null || o.prevAt === undefined ? null : Number(o.prevAt);
+  if (!Number.isFinite(now) || now < 0) return { accept: false, reason: "bad-time" };
+  if (prev !== null && Number.isFinite(prev) && now - prev < HOTKEY_TRIGGER_DEDUPE_MS) {
+    return { accept: false, reason: "dedupe-window" };
+  }
+  return { accept: true, reason: "accepted" };
+}
+
 module.exports = {
   MODE_PLAY,
   MODE_INTERACT,
@@ -45,4 +70,7 @@ module.exports = {
   overlayTakesMouse,
   overlayIgnoreMouseOptions,
   lookupWindowsVisible,
+  HUD_INTERACT_HOTKEY,
+  HOTKEY_TRIGGER_DEDUPE_MS,
+  shouldAcceptHotkeyTrigger,
 };
