@@ -8,7 +8,7 @@ run must read this file and continue from the "Next step" below, not restart.
 - Base: overlay-dev/t1415-hud-4-interact-mode at b6a5d31 (the accepted HUD-4
   head). HUD-5 branches from the HUD-4 head; the HUD-4 branch itself is
   unchanged.
-- Head SHA: (see git log; updated at every checkpoint)
+- Head SHA: 914f1e9 (this checkpoint update follows as its own commit)
 - Status: COMPLETE for this hand-in (all work committed and pushed)
 - Last completed step: HUD-5 correction - the NAVCOM-ID device-code flow now
   shows the user code and the verification address in the control window.
@@ -54,6 +54,8 @@ run must read this file and continue from the "Next step" below, not restart.
   the display values (no poll/pickup/token) and that finish() clears them;
   the vm slice drives the real mocked flow and records the hud:device-signin
   sends (shown then cleared).
+- test_hud2_reader_wiring.js / test_hud4_interact_mode.js: the overlay
+  preload key-list assertions retargeted for the new onDeviceSignIn entry.
 
 ### 2026-12-23 - HUD-5 optional sign-in (ticket 1416)
 
