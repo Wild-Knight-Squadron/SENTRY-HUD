@@ -468,10 +468,8 @@ async function defaultGrabSourceFrame(opts) {
 const IRIS_WASM_PATH = path.join(__dirname, "..", "renderer", "iris-reader", "iris.wasm");
 
 // The ported IRIS reader module (src/renderer/iris-reader/). Kept behind a
-// function so a unit test can stub the module without touching require.
-function requireIrisReaderModule() {
-  return require("../renderer/iris-reader/iris-reader.js");
-}
+// variable so a unit test can stub the module without touching require.
+const requireIrisReaderModule = () => require("../renderer/iris-reader/iris-reader.js");
 
 // Load the ported IRIS reader the FIRST time a frame is needed: the wasm
 // artifact is a build product (native/iris-wasm/build.sh, git-ignored), so
