@@ -10,25 +10,78 @@ run must read this file and continue from the "Next step" below, not restart.
   139badf). The original step 3 branch (6410df0, based on d3fd693) was sent
   back by the review; the v2 rebuild is the accepted step 3.
 - Head SHA: (see `git log -1 --format=%h`)
-- Status: COMPLETE for this hand-in (all work committed and pushed)
-- Last completed step: HUD-4 interact mode (see work log below).
+- Status: COMPLETE for the correction hand-in (all work committed and pushed)
+- Last completed step: HUD-4 interact mode + the review correction (widget
+  drag/arrange with persisted positions; see the work log below).
 - Next step: none for this ticket. NAVCOM-Manager opens the draft PR from
-  base 758227f...this branch head and runs the Windows checks. Later series
-  steps (HUD-5+) branch from this head.
-- Tests run and results: `node scripts/run-unit-tests.js` -> see the work
-  log below for the counts at this head. The suite includes the new HUD-4
-  test (test_hud4_interact_mode.js) plus the HUD-1..HUD-3 tests.
+  base 758227f...this branch head, runs the Windows checks, and brings this
+  correction into the step 5 branch (overlay-dev/t1416-hud-5-signin, which
+  started from the pre-correction head b6a5d31) with a normal merge.
+- Tests run and results: `node scripts/run-unit-tests.js` -> 16 passed /
+  0 failed at this head (base 758227f had 15; one new HUD-4 test file; the
+  reader-wiring test was retargeted for the new moveWidget bridge entry).
 - Open questions: none.
 - UNVERIFIED: Windows behavior; the hotkey on a real desktop session (the
   Linux hotkey is an Electron globalShortcut X11 grab: on a Wayland session
   the desktop may not deliver the combo - the control window's Mode section
   carries a toggle button as the no-hotkey path); real in-game overlay
-  visuals with live Star Citizen; widget dragging is later steps (HUD-4 adds
-  the mode state, the visibility rule and the sample widgets, not the drag
-  handlers).
+  visuals with live Star Citizen; the drag feel on a real desktop (the
+  drag handlers are unit-tested with synthetic pointer events, not
+  rendered here); pixel-level look of the chrome (layout/CSS is
+  source-asserted, not rendered here).
 - Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
+
+### 2026-12-23 - HUD-4 correction: widget drag + persisted positions (ticket 1415)
+
+The review (reply of 2026-12-23 12:06 UTC) rejected the hand-in because
+the scope says interact mode "lets the player move and arrange contacts
+widgets" and no later step adds this. Fixed on this same branch:
+
+- src/main/widget-positions.js (new): the persisted positions book
+  ({ id -> {x, y} }, 0..1 fractions). Pure module: normalization drops
+  junk (non-finite, out of range, null/undefined/empty coordinates -
+  Number(null) is 0, so null is skipped explicitly), one-entry validation
+  for drag payloads.
+- src/main/settings-store.js: the book is normalized on every load/write;
+  new setPosition(id, x, y) validates + merges + persists; the field
+  picker reset clears the arrangement too.
+- src/main/main.js: widgetPositionBook loaded at startup and pushed with
+  the widget settings payload (positions field); new IPC hud:widget-move
+  (validates, stores, persists, pushes; a failed write never loses the
+  live position; junk refused); reset clears the book; _test seams.
+- src/preload/overlay-preload.js: moveWidget(entry) -> hud:widget-move
+  (the one new bridge entry; nothing else exposed).
+- src/renderer/overlay.js: the settings payload's positions book is kept
+  and passed to every render as the module's overrides (a moved widget
+  keeps its place across repaints); in interact mode the module calls the
+  onTag hook per drawn tag and overlay.js binds pointerdown/pointermove/
+  pointerup drag listeners that report the drop position (0..1 fractions
+  of the host) through moveWidget. In play mode no drag listener ever
+  reports (the renderer gates on the mode and the window is
+  click-through, so no drag event can reach the renderer at all).
+- packages/sentry-overlay-ui: render takes cfg.overrides (positions
+  applied before placement), marks every tag data-draggable="1" in
+  interact mode only, and calls cfg.onTag / cfg.onTagMove so the host can
+  bind; the module itself never moves a widget. Sample tag text changed
+  to "Drag to arrange" (matches what the build does). README updated.
+- src/renderer/overlay.css: interact-mode tags are drag handles
+  (pointer-events: auto + cursor: move, body[data-mode="interact"] only).
+- src/renderer/settings.html: the Mode text now says the player can drag
+  the contacts widgets to new places and the positions are kept after
+  interact mode ends and after the app restarts; outside interact mode
+  the widgets cannot be moved (matches the build).
+- tests (test_hud4_interact_mode.js extended): moving a widget in
+  interact mode reports one position (and only after a left-button
+  press); the position is kept (settings store round trip through a fresh
+  store instance = app restart); no moving in play mode (no draggable
+  marks, no hook calls, renderer gate); overrides move the drawn tag;
+  junk coordinate guards (null/undefined/empty are never 0); the
+  hud:widget-move handler (valid move stores+persists+pushes, junk
+  refused, failed persist keeps the live position); the moveWidget
+  preload bridge entry. test_hud2_reader_wiring.js retargeted for the new
+  bridge entry. Suite 16 passed / 0 failed.
 
 ### 2026-12-23 - HUD-4 interact mode (ticket 1415)
 
