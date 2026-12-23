@@ -136,7 +136,7 @@
   // load). Junk falls back to the empty state; the render never throws.
   function applyContactLists(payload) {
     const p = payload && typeof payload === "object" ? payload : {};
-    contactListsPayloadData = Array.isArray(p.lists) ? p.lists : [];
+    contactListsPayloadData = p;
     renderContactLists();
   }
 

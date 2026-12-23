@@ -329,7 +329,7 @@ function rowFromCitizen(handle, record, repView) {
   const tagsOf = (kind) => {
     if (!rep || !Array.isArray(rep[kind])) return null;
     const out = rep[kind]
-      .map((t) => String((t && (t.label || t.tag_id)) || "").trim().toLowerCase())
+      .map((t) => String(typeof t === "string" ? t : (t && (t.label || t.tag_id)) || "").trim().toLowerCase())
       .filter(Boolean);
     return out.length ? out : [];
   };
