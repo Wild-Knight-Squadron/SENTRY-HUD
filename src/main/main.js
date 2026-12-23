@@ -55,6 +55,7 @@ const contactsSettings = require("./contacts-settings");
 const { createSettingsStore } = require("./settings-store");
 const authSession = require("./auth-session");
 const navcomSignin = require("./navcom-signin");
+const reputationReportsModule = require("./reputation-reports");
 const pkg = require("../../package.json");
 
 const FOLLOW_POLL_MS = 1500;
@@ -94,6 +95,8 @@ let supervisor = createReaderSupervisor({
 });
 let lastGameRect = null;
 let lastTags = [];
+// HUD-6: the last pushed enriched tags (the report flow re-reads them).
+let lastEnrichedTags = [];
 
 function rendererPath(file) {
   return path.join(__dirname, "..", "renderer", file);
@@ -464,12 +467,18 @@ function pushWidgetSettingsToOverlay() {
 async function enrichTagsForOverlay(tags) {
   const base = (Array.isArray(tags) ? tags : []).map((t) => ({
     id: t.id, display: t.display, x: t.x, y: t.y, state: "ready", lines: [],
+    // HUD-6: the confirmed handle for the public reputation view (optional
+    // widget display). Set when the lookup resolved to a citizen record.
+    repHandle: "",
   }));
   if (!widgetSettings.enabled) return base;
   const client = citizenLookupClient();
   const out = [];
   // Lookups run one at a time so the client's pacing floor (about one
   // request per second) is honest even with several tags in one round.
+  // The citizen record is kept per tag so the reputation pass below can
+  // rebuild the info lines with the repView attached.
+  const records = new Map();
   for (const tag of base) {
     if (!tag.display) { out.push(tag); continue; }
     let res;
@@ -481,8 +490,10 @@ async function enrichTagsForOverlay(tags) {
     if (!res || typeof res !== "object") { out.push(tag); continue; }
     if (res.state === "ready") {
       tag.display = citizenFieldsDisplayName(res.record, tag.display);
+      tag.repHandle = String((res.record && res.record.profile && res.record.profile.handle) || tag.display);
       tag.lines = citizenInfoLines(res.record, widgetSettings.fields);
       tag.state = "ready";
+      records.set(tag.id, res.record);
     } else if (res.state === "looking") {
       tag.state = "looking";
       tag.lines = [{ text: "Looking up...", tone: "neutral" }];
@@ -490,6 +501,25 @@ async function enrichTagsForOverlay(tags) {
       tag.state = res.state === "not_found" ? "not_found" : "error";
     }
     out.push(tag);
+  }
+  // HUD-6: attach the public reputation view when the user picked the
+  // reputation/tags fields, then rebuild the info lines so the reputation
+  // lines render. A missing or unavailable view simply leaves the tag
+  // without a reputation line - basic lookups never depend on it.
+  const wantRep = widgetSettings.fields.indexOf("reputation") !== -1 || widgetSettings.fields.indexOf("tags") !== -1;
+  if (wantRep) {
+    for (const tag of out) {
+      if (!tag.repHandle) continue;
+      let view = null;
+      try {
+        const res = await reputationReportsClient().publicView("citizen", tag.repHandle);
+        if (res && res.state === "ok" && res.view) view = res.view;
+      } catch { /* a reputation failure never blocks a tag */ }
+      if (view) {
+        tag.repView = view;
+        tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view);
+      }
+    }
   }
   return out;
 }
@@ -501,9 +531,9 @@ function citizenFieldsDisplayName(record, fallback) {
   return name || fallback;
 }
 
-function citizenInfoLines(record, fields) {
+function citizenInfoLines(record, fields, repView) {
   const mod = require("../renderer/citizen-fields.js");
-  return mod.infoLines({ record, fields: Array.isArray(fields) ? fields : [] });
+  return mod.infoLines({ record, fields: Array.isArray(fields) ? fields : [], repView: repView || null });
 }
 
 // --- HUD-2: reader on/off + capture rounds (ticket 1413) ---
@@ -1058,7 +1088,145 @@ ipcMain.handle("account:signout", () => {
   if (authSessionCtl) authSessionCtl.signOut();
   persistAccount();
   broadcastAccount();
+  pendingReportTarget = null;
   return { ok: true, account: authAccountPayload() };
+});
+
+// --- HUD-6: public reputation reports (ticket 1417) ---
+//
+// In interact mode a contact's name tag / contacts widget offers "Add
+// reputation report": a rep value (0..100 or tags-only), conduct tags and
+// playstyle tags from the contract's catalog. Submitting needs a NAVCOM-ID
+// session (the draft contract refuses API keys with 403); a signed-out
+// player is prompted to sign in. The report window is a lookup/report
+// window in the step-4 sense: registered in auxiliaryWindows, invisible
+// outside interact mode. When the public_reputation flag is off (every
+// reputation route answers 404) the report actions are disabled with a
+// short message - basic public citizen lookups never depend on this.
+
+let reputationClient = null;
+let reportWindow = null;
+
+function reputationReportsClient() {
+  if (!reputationClient) {
+    reputationClient = reputationReportsModule.createReputationReports({
+      version: pkg.version,
+      fetch: (url, init) => fetch(url, init),
+    });
+  }
+  return reputationClient;
+}
+
+// The report window: a small auxiliary window (step-4 rule: visible only
+// in interact mode). Created on first use; hidden (not destroyed) when the
+// user closes it, so a reopen keeps the same window.
+function createReportWindow() {
+  if (reportWindow && !reportWindow.isDestroyed()) return reportWindow;
+  reportWindow = new BrowserWindow({
+    width: 420,
+    height: 560,
+    title: "SENTRY-HUD Reputation report",
+    backgroundColor: "#0b1420",
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, "..", "preload", "report-preload.js"),
+    },
+  });
+  reportWindow.setMenuBarVisibility(false);
+  reportWindow.loadFile(rendererPath("report.html"));
+  reportWindow.webContents.once("did-finish-load", () => {
+    if (auxiliaryWindowVisibility(hudMode)) reportWindow.show();
+    pushReportCatalog();
+    pushReportAccount();
+  });
+  reportWindow.on("closed", () => { reportWindow = null; });
+  // Register as an auxiliary window: the step-4 visibility rule hides it
+  // outside interact mode automatically.
+  auxiliaryWindows.set("report", reportWindow);
+  return reportWindow;
+}
+
+function pushReportCatalog() {
+  if (!reportWindow || reportWindow.isDestroyed()) return;
+  reputationReportsClient().catalog().then((res) => {
+    if (!reportWindow || reportWindow.isDestroyed()) return;
+    reportWindow.webContents.send("hud:report-catalog", {
+      tags: res.tags,
+      available: reputationReportsClient().isAvailable(),
+      reason: reputationReportsClient().unavailableReason(),
+    });
+  }, () => { /* a catalog failure never blocks the window */ });
+}
+
+function pushReportAccount() {
+  if (!reportWindow || reportWindow.isDestroyed()) return;
+  reportWindow.webContents.send("hud:report-account", authAccountPayload());
+}
+
+// The report target carried by the overlay's pending request: { type, id,
+// display }. Set by rep:open-report, cleared after a submit or cancel.
+let pendingReportTarget = null;
+
+ipcMain.handle("rep:open-report", (_event, targetIn) => {
+  const t = targetIn && typeof targetIn === "object" ? targetIn : {};
+  const type = t.type === "org" ? "org" : t.type === "citizen" ? "citizen" : "";
+  const id = String(t.id == null ? "" : t.id).trim();
+  if (!type || !id) return { ok: false, error: "invalid target" };
+  pendingReportTarget = {
+    type,
+    id,
+    display: String(t.display == null ? "" : t.display).slice(0, 48),
+  };
+  const win = createReportWindow();
+  // Only show when interact mode is active (the step-4 rule); syncAuxiliary
+  // Windows shows it again when interact mode is entered.
+  if (auxiliaryWindowVisibility(hudMode)) win.show();
+  pushReportCatalog();
+  pushReportAccount();
+  return { ok: true, target: pendingReportTarget };
+});
+
+ipcMain.handle("rep:submit", async (_event, formIn) => {
+  const f = formIn && typeof formIn === "object" ? formIn : {};
+  if (!pendingReportTarget) {
+    return { ok: false, error: "no report target", account: authAccountPayload() };
+  }
+  // Submission needs a NAVCOM-ID session (the draft contract refuses API
+  // keys). A signed-out player is prompted to sign in; an API-key account
+  // gets the contract's refusal message back from the client.
+  const cred = authSessionCtl ? authSessionCtl.credential() : "";
+  const method = authSessionCtl ? authSessionCtl.account().method : authSession.METHOD_NONE;
+  if (!cred || method !== authSession.METHOD_NAVCOM) {
+    return {
+      ok: false,
+      error: "sign-in",
+      message: "Sign in with NAVCOM-ID to submit a reputation report.",
+      account: authAccountPayload(),
+    };
+  }
+  const res = await reputationReportsClient().submit({
+    token: cred,
+    targetType: pendingReportTarget.type,
+    targetId: pendingReportTarget.id,
+    score: f.score,
+    tagIds: Array.isArray(f.tagIds) ? f.tagIds : [],
+    anonymous: f.anonymous === true,
+  });
+  if (reportWindow && !reportWindow.isDestroyed()) {
+    reportWindow.webContents.send("hud:report-result", { ok: res.ok, state: res.state, message: res.message || "" });
+  }
+  if (res.ok) pendingReportTarget = null;
+  return { ok: res.ok, error: res.ok ? "" : res.state, message: res.message || "", account: authAccountPayload() };
+});
+
+ipcMain.handle("rep:cancel", () => {
+  pendingReportTarget = null;
+  if (reportWindow && !reportWindow.isDestroyed()) reportWindow.hide();
+  return { ok: true };
 });
 
 // HUD-4: Esc and Done on the overlay leave interact mode through the main
@@ -1182,5 +1350,16 @@ module.exports = {
     startApiKeySignIn,
     setAuthSession: (ctl) => { authSessionCtl = ctl; },
     hasActiveSignIn: () => Boolean(activeSignIn),
+    // HUD-6 test seams (public reputation reports).
+    reputationReportsModule,
+    reputationReportsClient,
+    createReportWindow,
+    pushReportCatalog,
+    pushReportAccount,
+    setReportWindow: (win) => { reportWindow = win; },
+    getReportWindow: () => reportWindow,
+    getPendingReportTarget: () => pendingReportTarget,
+    setPendingReportTarget: (t) => { pendingReportTarget = t; },
+    resetReputationClient: () => { if (reputationClient) reputationClient.reset(); },
   },
 };

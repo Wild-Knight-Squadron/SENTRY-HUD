@@ -100,9 +100,33 @@
           push(field, profile.location);
         } else if (field === "fluency") {
           push(field, profile.fluency);
+        } else if (field === "reputation" || field === "tags") {
+          // HUD-6 extension point (ticket 1417): the public reputation view
+          // carried on the tag payload as repView. When the API does not
+          // return it (flag off, not live, or a lookup that predates the
+          // feature) there is simply no line - never a failure.
+          const rep = opts.repView && typeof opts.repView === "object" ? opts.repView : null;
+          if (rep) {
+            if (field === "reputation") {
+              if (rep.score !== null && rep.score !== undefined) {
+                push(field, "Rep " + rep.score + (rep.quorumMet ? "" : " (provisional)"), rep.score >= 60 ? "good" : rep.score <= 30 ? "bad" : "neutral");
+              } else if (rep.quorumMet === false) {
+                push(field, "Rep: not enough ratings yet", "neutral");
+              }
+            } else if (field === "tags") {
+              const top = [];
+              const lists = [rep.conduct, rep.playstyle];
+              for (const list of lists) {
+                if (!Array.isArray(list)) continue;
+                for (const t of list) {
+                  if (t && t.label && top.length < 3) top.push(String(t.label));
+                }
+              }
+              if (top.length) push(field, top.join(" · "), "neutral");
+            }
+          }
         }
-        // Extension point: "reputation" / "tags" land here with the public
-        // reputation work; unknown field ids are skipped, never throw.
+        // Unknown field ids are skipped, never throw.
       }
       return lines;
     } catch {
