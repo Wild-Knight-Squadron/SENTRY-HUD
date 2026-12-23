@@ -29,12 +29,15 @@ const TOKEN = "session_token_synthpilota_fixture_0001";
 const _pending = [];
 
 // A tiny mocked fetch: a queue of scripted { status, body, headers } answers.
+// Once the queue is exhausted the last answer repeats (so a client that
+// makes an extra call still sees a stable answer).
 function mockFetch(script) {
   const calls = [];
   let i = 0;
   const fn = (url, init) => {
     calls.push({ url: String(url), init: init || {} });
-    const next = script[Math.min(i, script.length - 1)];
+    const idx = i < script.length ? i : script.length - 1;
+    const next = script[idx];
     i += 1;
     const status = next.status;
     const body = next.body;
@@ -216,18 +219,20 @@ const ENTRY_BODY = {
     _pending.push(res);
   }
 
-  // Rate limit: a 429 with Retry-After is reported with the wait.
+  // Rate limit: a 429 with Retry-After is reported with the wait (the
+  // client caps the honored wait at BACKOFF_CAP_MS = 60s by design).
   {
     const fetch = mockFetch([
       { status: 200, body: CATALOG_BODY },
-      { status: 429, body: { detail: "Too many reputation entries." }, headers: { "retry-after": "120" } },
+      { status: 429, body: { detail: "Too many reputation entries." }, headers: { "retry-after": "30" } },
     ]);
     const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
     const res = client.submit({ token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", score: 50, tagIds: [] })
       .then((r) => {
         assert.strictEqual(r.ok, false);
         assert.strictEqual(r.state, "rate-limited");
-        assert.ok(r.retryAfterMs >= 120000, "the client must honor Retry-After");
+        assert.ok(r.retryAfterMs >= 30000, "the client must honor Retry-After");
+        assert.ok(r.retryAfterMs <= 60000 * 1.25 + 1000, "the honored wait stays within the backoff cap");
         console.log("client: rate limit: ok");
       });
     _pending.push(res);
@@ -403,11 +408,13 @@ const ENTRY_BODY = {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(submits[0])), { score: 70, tagIds: ["helpful", "pvp"], anonymous: false });
 
   // A bad score is refused locally (no request). The in-flight guard from
-  // the previous submit is cleared by draining the microtask queue first.
-  scoreEl.value = "150";
+  // the previous submit is cleared by draining the microtask queue first;
+  // the successful submit's result also clears the form (score field), so
+  // the bad score is set inside the drained callback.
   submits = [];
   const drain = Promise.resolve();
   _pending.push(drain.then(() => {
+    scoreEl.value = "150";
     submitBtn.fire("click");
     assert.strictEqual(submits.length, 0, "an out-of-range score must not be submitted");
     assert.strictEqual(scoreErrorEl.hidden, false, "the score error must show");
