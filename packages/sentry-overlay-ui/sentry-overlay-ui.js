@@ -206,6 +206,81 @@
       + `</div>`;
   }
 
+  // HUD-4 correction: the inverse of layoutTag's point->box mapping. Given
+  // the placed box (anchor, nameWidth, nameHeight, gap) and a desired
+  // top-left in pixels, returns the { x, y } anchor-point fractions that
+  // layoutTag would place the box at exactly that top-left. The host
+  // reports this after a drag, so the stored position round-trips through
+  // the current anchor/layout instead of jumping by the anchor offset.
+  // The inverse is exact INSIDE the placement's own valid point range
+  // (the anchor box inset by the host margin); the returned fractions are
+  // clamped into that range, so the stored position can never be re-clamped
+  // by layoutTag into a different place. Never throws.
+  function positionForTopLeft(placed, host, left, top) {
+    const p = placed && typeof placed === "object" ? placed : {};
+    const size = hostSize(host);
+    const anchor = typeof p.anchor === "string" ? p.anchor : "right";
+    const nameWidth = Number(p.nameWidth) || 0;
+    const nameHeight = Number(p.nameHeight) || 0;
+    const gap = Number(p.gap) || 0;
+    const L = Number(left) || 0;
+    const T = Number(top) || 0;
+    // Inverse of the vertical anchor mapping in layoutTag.
+    let py;
+    if (anchor === "top" || anchor === "topLeft" || anchor === "topRight") {
+      py = T + nameHeight + gap;
+    } else if (anchor === "bottom" || anchor === "bottomLeft" || anchor === "bottomRight") {
+      py = T - gap;
+    } else {
+      py = T + Math.round(nameHeight / 2);
+    }
+    // Inverse of the horizontal anchor mapping in layoutTag.
+    let px;
+    if (anchor === "left" || anchor === "bottomLeft" || anchor === "topLeft") {
+      px = L - gap;
+    } else if (anchor === "right" || anchor === "bottomRight" || anchor === "topRight") {
+      px = L + nameWidth + gap;
+    } else {
+      px = L;
+    }
+    // Clamp into the placement's own valid point range so the stored
+    // fraction never re-clamps (layoutTag clamps the box to the host minus
+    // the margin; the point range that maps onto it is the box inset by the
+    // anchor offset).
+    const nameH = Math.round(nameHeight / 2);
+    let xmin;
+    let xmax;
+    let ymin;
+    let ymax;
+    if (anchor === "top" || anchor === "topLeft" || anchor === "topRight") {
+      ymin = HOST_MARGIN_PX + nameHeight + gap;
+      ymax = size.height - HOST_MARGIN_PX + nameHeight + gap;
+    } else if (anchor === "bottom" || anchor === "bottomLeft" || anchor === "bottomRight") {
+      ymin = HOST_MARGIN_PX - gap;
+      ymax = size.height - HOST_MARGIN_PX - gap;
+    } else {
+      ymin = HOST_MARGIN_PX + nameH;
+      ymax = size.height - HOST_MARGIN_PX - nameH;
+    }
+    if (anchor === "left" || anchor === "bottomLeft" || anchor === "topLeft") {
+      xmin = HOST_MARGIN_PX - gap;
+      xmax = size.width - HOST_MARGIN_PX - nameWidth - gap;
+    } else if (anchor === "right" || anchor === "bottomRight" || anchor === "topRight") {
+      xmin = HOST_MARGIN_PX + nameWidth + gap;
+      xmax = size.width - HOST_MARGIN_PX + nameWidth + gap;
+    } else {
+      xmin = HOST_MARGIN_PX;
+      xmax = size.width - HOST_MARGIN_PX;
+    }
+    // Degenerate ranges (tiny hosts) collapse to the midpoint.
+    if (xmax < xmin) xmax = xmin = (xmin + xmax) / 2;
+    if (ymax < ymin) ymax = ymin = (ymin + ymax) / 2;
+    return {
+      x: clamp(px, xmin, xmax) / size.width,
+      y: clamp(py, ymin, ymax) / size.height,
+    };
+  }
+
   // HUD-4: apply one stored position override to a normalized tag. Junk
   // (missing override, non-finite or out-of-range fractions) leaves the
   // tag untouched. Never throws.
@@ -302,6 +377,7 @@
     escapeHtml,
     modeOf,
     applyPositionOverride,
+    positionForTopLeft,
     cssEscape,
     SAMPLE_TAGS,
     TONES,

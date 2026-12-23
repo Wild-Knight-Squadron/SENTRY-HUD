@@ -32,6 +32,15 @@
  * that report the drop position to the main process (sentryHud.moveWidget).
  * In play mode no listeners are bound and the window is click-through, so
  * widgets cannot be moved.
+ *
+ * HUD-4 correction 2 (drop round-trip): the drag keeps the grab offset, so
+ * the widget stays under the pointer while dragging, and the drop is
+ * reported as the anchor-point fraction that placement consumes (the
+ * module's positionForTopLeft inverts the anchor mapping from the widget's
+ * last preview top-left). The stored position therefore round-trips
+ * through the current anchor and layout: the widget stays exactly at the
+ * drop place after the repaint, after interact mode ends and after the app
+ * restarts, instead of jumping by the anchor offset.
  */
 "use strict";
 
@@ -61,25 +70,27 @@
     return { width: window.innerWidth || 1, height: window.innerHeight || 1 };
   }
 
-  // HUD-4 correction: report one dragged widget position to the main
-  // process (it validates, stores and persists). Never throws in the UI.
-  function moveWidget(id, x, y) {
-    if (mode !== "interact") return; // play mode: widgets are never movable
-    if (!window.sentryHud || typeof window.sentryHud.moveWidget !== "function") return;
-    Promise.resolve(window.sentryHud.moveWidget({ id: id, x: x, y: y })).catch(() => { /* never throw in the UI */ });
-  }
-
   // HUD-4 correction: bind one draggable tag element. pointerdown starts
-  // the drag, pointermove tracks it, pointerup reports the final position
-  // as 0..1 fractions of the host. Listeners are bound only in interact
-  // mode (the module marks draggable tags there); in play mode no element
-  // is draggable and the window is click-through anyway.
+  // the drag and keeps the grab offset (the pointer position relative to
+  // the widget's top-left), so the widget stays under the pointer while
+  // dragging. pointermove tracks it; pointerup reports the drop (see
+  // reportDrop). Listeners are bound only in interact mode (the module
+  // marks draggable tags there); in play mode no element is draggable and
+  // the window is click-through anyway.
   function bindDraggable(node, entry) {
     if (!node || typeof node.addEventListener !== "function") return;
     let dragging = false;
+    const grab = { x: 0, y: 0 };
     node.addEventListener("pointerdown", (ev) => {
       if (mode !== "interact" || !ev || ev.button !== 0) return;
       dragging = true;
+      // Keep the grab offset: where the pointer is inside the widget when
+      // it is picked up, so the widget does not jump to the pointer and
+      // stays under it for the whole drag.
+      const left = parseFloat(node.style && node.style.left);
+      const top = parseFloat(node.style && node.style.top);
+      grab.x = (ev.clientX || 0) - (Number.isFinite(left) ? left : 0);
+      grab.y = (ev.clientY || 0) - (Number.isFinite(top) ? top : 0);
       if (typeof node.setPointerCapture === "function" && ev.pointerId !== undefined) {
         try { node.setPointerCapture(ev.pointerId); } catch { /* capture is best-effort */ }
       }
@@ -88,21 +99,62 @@
     node.addEventListener("pointermove", (ev) => {
       if (!dragging || !ev) return;
       const size = hostSize();
-      const x = clamp01((ev.clientX || 0) / size.width);
-      const y = clamp01((ev.clientY || 0) / size.height);
-      node.style.left = Math.round(x * size.width) + "px";
-      node.style.top = Math.round(y * size.height) + "px";
+      const left = Math.min(size.width, Math.max(0, Math.round((ev.clientX || 0) - grab.x)));
+      const top = Math.min(size.height, Math.max(0, Math.round((ev.clientY || 0) - grab.y)));
+      node.style.left = left + "px";
+      node.style.top = top + "px";
     });
     const finish = (ev) => {
       if (!dragging) return;
       dragging = false;
-      const size = hostSize();
-      const x = clamp01(((ev && ev.clientX) || 0) / size.width);
-      const y = clamp01(((ev && ev.clientY) || 0) / size.height);
-      moveWidget(entry && entry.tag ? entry.tag.id : "", x, y);
+      // Apply the final pointer position (with the grab offset) so the drop
+      // is always at the pointerup location, even when pointerup fires
+      // without an intervening pointermove (a click-drag-release).
+      if (ev && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY)) {
+        const size = hostSize();
+        const left = Math.min(size.width, Math.max(0, Math.round(ev.clientX - grab.x)));
+        const top = Math.min(size.height, Math.max(0, Math.round(ev.clientY - grab.y)));
+        node.style.left = left + "px";
+        node.style.top = top + "px";
+      }
+      reportDrop(node, entry);
     };
     node.addEventListener("pointerup", finish);
     node.addEventListener("pointercancel", finish);
+  }
+
+  // HUD-4 correction 2: report one dragged widget position to the main
+  // process (it validates, stores and persists). The reported position is
+  // NOT the raw pointer position: it is the anchor-point fraction that
+  // placement consumes, inverted from the widget's drop top-left through
+  // the module's positionForTopLeft (the inverse of the anchor mapping in
+  // layoutTag). The drop top-left is the last preview position (the final
+  // pointermove), so the widget stays exactly where the player released it
+  // on the next repaint, after interact mode ends and after the app
+  // restarts, instead of jumping by the anchor offset. Without a placed box
+  // from the render hook (never in the real build: every drawn tag carries
+  // one) the preview fraction itself is reported as a fallback. Never throws.
+  function reportDrop(node, entry, ev) {
+    if (mode !== "interact") return; // play mode: widgets are never movable
+    if (!window.sentryHud || typeof window.sentryHud.moveWidget !== "function") return;
+    const size = hostSize();
+    const left = parseFloat(node && node.style && node.style.left);
+    const top = parseFloat(node && node.style && node.style.top);
+    const boxLeft = Number.isFinite(left) ? left : 0;
+    const boxTop = Number.isFinite(top) ? top : 0;
+    const placed = entry && entry.placed;
+    const mod = window.SentryOverlayUi;
+    let x;
+    let y;
+    if (placed && mod && typeof mod.positionForTopLeft === "function") {
+      const point = mod.positionForTopLeft(placed, { width: size.width, height: size.height }, boxLeft, boxTop);
+      x = point.x;
+      y = point.y;
+    } else {
+      x = clamp01(boxLeft / size.width);
+      y = clamp01(boxTop / size.height);
+    }
+    Promise.resolve(window.sentryHud.moveWidget({ id: entry && entry.tag ? entry.tag.id : "", x: x, y: y })).catch(() => { /* never throw in the UI */ });
   }
 
   function clamp01(value) {

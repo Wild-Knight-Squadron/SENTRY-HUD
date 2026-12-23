@@ -21,6 +21,13 @@
  *   (settings file round trip), and no moving happens in play mode (the
  *   renderer never binds drag listeners and the module draws no draggable
  *   tags there).
+ * - HUD-4 correction 2 (drop round-trip): the drag keeps the grab offset
+ *   (the widget stays under the pointer), the reported drop is the
+ *   anchor-point fraction that placement consumes (the module's
+ *   positionForTopLeft inverts the anchor mapping), and the stored
+ *   position round-trips through the current anchor and layout: the drawn
+ *   top-left after the repaint is the same place the drag preview showed
+ *   (checked for the default right anchor and for left/top/bottom).
  */
 
 "use strict";
@@ -655,7 +662,11 @@ const root = path.join(__dirname, "..");
   const moveCalls = [];
   let modeHandler = null;
   let settingsHandler = null;
-  // The fake ui captures the cfg (overrides + onTag) every render.
+  // The fake ui captures the cfg (overrides + onTag) every render. The
+  // sandbox window also carries the REAL module surface (so reportDrop
+  // finds positionForTopLeft, exactly like the real build: overlay.html
+  // loads the module before overlay.js).
+  const realUi = require(path.join(root, "packages", "sentry-overlay-ui", "sentry-overlay-ui.js"));
   const ui = {
     render(_stage, payload, _host, cfg) {
       renderedPayload = payload;
@@ -666,7 +677,7 @@ const root = path.join(__dirname, "..");
   const winListeners = {};
   const sandbox = {
     window: {
-      SentryOverlayUi: { create: () => ui },
+      SentryOverlayUi: { create: () => ui, positionForTopLeft: realUi.positionForTopLeft },
       sentryHud: {
         onTags: () => {},
         onWidgetSettings: (cb) => { settingsHandler = cb; },
@@ -712,7 +723,8 @@ const root = path.join(__dirname, "..");
   assert.strictEqual(renderedCfg.overrides.junk, undefined, "junk positions must be dropped");
 
   // Interact mode: bindDraggable on a fake tag node starts on pointerdown,
-  // tracks pointermove and reports the final position on pointerup.
+  // tracks pointermove (keeping the grab offset) and reports the drop on
+  // pointerup through the module's anchor inverse (positionForTopLeft).
   modeHandler("interact");
   const node = {
     style: {},
@@ -720,17 +732,31 @@ const root = path.join(__dirname, "..");
     addEventListener(type, cb) { (this.listeners[type] = this.listeners[type] || []).push(cb); },
     fire(type, ev) { (this.listeners[type] || []).forEach((cb) => cb(ev)); },
   };
-  renderedCfg.onTag(node, { tag: { id: "t1" } });
+  // The placed box the render hook carries for t1 (right anchor, the
+  // settings default): nameWidth 64, nameHeight 20, gap 4. A widget drawn
+  // at left 289/top 348 has its anchor point at 289+64+4=357, 348+10=358.
+  const placedT1 = { anchor: "right", nameWidth: 64, nameHeight: 20, gap: 4 };
+  renderedCfg.onTag(node, { tag: { id: "t1" }, placed: placedT1 });
   // Before pointerdown the node ignores moves.
   node.fire("pointermove", { clientX: 500, clientY: 300 });
   assert.strictEqual(moveCalls.length, 0, "a move without a press must not report");
+  // Grab at (100, 80) inside the widget: the grab offset is (100-left, 80-top).
+  node.style.left = "0px";
+  node.style.top = "0px";
   node.fire("pointerdown", { button: 0, pointerId: 1, clientX: 100, clientY: 80, preventDefault() {} });
+  // The widget follows the pointer minus the grab offset (no jump to the
+  // pointer): at client (300, 180) the top-left is (200, 100).
   node.fire("pointermove", { clientX: 300, clientY: 180 });
+  assert.strictEqual(node.style.left, "200px");
+  assert.strictEqual(node.style.top, "100px");
+  // Drop at client (400, 240): the widget top-left is (300, 160); the
+  // reported position is the anchor point that placement consumes, NOT the
+  // raw pointer position: (300+64+4)/1000 = 0.368, (160+10)/600 = 0.28333.
   node.fire("pointerup", { clientX: 400, clientY: 240 });
   assert.strictEqual(moveCalls.length, 1, "the drop must report exactly one position");
   assert.strictEqual(moveCalls[0].id, "t1");
-  assert.strictEqual(moveCalls[0].x, 0.4);
-  assert.strictEqual(moveCalls[0].y, 0.4);
+  assert.ok(Math.abs(moveCalls[0].x - 0.368) < 1e-9, "the drop must report the anchor-point fraction (x)");
+  assert.ok(Math.abs(moveCalls[0].y - (170 / 600)) < 1e-9, "the drop must report the anchor-point fraction (y)");
   // A right-button press never starts a drag.
   node.fire("pointerdown", { button: 2, pointerId: 1, clientX: 0, clientY: 0, preventDefault() {} });
   node.fire("pointerup", { clientX: 900, clientY: 500 });
@@ -744,6 +770,85 @@ const root = path.join(__dirname, "..");
   node.fire("pointerup", { clientX: 300, clientY: 300 });
   assert.strictEqual(moveCalls.length, 1, "play mode must never report a move");
   console.log("overlay.js: widget drag wiring: ok");
+}
+
+// --- HUD-4 correction 2: the drop round-trips through the current anchor
+// and layout (the review's jump defect: the stored position must not be the
+// raw pointer position, or the repaint jumps by the anchor offset) ---
+{
+  const ui = require(path.join(root, "packages", "sentry-overlay-ui", "sentry-overlay-ui.js"));
+
+  // The inverse itself: positionForTopLeft(placed, host, left, top) must
+  // give the point that layoutTag places the box at exactly (left, top),
+  // for every anchor (the default right anchor included).
+  const HOST = { width: 1000, height: 600 };
+  const t = ui.normalizeTag({ id: "t1", display: "SynthPilotA", x: 0.5, y: 0.5 });
+  for (const anchor of ui.ANCHORS) {
+    const placed = ui.layoutTag(t, HOST, { anchor, gapPx: 4 });
+    const point = ui.positionForTopLeft(placed, HOST, placed.left, placed.top);
+    const again = ui.layoutTag({ id: "t1", name: "SynthPilotA", x: point.x, y: point.y, lines: [] }, HOST, { anchor, gapPx: 4 });
+    assert.strictEqual(again.left, placed.left, "round trip must keep left for anchor " + anchor);
+    assert.strictEqual(again.top, placed.top, "round trip must keep top for anchor " + anchor);
+  }
+  console.log("positionForTopLeft: anchor inverse round trip: ok");
+
+  // The full loop the review asked for: a widget drawn at a known place,
+  // dragged with the grab offset kept, dropped at a known point; the stored
+  // position is reported through the module inverse and the repaint draws
+  // the widget at the SAME top-left the drag preview showed (default right
+  // anchor). This is the exact scenario the review measured (SynthPilotA at
+  // left 289/top 348 dropped at 700/400: the old code jumped to about
+  // 605/390; the fix must keep 700/400).
+  {
+    const layer = {
+      innerHTML: "",
+      parentNode: null,
+      className: "",
+      appendChild() {},
+      querySelectorAll() { return []; },
+    };
+    const stage = { ownerDocument: { createElement: () => layer }, appendChild() {} };
+    const inst = ui.create();
+    // SynthPilotA at the review's start position (x 0.3, y 0.35 -> the
+    // default right anchor draws it near left 289/top 348 on 1920x1080).
+    const startTags = [{ id: "sample-synthpilota", display: "SynthPilotA", x: 0.3, y: 0.35, lines: [] }];
+    inst.render(stage, { mode: "interact", tags: startTags }, HOST, { anchor: "right", gapPx: 4 });
+    const drawn0 = /data-id="sample-synthpilota"[^>]*style="left:(\d+)px;top:(\d+)px"/.exec(layer.innerHTML);
+    assert.ok(drawn0, "the widget must be drawn before the drag");
+    // The drag preview: pointer grabs the widget at (100, 60) inside it and
+    // moves to client (700, 400); the top-left lands at (600, 340).
+    const grabDX = 100;
+    const grabDY = 60;
+    const dropClient = { x: 700, y: 400 };
+    const previewLeft = dropClient.x - grabDX;
+    const previewTop = dropClient.y - grabDY;
+    // The reported drop: the anchor point that placement consumes, inverted
+    // from the preview top-left through the module (exactly what
+    // overlay.js reportDrop does with the entry the render hook carries).
+    const placed0 = ui.layoutTag(ui.normalizeTag(startTags[0]), HOST, { anchor: "right", gapPx: 4 });
+    const reported = ui.positionForTopLeft(placed0, HOST, previewLeft, previewTop);
+    // Store it, then repaint: the drawn top-left must be the preview place.
+    inst.render(stage, { mode: "interact", tags: startTags }, HOST, {
+      anchor: "right",
+      gapPx: 4,
+      overrides: { "sample-synthpilota": { x: reported.x, y: reported.y } },
+    });
+    const drawn1 = /data-id="sample-synthpilota"[^>]*style="left:(\d+)px;top:(\d+)px"/.exec(layer.innerHTML);
+    assert.ok(drawn1, "the widget must be drawn after the drop");
+    assert.strictEqual(Number(drawn1[1]), previewLeft, "the repaint must draw the drop place (left)");
+    assert.strictEqual(Number(drawn1[2]), previewTop, "the repaint must draw the drop place (top)");
+    // The old defect in one number: the raw pointer fraction would jump the
+    // widget by the anchor offset (nameWidth + gap) instead of keeping it.
+    const rawPointer = { x: dropClient.x / HOST.width, y: dropClient.y / HOST.height };
+    inst.render(stage, { mode: "interact", tags: startTags }, HOST, {
+      anchor: "right",
+      gapPx: 4,
+      overrides: { "sample-synthpilota": rawPointer },
+    });
+    const drawn2 = /data-id="sample-synthpilota"[^>]*style="left:(\d+)px;top:(\d+)px"/.exec(layer.innerHTML);
+    assert.ok(Number(drawn2[1]) !== previewLeft, "the raw pointer position must NOT be the stored position (the review defect)");
+    console.log("drop round trip: the widget stays at the drop place: ok");
+  }
 }
 
 console.log("# done test_hud4_interact_mode.js");
