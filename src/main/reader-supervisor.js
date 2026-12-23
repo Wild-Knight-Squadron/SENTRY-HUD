@@ -30,12 +30,15 @@ function frameFingerprint(frameBytes, width, height) {
   if (!(frameBytes instanceof Uint8Array) || frameBytes.length === 0) return "";
   const step = Math.max(3, Math.floor(frameBytes.length / 4096) * 3);
   const hash = crypto.createHash("sha256");
+  const sample = new Uint8Array(Math.ceil(frameBytes.length / step));
+  let n = 0;
   for (let i = 0; i < frameBytes.length; i += step) {
-    hash.update(frameBytes[i]);
+    sample[n++] = frameBytes[i];
   }
+  hash.update(sample.subarray(0, n));
   // Fold in the dimensions: a resize with an identical picture must count
   // as a change (the overlay must re-place the window).
-  hash.update(String(width) + "x" + String(height));
+  hash.update(Buffer.from(String(width) + "x" + String(height), "utf8"));
   return hash.digest("hex");
 }
 
