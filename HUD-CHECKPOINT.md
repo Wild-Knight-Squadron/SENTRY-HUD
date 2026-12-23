@@ -3,86 +3,77 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-- HESK ticket: 1413 ([HUD-2] IRIS name reader and Star Citizen window capture)
-- Branch: overlay-dev/t1413-hud-2-iris-reader
+- HESK ticket: 1414 ([HUD-3] contacts widgets (name tags) and public citizen lookup)
+- Branch: overlay-dev/t1414-hud-3-contacts-widgets
+- Base: overlay-dev/t1413-hud-2-iris-reader (139badf)
 - Head SHA: (see `git log -1 --format=%h`)
-- Status: IN PROGRESS (checkpoint push, work continuing this run)
-- Last completed step: all HUD-2 code committed on this branch:
-  (1) provenance docs (docs/SHARED-FILES.md, aea40ce);
-  (2) capture policy src/main/capture-policy.js (736444b);
-  (3) IRIS models + Rust source + build.sh + hash gate
-  scripts/test_hud2_models_hashes.js (060fc80);
-  (4) IRIS JS glue src/renderer/iris-reader/ (confirm.js, name-rules.js,
-  rates.js, plate-color.js, iris-reader.js, iris-worker.js) + main-process
-  reader supervisor src/main/reader-supervisor.js (30f1985);
-  (5) unit tests test_hud2_capture_policy.js, test_hud2_confirm_rules.js,
-  test_hud2_reader_supervisor.js (c29b4a0);
-  (6) model SHA-256 hashes recorded in NOTICE, iris.wasm + cargo target
-  git-ignored, checkpoint updated (57fe73a);
-  (7) reader wiring: main.js reader on/off IPC (reader:set-enabled,
-  reader:state), syncReaderState applying the capture policy (idle stops
-  and unloads, waiting/fullscreen pause, capturing starts rounds),
-  readerRound feeding the supervisor and pushing tags to the overlay
-  window; overlay renderer draws confirmed tags over the hud:tags preload
-  bridge (239c263); new test scripts/test_hud2_reader_wiring.js.
-- Next step: final checkpoint + hand-back. The remaining piece that needs a
-  developer with a Rust toolchain is the real frame capture: desktopCapturer
-  grab of the Star Citizen window source -> iris.wasm detect_and_read ->
-  supervisor round. The round driver currently feeds the supervisor with no
-  frame (the pause path) until iris.wasm exists; the policy, supervisor,
-  confirmation rules, overlay output and tests are all real and green.
-- Tests run and results: `node scripts/run-unit-tests.js` -> 7 passed,
-  0 failed (7 files) at 239c263 (2026-12-23 run).
+- Status: COMPLETE for this hand-in (all work committed and pushed)
+- Last completed step: all HUD-3 work committed on this branch:
+  (1) WIP checkpoint of the interrupted run (aeb4d53): public citizen lookup
+  client src/main/citizen-lookup.js (pacing ~1 req/s, LRU+TTL cache, stub
+  re-check floor 15-30 s, 404/429/503/network handling, injected fetch),
+  settings model src/main/contacts-settings.js (fields catalog + 8 anchors +
+  stacked/inline + gap, documented reputation/tags extension point), persisted
+  store src/main/settings-store.js, field mapper src/renderer/citizen-fields.js,
+  field picker src/renderer/contacts-widget-picker.js + settings-preload.js +
+  settings.html section, main.js enrichment wiring (widget-settings:get/set/
+  reset + widget-field-catalog IPC, lookup cache reset on reader off),
+  overlay module name-tag look (packages/sentry-overlay-ui CSS with bundled
+  OFL Share Tech Mono + Rajdhani Medium, cyan plates, glow, 120 ms fade-in,
+  anchor/layout/gap placement) + bundled fonts + tests
+  test_hud3_citizen_lookup/fields/contacts_settings/settings_store/overlay_layout/
+  font_assets;
+  (2) finish fixes (23a39a9): stored-data-only lookups (scrape: false on the
+  main-process client - basic public lookups must not trigger live RSI
+  checks), one-lookup-at-a-time enrichment so the pacing floor holds with
+  several tags, and the t1413 reader-wiring vm test seeded with the new
+  lookupClients module-scope binding.
+- Next step: none for this ticket. NAVCOM-Manager opens the draft PR from
+  base 139badf...this branch head and runs the Windows checks. Later series
+  steps branch from this head.
+- Tests run and results: `node scripts/run-unit-tests.js` -> 13 passed,
+  0 failed (13 files) at 23a39a9 (2026-12-23 run).
 - Open questions: none.
-- UNVERIFIED: the wasm build (no Rust toolchain on this host; build.sh is
-  committed and must be run by a developer with rustup + the
-  wasm32-unknown-unknown target); Windows behavior; real in-game overlay
-  with live Star Citizen; real desktop-capturer window sources on Linux
-  (this host has no X display).
+- UNVERIFIED: real API traffic against the live public endpoint (the client
+  is tested with mocked responses only; the endpoint path and scrape=false
+  option were checked against the public OpenAPI spec); Windows behavior;
+  real in-game overlay rendering with live Star Citizen; the overlay module's
+  visual look in a real browser (layout math is unit-tested, pixels are not).
 - Commit state: complete for this hand-in (all work committed and pushed)
 
 ## Work log
 
-### 2026-12-23 00:03 UTC - Run started (runs 1-2, ended without a result)
+### 2026-12-23 10:18 UTC - Resume run started (run 2; run 1 ended without a hand-back)
 
-- Branch overlay-dev/t1413-hud-2-iris-reader created from overlay-dev/t1412-hud-1-scaffold (1a51b8f).
-- Ticket read: HUD-2 goal is to port/copy the IRIS WebAssembly reader and model files into SENTRY-HUD, capture only the Star Citizen window, confirm names with Overlay's rules, and output to the overlay module interface.
-- Reference code reviewed: SENTRY-Overlay-Source native/iris-wasm/, src/renderer/iris-reader/, game-window.js, ocr.js capture paths.
-- docs/SHARED-FILES.md created with origin repo/commit/path provenance table.
+- Run 1 had left the branch overlay-dev/t1414-hud-3-contacts-widgets with
+  uncommitted WIP in the local SENTRY-HUD clone (the ticket branch did not
+  exist on origin yet). Resumed from that WIP instead of restarting.
+- Committed the WIP as-is (aeb4d53, 32 files) and pushed the branch so the
+  work survived this run.
+- Full suite at aeb4d53: 12 passed, 1 failed - test_hud2_reader_wiring.js
+  broke because the HUD-3 WIP added a `lookupClients` reference inside
+  unloadReader, which the t1413 vm-slice test does not seed. Seeded the
+  sandbox with an empty Map (the reset loop is a no-op over nothing);
+  suite green at that point: 13 passed, 0 failed.
+- Verified the lookup endpoint against the public OpenAPI spec
+  (GET /api/v1/citizens/{handle}, scrape boolean = DB/cache-only option).
+- Two finish fixes on top (23a39a9):
+  - the main-process lookup client now passes scrape: false (stored-data-only,
+    per the ticket's "basic public lookups must not depend on public
+    reputation being live" and the no-live-RSI-checks intent);
+  - enrichment runs lookups one at a time so the client's ~1 req/s pacing
+    floor holds with several tags in one round.
+- Full suite at 23a39a9: 13 passed, 0 failed.
 
-### 2026-12-23 00:37-02:03 UTC - Run 2 work (pushed before the run ended)
+### 2026-12-23 (earlier, run 1) - WIP built (committed this run as aeb4d53)
 
-- aea40ce: docs/SHARED-FILES.md + checkpoint.
-- 736444b: src/main/capture-policy.js (game-window-only capture, fullscreen
-  notice, waiting/pause decisions, backoff).
-- 060fc80: native/iris-wasm/ (models finder-R9f + reader-B2-x1 with
-  calibrations and MODELS.md, Rust source, Cargo files, build.sh) +
-  scripts/test_hud2_models_hashes.js (byte-for-byte hash gate).
-- 30f1985: src/renderer/iris-reader/ glue (confirm.js, name-rules.js,
-  rates.js, plate-color.js, iris-reader.js, iris-worker.js) +
-  src/main/reader-supervisor.js (fingerprint backoff, confirmation feed,
-  overlay tag mapping {id, display, x, y} fractions).
-- c29b4a0: unit tests for the capture policy, confirm/name rules and the
-  supervisor round logic; small supervisor fix.
-- Suite green at c29b4a0: 6 passed, 0 failed.
-
-### 2026-12-23 04:36 UTC - Run 3 started (this run)
-
-- Resumed from c29b4a0 (branch head on origin), read this file, continued
-  from "Next step".
-- Verified suite green at c29b4a0 again (6 passed, 0 failed).
-- 57fe73a: NOTICE now records the four model SHA-256 hashes (matching
-  MODELS.md and SENTRY Overlay's NOTICE); .gitignore covers the built
-  iris.wasm artifact and native/iris-wasm/target; checkpoint updated.
-- 239c263: reader wiring. main.js: readerEnabled/readerTimer/readerUnloaded
-  state, supervisor instance, pushTagsToOverlay/unloadReader/readerRound/
-  startReaderRounds/stopReaderRounds/syncReaderState, ipcMain handlers
-  reader:set-enabled + reader:state, overlay window preload
-  (src/preload/overlay-preload.js, only sentryHud.onTags on hud:tags).
-  overlay.js draws confirmed tags {id, display, x, y} fractions through the
-  bridge and drops junk payloads. New test scripts/test_hud2_reader_wiring.js
-  (overlay payload handling, narrow bridge, main.js wiring seams via vm
-  slice). Suite 7 passed, 0 failed.
-- UNVERIFIED: real desktop-capturer frame grab + wasm read (needs the Rust
-  toolchain to build iris.wasm; the round driver feeds the supervisor with
-  no frame - the pause path - until the artifact exists).
+- Public citizen lookup client (pure, injected fetch): pacing floor, cache,
+  stub re-check, 404/429/503/network handling.
+- Settings model + persisted store + field picker UI + preload bridge.
+- Main-process wiring: IPC handlers, enrichment of reader tags, broadcast of
+  widget settings to the overlay window.
+- Overlay module: name-tag look with bundled OFL fonts (Share Tech Mono +
+  Rajdhani Medium, genuine google/fonts TTFs), anchor/layout/gap placement,
+  info block right-of-name with left fallback.
+- Six new test files (citizen lookup, citizen fields, contacts settings,
+  settings store, overlay layout, font assets).
