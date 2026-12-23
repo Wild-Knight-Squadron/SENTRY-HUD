@@ -1,3 +1,8 @@
 node_modules/
 dist/
 *.log
+
+# IRIS reader wasm build artifact (native/iris-wasm/build.sh output).
+# The models are committed; the compiled module is built locally.
+src/renderer/iris-reader/iris.wasm
+native/iris-wasm/target/

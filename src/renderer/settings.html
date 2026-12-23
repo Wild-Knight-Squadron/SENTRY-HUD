@@ -20,10 +20,19 @@
       </ul>
     </section>
     <section>
+      <h2>Name reader</h2>
+      <p id="reader-status" role="status">Reader state unknown.</p>
+      <p id="reader-notice" class="notice" role="alert" hidden></p>
+    </section>
+    <section>
       <h2>Mode</h2>
       <p>The in-game overlay is click-through in play mode. Interact mode is
         added in a later step; until then the overlay always ignores the mouse.</p>
     </section>
   </main>
+  <!-- Loaded after #reader-status / #reader-notice exist so the script
+       finds them at load time; settings.js also defers to
+       DOMContentLoaded when they are still missing. -->
+  <script src="settings.js"></script>
 </body>
 </html>

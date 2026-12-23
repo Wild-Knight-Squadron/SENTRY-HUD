@@ -31,3 +31,14 @@ h2 {
 li {
   margin: 6px 0;
 }
+.notice {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid #d97706;
+  border-radius: 6px;
+  background: #2a1a06;
+  color: #ffd9a0;
+}
+#reader-status {
+  color: #9fc6d4;
+}
