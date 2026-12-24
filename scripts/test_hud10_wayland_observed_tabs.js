@@ -958,10 +958,242 @@ async function testGoneProofIsOneWay() {
   console.log("HUD-13 gone proof is one-way (reader-off cannot resurrect a leftover process): ok");
 }
 
+// 9. SENTRY-HUD-Source#19: the restart case. A gone proof left behind by a
+// game that has FULLY exited must not stick to the next launch: the follow
+// poll clears the proof the moment the Star Citizen process itself is gone,
+// so a later launch is judged by fresh evidence instead of a stale proof.
+// A leftover process with no game window keeps the proof (the reader-off
+// path must not show the overlay again), and the check is a process check
+// only - never a capture listing, never a new prompt (issue #9).
+async function testRestartAfterFullExit() {
+  const root = path.join(__dirname, "..");
+  const vis = require(path.join(root, "src", "main", "overlay-visibility.js"));
+  const captureLib = require(path.join(root, "src", "main", "capture-round.js"));
+  const capturePolicy = require(path.join(root, "src", "main", "capture-policy.js"));
+  const policy = require(path.join(root, "src", "main", "window-policy.js"));
+  const vm = require("vm");
+  const mainSrc = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
+
+  // Source gates: the process-exit check must exist and must never list or
+  // open a capture (no repeating ScreenCast prompt).
+  assert.ok(mainSrc.includes("function checkGameProcessExited()"),
+    "the full-exit process check must exist (issue #19)");
+  const checkStart = mainSrc.indexOf("function checkGameProcessExited() {");
+  const checkEnd = mainSrc.indexOf("function findGameWindow() {");
+  assert.ok(checkStart > 0 && checkEnd > checkStart, "the process-exit check block must be found");
+  const checkBlock = mainSrc.slice(checkStart, checkEnd)
+    .split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+  assert.ok(!checkBlock.includes("getSources"), "the process-exit check must never call getSources");
+  assert.ok(!checkBlock.includes("desktopCapturer"), "the process-exit check must never touch desktopCapturer");
+  assert.ok(!checkBlock.includes("captureLib"), "the process-exit check must never touch the capture library");
+  assert.ok(checkBlock.includes("findStarCitizenInProc()"),
+    "the Linux branch of the process-exit check must reuse the /proc scan");
+  assert.ok(checkBlock.includes("tasklist"),
+    "the Windows branch of the process-exit check must use the tasklist image-name check");
+
+  const frameBytes = new Uint8Array(32 * 24 * 3);
+  for (let i = 0; i < frameBytes.length; i++) frameBytes[i] = (i * 11) & 0xff;
+  const procRow = { id: "wayland-proc", via: "proc-wayland", x: 0, y: 0, width: 1920, height: 1080 };
+
+  // Sandbox driving the REAL capture + syncOverlay blocks (same construction
+  // as the other issue #13 sandboxes), plus an injectable process check so
+  // the test never reads /proc or runs tasklist.
+  function makeRestartSandbox(opts) {
+    const o = opts || {};
+    let grabCalls = 0;
+    let getSourcesCalls = 0;
+    const shown = [];
+    const sandbox = {
+      captureLib,
+      capturePolicy,
+      overlayVisibility: vis,
+      policy,
+      MODE_PLAY: policy.MODE_PLAY,
+      MODE_INTERACT: policy.MODE_INTERACT,
+      gameFound: false,
+      gameDetectedVia: "",
+      gameOnScreenFlag: false,
+      gameWindowLiveAt: 0,
+      captureStreamLive: false,
+      captureStreamGone: o.gone === true,
+      gameProcessExitedSinceGone: false,
+      lastProcessExitCheckAt: 0,
+      gameProcessExitChecker: o.processExited === undefined ? null : () => o.processExited,
+      readerSourceId: o.readerSourceId === undefined ? null : o.readerSourceId,
+      readerRoundInFlight: false,
+      readerTimer: null,
+      readerEnabled: o.readerEnabled === undefined ? false : o.readerEnabled,
+      readerRound: () => {},
+      readerSupervisor: {
+        frameFingerprint: () => "",
+        round: () => ({ delayMs: 0, tags: [] }),
+      },
+      IS_WAYLAND: true,
+      waylandPromptBlocked: o.promptBlocked === true,
+      readerCaptureNotice: null,
+      pushReaderState: () => {},
+      supervisor: null,
+      hudMode: policy.MODE_PLAY,
+      keepOverlayVisible: false,
+      rememberedWindow: null,
+      settingsStore: null,
+      windowMemory: require(path.join(root, "src", "main", "window-memory.js")),
+      lastGameRow: null,
+      lastGameRect: null,
+      overlayVisible: () => true,
+      overlayBoundsForGameRect: () => null,
+      primaryDisplayArea: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+      pushOverlayStatus: () => {},
+      refreshReaderFactsAndSync: () => {},
+      controlWindow: null,
+      overlayIgnoreMouseOptions: policy.overlayIgnoreMouseOptions,
+      normalizeMode: policy.normalizeMode,
+      overlayWindow: {
+        isDestroyed: () => false,
+        isVisible: () => shown.length > 0,
+        setFocusable: () => {},
+        setIgnoreMouseEvents: () => {},
+        setBounds: () => {},
+        focus: () => {},
+        show() { shown.push("show"); },
+        showInactive() { shown.push("showInactive"); },
+        hide() { shown.length = 0; },
+        webContents: { send: () => {} },
+      },
+      findGameWindow: async () => (o.row === undefined ? procRow : o.row),
+      defaultGrabSourceFrame: null,
+      desktopCapturer: null,
+      path,
+      fs,
+      __dirname: path.join(root, "src", "main"),
+      requireIrisReaderModule: () => require(path.join(root, "src", "renderer", "iris-reader", "iris-reader.js")),
+      IRIS_WASM_PATH: path.join(root, "src", "renderer", "iris-reader", "iris.wasm"),
+      captureDeps: {
+        desktopCapturer: {
+          getSources: async () => {
+            getSourcesCalls += 1;
+            return [{ id: "window:9", name: "Star Citizen", display_id: "1" }];
+          },
+        },
+        grabSourceFrame: async ({ sourceId }) => {
+          grabCalls += 1;
+          assert.ok(sourceId === "window:9" || sourceId === "window:portal:0",
+            "the grab must use the matched window id or the Wayland portal sentinel");
+          return { bytes: frameBytes, width: 32, height: 24 };
+        },
+        irisReader: null,
+      },
+      Date,
+      Promise,
+      Math,
+      JSON,
+      console,
+    };
+    vm.createContext(sandbox);
+    const captureStart = mainSrc.indexOf("// --- real window capture (HUD-2 correction) ---");
+    const captureEnd = mainSrc.indexOf("function stopReaderRounds()");
+    assert.ok(captureStart > 0 && captureEnd > captureStart, "capture block must be found in main.js");
+    vm.runInContext(mainSrc.slice(captureStart, captureEnd), sandbox);
+    // The process-exit check block (issue #19) runs inside the sandbox too:
+    // the injected checker seam is a module-scope binding of main.js, so the
+    // real function (with its seam) is what the poll must call.
+    vm.runInContext(mainSrc.slice(checkStart, checkEnd), sandbox);
+    vm.runInContext(mainSrc.slice(mainSrc.indexOf("function syncOverlay() {"), mainSrc.indexOf("function startFollowing()")), sandbox);
+    vm.runInContext(
+      "this.syncOverlay = syncOverlay;" +
+      "this.readerCaptureRound = readerCaptureRound;" +
+      "this.__getLive = () => gameWindowLiveAt;" +
+      "this.__streamLive = () => captureStreamLive;" +
+      "this.__streamGone = () => captureStreamGone;" +
+      "this.__setStreamGone = (v) => { captureStreamGone = Boolean(v); if (captureStreamGone) { captureStreamLive = false; gameWindowLiveAt = 0; } };" +
+      "this.__getChecker = () => gameProcessExitChecker;" +
+      "this.__deps = captureDeps;",
+      sandbox);
+    sandbox.__deps.grabSourceFrame = sandbox.captureDeps.grabSourceFrame;
+    sandbox.__deps.desktopCapturer = sandbox.captureDeps.desktopCapturer;
+    const fakeOverlay = sandbox.overlayWindow;
+    const origShow = fakeOverlay.show;
+    const origShowInactive = fakeOverlay.showInactive;
+    sandbox.__shownCount = 0;
+    fakeOverlay.show = function () { sandbox.__shownCount += 1; origShow.call(this); };
+    fakeOverlay.showInactive = function () { sandbox.__shownCount += 1; origShowInactive.call(this); };
+    sandbox.__grabCalls = () => grabCalls;
+    sandbox.__getSourcesCalls = () => getSourcesCalls;
+    sandbox.__o = o;
+    return sandbox;
+  }
+
+  // (1) RESTART WITH THE READER OFF: the game was captured, the stream ended
+  // (gone proof), the game FULLY exited (no row, process gone) -> the poll
+  // clears the proof. Star Citizen starts again and the process-only row is
+  // found while the reader is STILL off: the no-evidence trade-off applies
+  // (a possibly-running game is never hidden) and the overlay shows again -
+  // without any getSources call or new capture (no repeating prompt).
+  const restart = makeRestartSandbox({ readerEnabled: false, readerSourceId: null, processExited: true });
+  restart.__setStreamGone(true); // the ended track proved the window gone
+  restart.__o.row = null;        // the game fully exited: no row at all
+  await restart.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(restart.__streamGone(), false,
+    "a fully exited Star Citizen process must clear the gone proof (issue #19)");
+  assert.strictEqual(restart.__shownCount, 0, "with no row the overlay stays hidden after the clear");
+  const grabsBeforeRelaunch = restart.__grabCalls();
+  restart.__o.row = procRow;     // Star Citizen starts again, reader still off
+  await restart.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(restart.__shownCount >= 1,
+    "the next launch with the reader off must show the overlay again (the stale gone proof must not stick)");
+  assert.strictEqual(restart.__getSourcesCalls(), 0,
+    "the restart path must never call getSources (no repeating ScreenCast prompt)");
+  assert.strictEqual(restart.__grabCalls(), grabsBeforeRelaunch,
+    "the follow poll must never open a capture on the restart path");
+
+  // (2) LEFTOVER PROCESS: the gone proof survives the reader-off path when
+  // the process is STILL running (the issue's second done-when case). The
+  // poll finds the process-only row, the checker says the process is alive,
+  // and the proof is never cleared.
+  const leftover = makeRestartSandbox({ readerEnabled: false, readerSourceId: null, gone: true, processExited: false });
+  for (let i = 0; i < 3; i++) {
+    await leftover.syncOverlay();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.strictEqual(leftover.__streamGone(), true,
+    "a leftover StarCitizen.exe process must keep the gone proof");
+  assert.strictEqual(leftover.__shownCount, 0,
+    "a leftover process with a gone proof must stay hidden when the reader is turned off");
+  assert.strictEqual(leftover.__getSourcesCalls(), 0,
+    "the leftover check must never list capture sources");
+  assert.strictEqual(leftover.__grabCalls(), 0,
+    "the leftover check must never start a capture");
+
+  // (3) RESTART WITH THE READER ON: the proof clears on full exit, and the
+  // next launch's first reader round re-acquires and grabs (a fresh
+  // approval) and shows the overlay again - one listing for the round, no
+  // poll-driven prompt.
+  const readerOn = makeRestartSandbox({ readerEnabled: true, readerSourceId: null, processExited: true });
+  readerOn.__setStreamGone(true);
+  readerOn.__o.row = null;
+  await readerOn.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(readerOn.__streamGone(), false,
+    "a fully exited process must clear the gone proof with the reader on too");
+  readerOn.__o.row = procRow;
+  await readerOn.readerCaptureRound();
+  assert.strictEqual(readerOn.__streamGone(), false, "the fresh round must not re-set the gone proof");
+  assert.ok(readerOn.__grabCalls() >= 1, "the next launch must be able to grab again after the proof cleared");
+  await readerOn.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(readerOn.__shownCount >= 1, "the next launch with the reader on must show the overlay again");
+  console.log("SENTRY-HUD-Source#19 restart after full exit clears the gone proof (leftover keeps it): ok");
+}
+
 (async () => {
   await testFollowPollNeverProbes();
   await testCaptureEndedReportCleanups();
   await testGoneProofIsOneWay();
+  await testRestartAfterFullExit();
   console.log("# done test_hud10_wayland_observed_tabs.js");
 })().catch((err) => {
   console.error(err);
