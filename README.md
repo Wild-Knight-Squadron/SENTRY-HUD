@@ -13,18 +13,18 @@ Get the newest development release from the [Releases page](https://github.com/W
 - `sentry-hud-<version>-win-x64.zip` for Windows
 - `SHA256SUMS`, to check your download
 
-The steps below use 0.1.3 as the example. If you downloaded a newer version, use its file names instead. Please close any older copies of SENTRY HUD before you start a new one.
+The steps below use 0.1.4 as the example. If you downloaded a newer version, use its file names instead. Please close any older copies of SENTRY HUD before you start a new one.
 
 ### Linux
 
 1. Download the `.AppImage` file and `SHA256SUMS` into the same folder.
 2. Open a terminal in that folder and make the file runnable:
    ```bash
-   chmod +x sentry-hud-0.1.3-linux-x64.AppImage
+   chmod +x sentry-hud-0.1.4-linux-x64.AppImage
    ```
 3. Start it:
    ```bash
-   ./sentry-hud-0.1.3-linux-x64.AppImage
+   ./sentry-hud-0.1.4-linux-x64.AppImage
    ```
 
 ### Windows
@@ -50,11 +50,17 @@ Each file you downloaded should say `OK`. If you only downloaded one of the two 
 On Windows, open PowerShell in the download folder:
 
 ```powershell
-Get-FileHash .\sentry-hud-0.1.3-win-x64.zip -Algorithm SHA256
+Get-FileHash .\sentry-hud-0.1.4-win-x64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS
 ```
 
 The hash from the first command should match the line for your file in `SHA256SUMS`.
+
+## Tray icon
+
+Each running copy of SENTRY HUD puts an icon in the system tray, on Linux and on Windows. Hold the mouse over it to see which version that copy is, for example "SENTRY HUD 0.1.4". This makes an older copy left running in the background easy to spot. Right-click the icon for a menu with **Show control window** (brings that copy's control window back) and **Quit SENTRY HUD** with its version (closes only that copy). A left click also shows the control window.
+
+On KDE Plasma, a new tray icon may be placed under the hidden-icons arrow of the system tray. If the tray icon can't be created, SENTRY HUD still starts. Copies from 0.1.2 and earlier don't show a tray icon.
 
 ## Signing in with NAVCOM ID (optional)
 
@@ -78,6 +84,10 @@ If you use Check for updates, SENTRY HUD asks GitHub for the list of releases.
 SENTRY HUD does not read Star Citizen telemetry, does not inject into the game and does not read game memory.
 
 How SENTRY handles data on its servers is described in the [SENTRY privacy policy](https://sentry.wildknightsquadron.com/privacy.html). For privacy questions, contact privacy@navcom.ai. SENTRY is provided by NAVCOM / SENTRY, operated by the NAVCOM team.
+
+## More about using SENTRY HUD
+
+The [usage guide](docs/USAGE.md) explains play mode and interact mode (Ctrl+Shift+S), name tags and contacts widgets, citizen and organization lookups, reputation reports, and filtered contact lists.
 
 ## Getting help
 
