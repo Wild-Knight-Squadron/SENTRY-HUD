@@ -8,6 +8,15 @@ the version numbers follow the SENTRY Overlay release line.
 
 ### Fixed
 
+- **Ctrl+Shift+S interact-mode shortcut on Wayland (issue #3).** A crashed HUD
+  copy no longer leaves its Wayland shortcut helper running while it holds
+  the Ctrl+Shift+S binding, and a fresh HUD start is not left without its
+  own helper. The helper now exits as soon as the HUD process that started
+  it dies (by any means, including a crash), so the binding frees up for the
+  next HUD run. If the helper exits before it could bind the shortcut, the
+  running HUD restarts it a bounded number of times and reports the failure
+  in the Overview tab. The helper also exits when the session bus
+  disconnects instead of sitting around holding a dead session.
 - **Filtered contact list Remove button.** Clicking Remove on a filter row now removes that row. The button previously had no effect.
 - **Name reader missed readable nameplates.** The reader now reads each
   nameplate separately, so player handles such as RADIOACTIVE_RAT and

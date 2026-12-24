@@ -106,6 +106,7 @@ let shortcutPortalBound = false;
 let shortcutPortalTrigger = "";
 let shortcutX11Registered = false;
 let shortcutX11InUse = false;
+let shortcutHelperError = "";
 let fallOffRefreshTimer = null;
 // Tray icon for this instance (kept referenced so it is not garbage collected).
 let trayIcon = null;
@@ -154,6 +155,7 @@ function overlayStatusPayload() {
       x11Registered: shortcutX11Registered,
       x11InUse: shortcutX11InUse,
       isWayland: IS_WAYLAND,
+      helperError: shortcutHelperError,
     }),
   };
 }
@@ -2304,6 +2306,7 @@ app.whenReady().then(() => {
       onStatus: (st) => {
         shortcutPortalBound = Boolean(st && st.ok);
         shortcutPortalTrigger = st && st.trigger ? String(st.trigger) : "";
+        shortcutHelperError = st && !st.ok && st.error ? String(st.error) : "";
         pushOverlayStatus();
       },
     });
