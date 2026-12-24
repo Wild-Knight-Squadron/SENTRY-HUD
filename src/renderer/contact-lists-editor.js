@@ -319,7 +319,7 @@
     const showBox = document.createElement("input");
     showBox.type = "checkbox";
     showBox.checked = list.show === true;
-    showBox.addEventListener("change", () => { list.show = showBox.checked; });
+    showBox.addEventListener("change", () => { list.show = showBox.checked; render(); });
     showRow.appendChild(showBox);
     const showText = document.createElement("span");
     showText.textContent = " Show this list in the overlay";

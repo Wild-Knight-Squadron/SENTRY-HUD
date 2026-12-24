@@ -67,7 +67,7 @@ const publicSearchModule = require("./public-search");
 const pkg = require("../../package.json");
 
 const FOLLOW_POLL_MS = 1500;
-const READER_POLL_MS = 250;
+const READER_POLL_MS = 1000;
 // The overlay window's title, as reported by wmctrl/xprop. The overlay is
 // always-on-top over the game window by design, so it is ignored when
 // deciding whether the game window is in front.
@@ -233,6 +233,8 @@ function createOverlayWindow() {
   overlayWindow.webContents.once("did-finish-load", () => {
     applyMode(hudMode);
     broadcastWidgetSettings();
+    pushContactListsToOverlay();
+    refreshContactLists().catch(() => { /* best effort on startup */ });
     pushLookupAccount();
     if (gameFound || hudMode === MODE_INTERACT || keepOverlayVisible) {
       if (typeof overlayWindow.showInactive === "function" && hudMode !== MODE_INTERACT) {
@@ -1038,7 +1040,19 @@ async function defaultGrabSourceFrame(opts) {
     if (!win) return null;
     const keepAlive = o.keepAlive !== false;
     const raw = await win.webContents.executeJavaScript(
-      "window.__sentryGrabFrame(" + JSON.stringify(sourceId) + "," + JSON.stringify({ keepAlive }) + ")", true);
+      "window.__sentryGrabFrame(" + JSON.stringify(sourceId) + "," + JSON.stringify({ keepAlive, binary: true }) + ")", true);
+    if (!raw) return null;
+    if (typeof raw === "object" && raw.bytes) {
+      const width = Number(raw.width);
+      const height = Number(raw.height);
+      if (!Number.isFinite(width) || width <= 0) return null;
+      if (!Number.isFinite(height) || height <= 0) return null;
+      const bytes = raw.bytes instanceof Uint8Array
+        ? raw.bytes
+        : new Uint8Array(raw.bytes.buffer || raw.bytes);
+      if (bytes.length !== width * height * 3) return null;
+      return { bytes, width, height };
+    }
     if (typeof raw !== "string" || raw === "") return null;
     const parsed = JSON.parse(raw);
     const width = Number(parsed && parsed.width);
@@ -1081,6 +1095,88 @@ function ensureIrisReader() {
     } catch (err) { hasWasm = false; }
   }
   if (!hasWasm) return null;
+  // Prefer a dedicated Node worker_threads Worker so full-frame WASM
+  // inference never blocks the Electron main process / control window.
+  // Unit-test VM sandboxes without require() fall back cleanly to the
+  // in-process IrisReader module below.
+  if (typeof require === "function") {
+    try {
+      const { Worker } = require("worker_threads");
+      const workerScript = path.join(__dirname, "iris-worker-thread.js");
+      if (typeof Worker === "function" && fs.existsSync(workerScript)) {
+        let worker = null;
+        let isLoaded = false;
+        let nextMsgId = 1;
+        const pending = new Map();
+        const rejectAll = (reason) => {
+          for (const entry of pending.values()) entry.reject(reason);
+          pending.clear();
+        };
+        const ensureWorker = () => {
+          if (worker) return worker;
+          worker = new Worker(workerScript);
+          worker.on("message", (msg) => {
+            if (!msg || typeof msg !== "object") return;
+            const entry = pending.get(msg.id);
+            if (!entry) return;
+            pending.delete(msg.id);
+            if (msg.ok) entry.resolve(msg.reply);
+            else entry.reject(new Error(msg.error || "iris-worker-thread error"));
+          });
+          worker.on("error", (err) => {
+            isLoaded = false;
+            worker = null;
+            rejectAll(err);
+          });
+          worker.on("exit", () => {
+            isLoaded = false;
+            worker = null;
+            rejectAll(new Error("iris-worker-thread exited"));
+          });
+          return worker;
+        };
+        const callWorker = (payload, transferList) => new Promise((resolve, reject) => {
+          const w = ensureWorker();
+          const id = nextMsgId++;
+          pending.set(id, { resolve, reject });
+          try {
+            w.postMessage(Object.assign({ id }, payload), transferList || []);
+          } catch (err) {
+            pending.delete(id);
+            reject(err);
+          }
+        });
+        captureDeps.irisReader = {
+          get loaded() { return isLoaded; },
+          async load() {
+            if (isLoaded) return;
+            await callWorker({ type: "load", wasmPath: wasmFile });
+            isLoaded = true;
+          },
+          async detectAndRead(bytes, width, height) {
+            if (!isLoaded) throw new Error("iris-reader: not loaded");
+            const copy = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+              ? bytes.slice()
+              : bytes.slice();
+            return callWorker(
+              { type: "readFrame", buffer: copy.buffer, width, height, windowHeight: height },
+              [copy.buffer]
+            );
+          },
+          stop() {
+            isLoaded = false;
+            if (worker) {
+              const w = worker;
+              worker = null;
+              rejectAll(new Error("iris-worker-thread stopped"));
+              try { w.terminate(); } catch { /* already stopped */ }
+            }
+          },
+        };
+        return captureDeps.irisReader;
+      }
+    } catch { /* fall back to in-process reader below */ }
+  }
   let mod = null;
   try { mod = requireIrisReaderModule(); } catch (err) { return null; }
   const Ctor = mod && mod.IrisReader;
@@ -1126,6 +1222,8 @@ function stopCaptureStream() {
     } catch { /* best effort */ }
   }
 }
+
+let lastCapturedFingerprint = "";
 
 async function readerCaptureRound() {
   const isWayland = typeof IS_WAYLAND !== "undefined" && Boolean(IS_WAYLAND);
@@ -1179,23 +1277,36 @@ async function readerCaptureRound() {
 
   let reply = null;
   if (frame) {
-    const reader = ensureIrisReader();
-    if (reader && typeof reader.load === "function" && typeof reader.detectAndRead === "function") {
-      try {
-        if (!reader.loaded) await reader.load();
-        reply = await reader.detectAndRead(frame.bytes, frame.width, frame.height);
-      } catch (err) {
-        reply = null;
+    const fp = typeof readerSupervisor !== "undefined" && typeof readerSupervisor.frameFingerprint === "function"
+      ? readerSupervisor.frameFingerprint(frame.bytes, frame.width, frame.height)
+      : "";
+    const unchanged = Boolean(fp) && fp === lastCapturedFingerprint;
+    if (!unchanged) {
+      if (fp) lastCapturedFingerprint = fp;
+      const reader = ensureIrisReader();
+      if (reader && typeof reader.load === "function" && typeof reader.detectAndRead === "function") {
+        try {
+          if (!reader.loaded) await reader.load();
+          reply = await reader.detectAndRead(frame.bytes, frame.width, frame.height);
+        } catch (err) {
+          reply = null;
+        }
       }
     }
+  } else {
+    lastCapturedFingerprint = "";
   }
   readerRound(frame ? frame.bytes : null, reply, frame ? { width: frame.width, height: frame.height } : null);
 }
 
-function startReaderRounds() {
-  if (readerTimer || !readerEnabled) return;
-  readerTimer = setInterval(() => {
-    if (readerRoundInFlight) return;
+function scheduleNextReaderRound() {
+  if (!readerEnabled || readerTimer) return;
+  const delay = Math.max(READER_POLL_MS, Number(readerDelayMs) || READER_POLL_MS);
+  const schedule = typeof setTimeout === "function" ? setTimeout : setInterval;
+  readerTimer = schedule(() => {
+    if (typeof setTimeout !== "function" && readerTimer) { clearInterval(readerTimer); }
+    readerTimer = null;
+    if (!readerEnabled || readerRoundInFlight) return;
     readerRoundInFlight = true;
     Promise.resolve()
       .then(() => readerCaptureRound())
@@ -1206,15 +1317,25 @@ function startReaderRounds() {
       })
       .then(() => {
         readerRoundInFlight = false;
+        if (readerEnabled && readerCaptureState === capturePolicy.CaptureState.Capturing) {
+          scheduleNextReaderRound();
+        }
       });
-  }, Math.max(READER_POLL_MS, readerDelayMs));
+  }, delay);
+}
+
+function startReaderRounds() {
+  if (readerTimer || readerRoundInFlight || !readerEnabled) return;
+  scheduleNextReaderRound();
 }
 
 function stopReaderRounds() {
   if (readerTimer) {
-    clearInterval(readerTimer);
+    if (typeof clearTimeout === "function") clearTimeout(readerTimer);
+    else if (typeof clearInterval === "function") clearInterval(readerTimer);
     readerTimer = null;
   }
+  lastCapturedFingerprint = "";
   stopCaptureStream();
 }
 

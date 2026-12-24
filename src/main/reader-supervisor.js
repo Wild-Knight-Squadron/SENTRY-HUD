@@ -21,6 +21,8 @@
 "use strict";
 
 const crypto = require("crypto");
+const nameRules = require("../renderer/iris-reader/name-rules.js");
+const isContactCode = typeof nameRules.isContactCode === "function" ? nameRules.isContactCode : () => false;
 
 // Fingerprint one raw RGB24 frame (the capture path hands us exactly these
 // bytes). A cheap hash of a sample of bytes keeps the check fast on 1080p
@@ -57,7 +59,7 @@ function replyToOverlayTags(reply, frameWidth, frameHeight) {
   for (const item of reply.items) {
     const it = item && typeof item === "object" ? item : {};
     const name = String(it.name == null ? "" : it.name).trim();
-    if (!name) continue;
+    if (!name || isContactCode(name)) continue;
     const x = Number(it.x);
     const y = Number(it.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
@@ -134,7 +136,7 @@ function createReaderSupervisor(deps) {
           h: Number(it.h) / Math.max(1, frameH),
           frameMs: nowMs,
         }))
-        .filter((t) => t.handle && Number.isFinite(t.x) && Number.isFinite(t.y));
+        .filter((t) => t.handle && !isContactCode(t.handle) && Number.isFinite(t.x) && Number.isFinite(t.y));
       const results = confirm.confirmFromTags(ocrTags, states, policy, nowMs);
       confirmed = results
         .filter((r) => r && r.event === "confirmed" && r.output && r.output.name)

@@ -22,6 +22,10 @@
 
 (function () {
   let active = null; // { sourceId, stream, video, track }
+  let reusableCanvas = null;
+  let reusableCtx = null;
+  let reusableW = 0;
+  let reusableH = 0;
 
   function toBase64(bytes) {
     let bin = "";
@@ -90,23 +94,28 @@
     });
   }
 
-  function grabFromVideo(video) {
+  function grabFromVideo(video, binary) {
     const width = video.videoWidth;
     const height = video.videoHeight;
     if (!Number.isFinite(width) || width <= 0) return null;
     if (!Number.isFinite(height) || height <= 0) return null;
-    const canvas = new OffscreenCanvas(width, height);
-    const ctx = canvas.getContext("2d");
+    if (!reusableCanvas || reusableW !== width || reusableH !== height) {
+      reusableCanvas = new OffscreenCanvas(width, height);
+      reusableCtx = reusableCanvas.getContext("2d", { willReadFrequently: true }) || reusableCanvas.getContext("2d");
+      reusableW = width;
+      reusableH = height;
+    }
+    const ctx = reusableCtx;
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0);
     const data = ctx.getImageData(0, 0, width, height).data;
     const bytes = new Uint8Array(width * height * 3);
-    for (let i = 0; i < bytes.length; i += 3) {
-      const j = (i / 3) * 4;
+    for (let i = 0, j = 0; i < bytes.length; i += 3, j += 4) {
       bytes[i] = data[j];
       bytes[i + 1] = data[j + 1];
       bytes[i + 2] = data[j + 2];
     }
+    if (binary) return { width, height, bytes };
     return JSON.stringify({ width, height, data: toBase64(bytes) });
   }
 
@@ -122,12 +131,13 @@
     const id = String(sourceId == null ? "" : sourceId);
     if (!id || /^screen:/i.test(id)) return null;
     const keepAlive = Boolean(opts && typeof opts === "object" && opts.keepAlive === true);
+    const binary = Boolean(opts && typeof opts === "object" && opts.binary === true);
 
     if (keepAlive && active && active.sourceId === id && isTrackLive(active.track) && active.video) {
       try {
         const ready = await waitForVideoDimensions(active.video, 300);
         if (ready) {
-          const frame = grabFromVideo(active.video);
+          const frame = grabFromVideo(active.video, binary);
           if (frame) return frame;
         }
       } catch (err) {
@@ -147,6 +157,7 @@
           mandatory: {
             chromeMediaSource: "desktop",
             chromeMediaSourceId: id,
+            maxFrameRate: 5,
           },
         },
       });
@@ -158,7 +169,7 @@
       await video.play();
       const ready = await waitForVideoDimensions(video, 600);
       if (!ready) return null;
-      const result = grabFromVideo(video);
+      const result = grabFromVideo(video, binary);
       if (!result) return null;
       if (keepAlive) {
         const entry = { sourceId: id, stream, video, track };
