@@ -9,15 +9,28 @@ run must read this file and continue from the "Next step" below, not restart.
   Citizen is not running, v0.1.3)
 - Branch: overlay-dev/p40-hud-13-overlay-visible-without-game
 - Base: origin/overlay-dev/hud-0.1.3-reader-tray at 4f8de50
-- Status: DONE pending review. Fix: new pure module
+- Status: DONE pending review (correction run done). Fix: new pure module
   src/main/overlay-visibility.js (the shared show rule + keep-visible
-  normalizer); main.js no longer shows the overlay from the did-finish-load
-  startup path, syncOverlay/applyMode route through the shared rule, a
-  minimized/withdrawn game window does not count as "game running", and the
-  keep-visible choice persists through settings-store
+  normalizer + isProcessOnlyRow); main.js no longer shows the overlay from
+  the did-finish-load startup path, syncOverlay/applyMode route through the
+  shared rule, a minimized/withdrawn game window does not count as "game
+  running", and the keep-visible choice persists through settings-store
   (setKeepOverlayVisible / KEEP_VISIBLE_KEY) and is restored at startup.
-  Regression block added to scripts/test_hud10_wayland_observed_tabs.js;
-  test_hud4_interact_mode.js sandbox seeded with the new binding.
+  Review correction (2026-12-24, review 1:31 AM CT Dec 24): the Wayland
+  process-only detection (/proc fallback) NEVER counts as game running by
+  itself - isProcessOnlyRow marks proc/proc-wayland/wayland-proc rows and
+  gameRowIsOnScreen returns false for them, so a StarCitizen.exe process
+  that exists while the game window is not on screen (booting, shutting
+  down, minimized) does not show the overlay; only interact mode or the
+  persisted keep-visible option may. applyMode's play-mode branch now reads
+  the new gameOnScreenFlag (the real on-screen verdict) instead of the raw
+  gameFound, closing the second show path.
+- Regression: scripts/test_hud10_wayland_observed_tabs.js block 2b (the
+  process-only row never counts as on screen; the full show rule for the
+  process-only case) and block 5 (behavioral vm test of the real applyMode
+  block: process exists but not on screen -> never shown; keep-visible ->
+  shown; real on-screen window -> shown). Both proven red on the pre-fix
+  code. test_hud4_interact_mode.js sandbox seeded with gameOnScreenFlag.
 - Suite: 24 passed, 1 failed (test_hud12_reader_plates_and_perf.js blank
   frame; reproduces on the untouched base 4f8de50 - pre-existing, not this
   ticket).
@@ -58,6 +71,30 @@ run must read this file and continue from the "Next step" below, not restart.
 - Commit state: step 1 committed; checkpoint pushed with it.
 
 ## Work log
+
+### 2026-12-24 - HUD-13 review correction: process-only detection (GitHub issue 13)
+
+- Review (1:31 AM CT Dec 24) failed the hand-in: on KDE Wayland the window
+  list cannot see the game window, so the HUD treated any StarCitizen.exe
+  process as "game running"; that process-only detection was never marked
+  hidden and the branch test treated it as the game running.
+- Fix: overlay-visibility.js gains isProcessOnlyRow (via "proc"/
+  "proc-wayland" or the "wayland-proc" marker id) and gameRowIsOnScreen
+  now returns false for those rows - a process existing is not proof the
+  game window is on screen, so the overlay shows for it only when interact
+  mode or the persisted keep-visible option is on.
+- Second show path closed: applyMode's play-mode branch read the raw
+  gameFound (true for a process-only row); it now reads the new
+  gameOnScreenFlag, which syncOverlay sets from the shared rule every poll.
+- Tests: test_hud10 block 2b (pure rule for the process-only case) and
+  block 5 (behavioral vm test of the REAL applyMode block: found-but-not-on-
+  screen -> never shown, keep-visible -> shown, real window -> shown, plus a
+  source gate that the play-mode branch no longer reads gameFound). Both
+  proven red on the pre-fix code (behavioral assertion failed with 1 !== 0
+  on the old applyMode). test_hud4_interact_mode.js sandbox seeded with
+  gameOnScreenFlag.
+- Suite: 24 passed, 1 failed (the pre-existing test_hud12 blank-frame
+  failure, reproduces on base 4f8de50).
 
 ### 2026-12-23 - HUD-9 step 4: Linux AppImage build (GitHub issue 1)
 
