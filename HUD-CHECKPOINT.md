@@ -37,6 +37,27 @@ run must read this file and continue from the "Next step" below, not restart.
 
 ## Work log
 
+### 2026-12-24 - Issue #14: lookup field keyboard focus (branch overlay-dev/p40-hud-14-lookup-field-focus, head 0d0be79)
+
+- Root cause: overlay window created focusable:false; entering interact
+  mode from the control window leaves keyboard focus with the clicked
+  window on KDE Plasma Wayland, so in-page focus on the lookup field
+  (lk-query) never receives typing.
+- overlay.js: openLookupPanel() (extracted from openLookup()) focuses
+  the field then calls requestOverlayKeyboard() (typeof-guarded, no-op
+  outside interact mode); a pointerdown listener on the open panel
+  re-focuses the field and requests keyboard focus.
+- overlay-preload.js: requestOverlayKeyboard bridge -> hud:overlay-keyboard.
+- main.js: hud:overlay-keyboard handler refuses outside interact mode;
+  in interact mode schedules a deferred 250ms take (show + focus +
+  setFocusable(true)) that re-checks the mode at fire time.
+- test_hud14_lookup_field_focus.js: 4 blocks (renderer open, renderer
+  play-mode guard, main handler interact-only, preload bridge). Proven
+  to fail when the fix calls are removed. Suite 25/26 (the 1 failure,
+  test_hud12 blank frame, reproduces on untouched base 4f8de50).
+- Not verified: real Wayland/KDE session, clicking directly in the
+  field, Ctrl+Shift+S entry path.
+
 ### 2026-12-23 - HUD-9 step 4: Linux AppImage build (GitHub issue 1)
 
 - npm run pack:linux with the final config produced
