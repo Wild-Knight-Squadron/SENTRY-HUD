@@ -158,6 +158,7 @@ const root = path.join(__dirname, "..");
     // Issue #16: the round block reads these module-scope bindings.
     rememberedWindow: null,
     settingsStore: null,
+    windowMemory: require(path.join(root, "src", "main", "window-memory.js")),
     readerFullscreenNotice: null,
     readerCaptureState: "idle",
     lastTags: [],
