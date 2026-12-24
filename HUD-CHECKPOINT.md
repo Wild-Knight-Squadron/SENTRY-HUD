@@ -9,59 +9,96 @@ run must read this file and continue from the "Next step" below, not restart.
 - Base: origin/overlay-dev/hud-0.1.3-reader-tray at 4f8de50 (per the
   dispatch note; main holds only the README).
 - Head SHA: see git log (checkpoint commits follow each step).
-- Status: DONE pending review.
-- Last completed step: the fix + regression test (commits 8824e48 fix,
-  0034dc1 test-sandbox seeds).
-- What changed:
-  - src/main/window-memory.js (new, pure): the remembered window pick is a
-    match key only ({ name, id, rememberedAt }); garbage -> null; a
-    screen: id can never be stored or matched; findMatchedSource prefers
-    the remembered id among CURRENT sources, falls back to the name match,
-    never returns a whole-desktop row.
-  - src/main/settings-store.js: rememberedWindow block
-    (loadRememberedWindow / saveRememberedWindow / clearRememberedWindow;
-    load() normalizes it; garbage falls back to null).
-  - src/main/main.js: initSettingsStore restores the pick at startup;
-    readerCaptureRound makes ONE source listing per round and matches the
-    remembered pick against it first (restoreRememberedWindow), falling
-    back to the policy chooser on the SAME listing; every pick is
-    re-remembered (rememberWindowPick, persisted); a refused/cancelled
-    listing clears the saved pick (the desktop no longer grants it) and
-    the waylandPromptBlocked guard still stops the loop; stopCaptureStream
-    also clears the capture-host denial memory (explicit retry re-arms).
-  - src/renderer/capture-host.js: denial memory - a refused getUserMedia
-    marks the source denied so later rounds do not re-open the chooser
-    (one chooser per approval epoch, never a prompt loop after a cancel);
-    __sentryClearDenial re-arms after an explicit stop/retry; a fresh
-    approval clears the denial.
-  - scripts/test_hud16_window_pick_memory.js (new): regression test -
-    match-key rules, store persistence across a relaunch (second store
-    instance), the round asks once + remembers (proven red when the fix
-    calls are removed), the refused-listing clear + loop guard, and the
-    capture-host one-chooser-per-epoch behavior.
-- Next step: none on this host. NAVCOM-Manager reviews and opens the draft
-  PR; the real Wayland/KDE portal check (one dialog, remembered across
-  relaunches) needs the desktop.
-- Tests run and results: `node scripts/run-unit-tests.js` -> 25 passed,
-  1 failed, 26 files. The 1 failure (test_hud12_reader_plates_and_perf.js
-  "blank frame must yield 0 items") is the pre-existing local-artifact
-  failure: it depends on the untracked iris.wasm build artifact on this
-  host and is unaffected by this diff (the same file passes on base
-  4f8de50 without the wasm and fails identically with it; reader/WASM
-  code untouched here).
+- Status: v2 review fix done, pending review.
+- Last completed step: the v2 review fix (one approval covers the
+  capture) + red-proof of the regression test against the v1 head.
+- What changed (v2, on top of the v1 fix):
+  - src/main/main.js: readerCaptureRound on Wayland no longer lists
+    desktop-capturer sources at all (every getSources call is a NEW portal
+    share dialog - the first of the two dialogs). It grabs through the
+    portal sentinel window:portal:0 instead: the capture host asks the
+    portal via getDisplayMedia, that share dialog is the single approval,
+    and the frame comes from that same approved session (never a second
+    screen-cast). Where the portal supports saved screen-share permissions
+    it grants without a dialog; a refused/cancelled pick clears the saved
+    pick and the waylandPromptBlocked guard stops the loop; an explicit
+    Retry capture (or reader toggle) re-arms and asks exactly once more.
+    The picked window's label is reported back by the grab and remembered
+    (window-memory + settings-store from the v1 fix; X11/Windows keep the
+    one-listing + remembered-match path).
+  - src/main/main.js: installWaylandDisplayMediaHandler (installed at
+    app.whenReady, Wayland only): grants the media / display-capture /
+    mediaKeySystem permissions the sandboxed capture host needs to run
+    getDisplayMedia at all, then setDisplayMediaRequestHandler with
+    useSystemPicker: false so Chromium opens no picker of its own (the
+    same proven pattern as the SENTRY Overlay Wayland reader,
+    electron/electron#30652).
+  - src/renderer/capture-host.js: portal-sentinel grab path
+    (openPortalStream): one share dialog, frame grabbed from that session,
+    whole-desktop (monitor) picks are stopped and treated as declined,
+    denial memory = one chooser per approval epoch, __sentryClearDenial
+    re-arms on explicit retry; keepAlive reuse unchanged; the grab now
+    reports the picked window's label (binary and JSON paths).
+  - src/main/capture-round.js + main.js defaultGrabSourceFrame: the label
+    reaches the round so the pick can be remembered.
+  - scripts/test_hud16_window_pick_memory.js: rewritten for v2 - Wayland:
+    a whole launch opens AT MOST ONE share dialog and NEVER a source
+    listing; a relaunch with the portal's saved permission opens none; a
+    lost permission asks once (not twice); a cancel clears the saved pick,
+    blocks the loop, and an explicit retry asks exactly once more; the
+    whole desktop is never grabbed. X11: one-listing + remembered-match
+    unchanged. Plus the production decode path (label reaches the round)
+    and the capture-host portal single-dialog section (one dialog,
+    keepAlive reuse, denial memory, monitor-pick rejection, screen:
+    refusal). Proven red against the v1 head b76496b (the W1 assertion
+    fails there: the v1 code lists first and then grabs - two portal
+    sessions).
+- Next step: none on this host. Review, then the real Wayland/KDE portal
+  check (one dialog, saved-permission restore across relaunches) needs the
+  desktop.
+- Tests run and results: `node scripts/run-unit-tests.js` -> 26 passed,
+  0 failed, 26 files (the previously failing test_hud12 passes on this
+  host with the local iris.wasm artifact present; reader/WASM code is
+  untouched by this diff).
 - Open questions: none.
-- UNVERIFIED: the real Wayland/KDE portal behavior (one dialog, saved
+- UNVERIFIED: the real Wayland/KDE portal behavior (single dialog, saved
   permission restore, PipeWire session reuse) - needs the desktop; Windows
-  checks; the pre-existing hud12 blank-frame failure.
-- Commit state: fix + test-sandbox commits pushed (8824e48, 0034dc1).
+  checks.
+- Commit state: v1 commits pushed (8824e48, 0034dc1, b76496b); the v2
+  commits follow on the same branch.
 
 ## Work log
 
-### 2026-12-24 - GitHub issue 16: window pick ask-once + remember
+### 2026-12-24 - GitHub issue 16 v2: one approval covers the capture
 
-- See the status block above. Branch overlay-dev/p40-hud-16-window-pick-
-  memory on top of 4f8de50; suite 25/26 (the 1 failure pre-existing on
-  the base with the local wasm artifact).
+- Review of the v1 branch (b76496b): the fix remembered the window but
+  did not make one approval cover the capture - readerCaptureRound still
+  listed sources (a portal dialog) and then grabbed (a second session),
+  and a remembered name/id is not a portal restore token. v2 continues
+  from that branch: on Wayland the round never lists; it grabs through
+  the window:portal:0 sentinel and the capture host asks the portal via
+  getDisplayMedia (one share dialog = the single approval, the frame
+  from that same session). The media / display-capture permissions the
+  sandboxed capture host needs are granted by the main process before
+  any getDisplayMedia (mirroring the overlay's proven handler setup).
+  Saved screen-share permission (where the portal supports it) grants
+  dialogless; a lost or refused permission asks exactly once and the
+  guard stops any loop after a cancel; whole-desktop stays impossible
+  (monitor picks are stopped and treated as declined).
+- The regression test was rewritten for v2 (see the status block) and
+  proven red against the v1 head b76496b in a scratch worktree (the W1
+  "one share dialog" assertion fails there); the scratch worktree was
+  removed after.
+- Suite on this host: 26 passed, 0 failed, 26 files.
+
+### 2026-12-24 - GitHub issue 16: window pick ask-once + remember (v1)
+
+- v1 fix (branch head b76496b): window-memory.js match-key pick,
+  settings-store.js rememberedWindow persistence, main.js one-listing
+  round + remember/restore/clear + the capture-host denial memory, and
+  the first regression test. Suite 25/26 on this host (the hud12
+  blank-frame failure is the pre-existing local iris.wasm artifact
+  issue; it passes when the artifact is present).
 
 ### 2026-12-23 - HUD-9 step 4: Linux AppImage build (GitHub issue 1)
 
