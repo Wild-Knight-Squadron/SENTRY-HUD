@@ -3,6 +3,28 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
+## Current ticket: SENTRY-HUD-Source#13 (overlay visible without the game)
+
+- GitHub issue: SENTRY-HUD-Source#13 ([HUD] Overlay is visible when Star
+  Citizen is not running, v0.1.3)
+- Branch: overlay-dev/p40-hud-13-overlay-visible-without-game
+- Base: origin/overlay-dev/hud-0.1.3-reader-tray at 4f8de50
+- Status: DONE pending review. Fix: new pure module
+  src/main/overlay-visibility.js (the shared show rule + keep-visible
+  normalizer); main.js no longer shows the overlay from the did-finish-load
+  startup path, syncOverlay/applyMode route through the shared rule, a
+  minimized/withdrawn game window does not count as "game running", and the
+  keep-visible choice persists through settings-store
+  (setKeepOverlayVisible / KEEP_VISIBLE_KEY) and is restored at startup.
+  Regression block added to scripts/test_hud10_wayland_observed_tabs.js;
+  test_hud4_interact_mode.js sandbox seeded with the new binding.
+- Suite: 24 passed, 1 failed (test_hud12_reader_plates_and_perf.js blank
+  frame; reproduces on the untouched base 4f8de50 - pre-existing, not this
+  ticket).
+- Next step: none. NAVCOM-Manager reviews and opens the draft PR.
+
+## Previous ticket: SENTRY-HUD-Source#1 (HUD-9 packaging path)
+
 - GitHub issue: SENTRY-HUD-Source#1 ([HUD-9] SENTRY-HUD packaging path:
   Windows zip and Linux AppImage development builds, plus accepted HUD-4
   merge)
