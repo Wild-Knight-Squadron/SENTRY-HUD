@@ -88,23 +88,31 @@ let gameDetectedVia = "";
 // stays hidden for it unless interact mode or the persisted keep-visible
 // option is on.
 let gameOnScreenFlag = false;
-// HUD-13 review correction 3: the window-liveness signal for a process-only
+// HUD-13 review correction 3/4: the window-liveness signal for a process-only
 // detection row. The timestamp (ms) of the last successful grab of the game
 // window source through the capture the reader ALREADY has (the cached
-// readerSourceId and the kept-alive capture stream): the positive "the game
+// readerSourceId and the kept-alive capture stream): a positive "the game
 // window is mapped and on screen" signal on Wayland, where the window list
 // cannot see the game window. The follow poll never calls getSources and
 // never opens a capture of its own (that would reopen the ScreenCast portal
-// prompt every poll - issue #9). A failed grab, an ended capture track, the
-// game process exiting, or a signal older than LIVENESS_FRESH_MS leaves the
-// process-only row off-screen (booting, shutting down, or a leftover
-// process with no game window).
+// prompt every poll - issue #9). The stamp only needs to outlive the slowest
+// reader backoff (LIVENESS_FRESH_MS); a live un-ended stream keeps the row on
+// screen on its own (captureStreamLive), so the overlay never blinks off
+// between slower rounds. A failed grab, an ended capture track, or the game
+// process exiting sets captureStreamGone, which proves the window is gone.
 let gameWindowLiveAt = 0;
-// HUD-13 review correction 3: the capture the reader already has may have
-// ended (its video track ended - the user stopped sharing, or the window
-// went away). Until the reader opens a fresh capture, the process-only row
-// must not count as on screen.
-let captureStreamEnded = false;
+// HUD-13 review correction 4: the kept-alive capture stream was opened for
+// the game window source and has not ended. An approved live stream proves
+// the window is there (no capture listing or prompt needed - the poll only
+// reads this flag), so a running Wayland game keeps the overlay shown even
+// with the reader off, before a grab, or after a cancelled prompt (no
+// stream exists then; the process-only row falls back to counting, the
+// documented trade-off). The capture host reports the track's "ended" event
+// once (hud:capture-stream-ended) -> captureStreamGone; a failed grab
+// through the stream also sets captureStreamGone. A successful grab clears
+// both (a fresh approved capture proves the window is back).
+let captureStreamLive = false;
+let captureStreamGone = false;
 let keepOverlayVisible = false;
 let lastRows = [];
 const IS_WAYLAND = process.platform === "linux"
@@ -611,25 +619,24 @@ function syncOverlay() {
   findGameWindow().then((row) => {
     gameFound = Boolean(row);
     gameDetectedVia = row && row.via ? String(row.via) : "";
-    // HUD-13 review correction: remember the real on-screen verdict. A real
-    // matched window counts unless it reports hidden; a process-only row
-    // (Wayland) counts only when a FRESH liveness grab backs it. HUD-13
-    // review correction 3: the liveness signal comes ONLY from the capture
-    // the reader already has (readerCaptureRound stamps gameWindowLiveAt on
-    // a successful grab through the kept-alive stream; the stream-ended
-    // report and stopReaderRounds clear it), so this poll NEVER probes,
-    // NEVER calls getSources and NEVER opens a capture of its own - no
-    // repeating ScreenCast prompt (issue #9).
-    const processOnly = Boolean(row) && overlayVisibility.isProcessOnlyRow(row);
-    if (!processOnly || !readerSourceId || captureStreamEnded) {
-      // No process-only row, no approved capture, or its track ended: a
-      // bare process must not count. A one-shot capture attempt is the
-      // reader's job (its own chooser respects waylandPromptBlocked and
-      // never loops the prompt); the poll only reads the stamp the reader
-      // leaves behind.
-      gameWindowLiveAt = 0;
-    }
-    gameOnScreenFlag = Boolean(row) && overlayVisibility.gameRowIsOnScreen(row, gameWindowLiveAt);
+    // HUD-13 review correction 4: remember the real on-screen verdict. A
+    // real matched window counts unless it reports hidden. A process-only
+    // row (Wayland) is judged by evidence that needs NO capture listing and
+    // NO prompt: an ended track or a failed grab (captureStreamGone) proves
+    // the window is gone; a kept-alive stream that was opened and has not
+    // ended (captureStreamLive) or a fresh grab stamp proves it is there.
+    // With no signal either way (reader off, never approved, cancelled
+    // prompt) the row counts as on screen - the HUD must not hide a running
+    // game it cannot prove otherwise (documented trade-off; a leftover
+    // process with no window cannot be told apart on Wayland without a
+    // capture). The follow poll NEVER probes, NEVER calls getSources and
+    // NEVER opens a capture of its own - no repeating ScreenCast prompt
+    // (issue #9).
+    gameOnScreenFlag = Boolean(row) && overlayVisibility.gameRowIsOnScreen(row, {
+      provenGone: captureStreamGone,
+      streamLive: captureStreamLive,
+      liveFrame: gameWindowLiveAt,
+    });
     applyOverlayVisibility(row, gameOnScreenFlag);
   });
 }
@@ -1139,24 +1146,36 @@ function ensureCaptureHostReady() {
       preload: path.join(__dirname, "..", "preload", "capture-host-preload.js"),
     },
   });
-  // HUD-13 review correction 3: when the kept-alive capture stream ends (the
-  // user stopped sharing, or the window went away), the capture host reports
-  // it once. Treat the game window as gone: the process-only detection row
-  // stops counting as on screen (the next poll hides the overlay unless
+  // HUD-13 review correction 3/4: when the kept-alive capture stream ends
+  // (the user stopped sharing, or the window went away), the capture host
+  // reports it once. Treat the game window as gone: the process-only
+  // detection row stops counting as on screen (the overlay hides unless
   // interact mode or the persisted keep-visible option is on). The follow
   // poll itself never probes and never opens a capture (no repeating
-  // ScreenCast prompt, issue #9).
-  ipcMain.on("hud:capture-stream-ended", (_event, sourceId) => {
+  // ScreenCast prompt, issue #9). The report must come from the capture-host
+  // window itself (event.sender), never from another window.
+  ipcMain.on("hud:capture-stream-ended", (event, sourceId) => {
+    const senderWebContents = event && event.sender ? event.sender : null;
+    if (senderWebContents
+      && (!captureHostWindow || captureHostWindow.isDestroyed()
+        || senderWebContents.id !== captureHostWindow.webContents.id)) {
+      return; // only the capture-host window may report the stream ended
+    }
     const id = typeof sourceId === "string" ? sourceId : "";
     if (!id) return;
     if (readerSourceId && readerSourceId !== id) return; // a newer capture owns the stream
-    captureStreamEnded = true;
+    captureStreamGone = true;
+    captureStreamLive = false;
     gameWindowLiveAt = 0;
     // The capture track ending is the strongest "game window gone" signal
     // (the user stopped sharing, or the window went away): re-apply the
     // visibility rule now instead of waiting for the next poll.
     applyOverlayVisibility(lastGameRow, Boolean(lastGameRow)
-      && overlayVisibility.gameRowIsOnScreen(lastGameRow, gameWindowLiveAt));
+      && overlayVisibility.gameRowIsOnScreen(lastGameRow, {
+        provenGone: true,
+        streamLive: false,
+        liveFrame: gameWindowLiveAt,
+      }));
   });
 
   captureHostReady = new Promise((resolve) => {
@@ -1357,7 +1376,8 @@ const captureDeps = {
 
 function stopCaptureStream() {
   readerSourceId = null;
-  captureStreamEnded = false;
+  captureStreamLive = false;
+  captureStreamGone = false;
   if (captureHostWindow && !captureHostWindow.isDestroyed() && captureHostWindow.webContents) {
     try {
       captureHostWindow.webContents.executeJavaScript(
@@ -1376,21 +1396,28 @@ async function readerCaptureRound() {
   // Reuse the already-acquired source/stream so Wayland does not open a new
   // ScreenCast portal dialog on every poll round.
   if (readerSourceId) {
-    if (captureStreamEnded) {
-      // HUD-13 review correction 3: the kept-alive stream's track ended (the
-      // user stopped sharing, or the window went away). The game window is
-      // gone: clear the liveness signal and the cached source so the
-      // process-only row does not count. Reopening a capture needs a fresh
-      // approval, which is a one-shot reader choice (never a poll loop).
+    if (captureStreamGone) {
+      // HUD-13 review correction 4: the kept-alive stream is gone (its track
+      // ended, or a grab through it failed). The game window is gone: clear
+      // the liveness signal and the cached source so the process-only row
+      // does not count. Reopening a capture needs a fresh approval, which is
+      // a one-shot reader choice (never a poll loop).
       gameWindowLiveAt = 0;
       readerSourceId = null;
       readerRound(null, null, null);
       return;
-    }    frame = await captureLib.grabGameWindowFrame({
+    }
+    frame = await captureLib.grabGameWindowFrame({
       sourceId: readerSourceId,
       grabSourceFrame: captureDeps.grabSourceFrame,
     });
     if (!frame) {
+      // A grab through the kept-alive stream failed this round. The track
+      // may still be live (a transient grab failure proves nothing), so the
+      // stream flags stay; only the liveness stamp is cleared. The reader's
+      // own one-shot chooser (which respects waylandPromptBlocked and never
+      // loops the prompt after a cancel) decides what happens next round.
+      gameWindowLiveAt = 0;
       readerSourceId = null;
     }
   }
@@ -1431,13 +1458,16 @@ async function readerCaptureRound() {
 
   let reply = null;
   if (frame) {
-    // HUD-13 review correction 3: a successful grab of the game window source
+    // HUD-13 review correction 4: a successful grab of the game window source
     // through the reader's kept-alive capture is the positive on-screen
-    // signal on Wayland - a window being captured right now is mapped. Feed
-    // the shared visibility rule; the poll reads only this stamp, never
-    // probing on its own (no getSources on the follow poll, no new prompt).
+    // signal on Wayland - a window being captured right now is mapped. The
+    // kept-alive stream is now live: the poll reads captureStreamLive (no
+    // getSources, no prompt) so the overlay stays shown during normal play
+    // even with the reader off or between slow backoff rounds. A fresh
+    // approved capture also clears any earlier "gone" proof.
     gameWindowLiveAt = Date.now();
-    captureStreamEnded = false;
+    captureStreamLive = true;
+    captureStreamGone = false;
     const fp = typeof readerSupervisor !== "undefined" && typeof readerSupervisor.frameFingerprint === "function"
       ? readerSupervisor.frameFingerprint(frame.bytes, frame.width, frame.height)
       : "";
@@ -1460,6 +1490,7 @@ async function readerCaptureRound() {
     // liveness signal so a process-only row stops counting as on screen.
     gameWindowLiveAt = 0;
   }
+
   readerRound(frame ? frame.bytes : null, reply, frame ? { width: frame.width, height: frame.height } : null);
 }
 
@@ -1501,7 +1532,8 @@ function stopReaderRounds() {
   }
   lastCapturedFingerprint = "";
   gameWindowLiveAt = 0;
-  captureStreamEnded = false;
+  captureStreamLive = false;
+  captureStreamGone = false;
   stopCaptureStream();
 }
 
@@ -2533,7 +2565,14 @@ module.exports = {
     overlayVisibility,
     getGameWindowLiveAt: () => gameWindowLiveAt,
     getGameOnScreenFlag: () => gameOnScreenFlag,
-    setCaptureStreamEnded: (ended) => { captureStreamEnded = Boolean(ended); },
+    setCaptureStreamEnded: (ended) => {
+      captureStreamGone = Boolean(ended);
+      if (captureStreamGone) captureStreamLive = false;
+    },
+    setCaptureStreamLive: (live) => {
+      captureStreamLive = Boolean(live);
+      if (captureStreamLive) captureStreamGone = false;
+    },
     // HUD-3 test seams.
     citizenLookupModule,
     contactsSettings,

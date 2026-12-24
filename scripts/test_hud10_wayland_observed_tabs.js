@@ -143,29 +143,42 @@ function mkdtempKeepVisible() {
   assert.strictEqual(vis.gameRowIsOnScreen({ id: "0x1", via: "wmctrl", state: "", hidden: false }), true);
   assert.strictEqual(vis.gameRowIsOnScreen(null), false);
 
-  // 2b. HUD-13 review correction 2: a process-only detection row (the Wayland
-  // /proc fallback) is judged by the window-liveness signal, NOT by the
-  // process alone. On KDE Wayland the window list cannot see the game window,
-  // so a RUNNING session is detected only as this row: a fresh grab of the
-  // game window source keeps the overlay visible during normal play. A
-  // leftover/booting/shutdown process produces no grab frames, so it stays
-  // hidden unless interact mode or the persisted keep-visible option is on.
+  // 2b. HUD-13 review correction 4: a process-only detection row (the Wayland
+  // /proc fallback) is judged by evidence that needs NO capture listing and
+  // NO prompt. On KDE Wayland the window list cannot see the game window, so
+  // a RUNNING session is detected only as this row:
+  //   - an ended track or a failed grab (provenGone) PROVES the window is
+  //     gone -> hidden;
+  //   - a live un-ended kept-alive stream (streamLive) proves the window is
+  //     there -> shown (reader off, before a grab, or between slow backoff
+  //     rounds all keep the overlay shown);
+  //   - a fresh grab stamp is positive evidence too (outlives the slowest
+  //     reader backoff: LIVENESS_FRESH_MS > the 10 s backoff cap);
+  //   - with no signal either way (reader off, never approved, cancelled
+  //     prompt) the row COUNTS: the HUD must not hide a running game it
+  //     cannot prove otherwise (documented trade-off - a leftover/booting/
+  //     shutdown process cannot be told apart on Wayland without a capture).
   const procRowWayland = { id: "wayland-proc", x: 0, y: 0, width: 1920, height: 1080, state: "", windowClass: "StarCitizen.exe", title: "Star Citizen", via: "proc-wayland" };
   assert.strictEqual(vis.isProcessOnlyRow(procRowWayland), true);
   assert.strictEqual(vis.isProcessOnlyRow({ id: "0x9", via: "proc" }), true);
   assert.strictEqual(vis.isProcessOnlyRow({ id: "wayland-proc", via: "wmctrl" }), true);
   assert.strictEqual(vis.isProcessOnlyRow({ id: "0x1", via: "wmctrl" }), false);
   assert.strictEqual(vis.isProcessOnlyRow(null), false);
-  // The process alone never counts as on screen (no liveness signal).
-  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, 0), false, "a bare process must not count as on screen");
-  assert.strictEqual(vis.gameRowIsOnScreen({ id: "x", via: "proc" }, 0), false);
-  // A FRESH liveness grab counts: a running Wayland session shows the overlay.
+  // An ended track / failed grab proves the window gone: hidden.
+  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, { provenGone: true }), false, "an ended track must prove the window gone");
+  assert.strictEqual(vis.gameRowIsOnScreen({ id: "x", via: "proc" }, { provenGone: true, streamLive: true, liveFrame: Date.now() }), false, "gone proof wins over every other signal");
+  // A live un-ended stream proves the window is there: shown (reader off,
+  // no grab yet, or between slow backoff rounds).
   const freshNow = Date.now();
-  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, freshNow), true, "a fresh liveness grab must count as on screen");
-  assert.strictEqual(vis.gameRowIsOnScreen({ id: "x", via: "proc" }, freshNow), true);
-  // A STALE liveness grab does not: the signal expired (grab failed since).
-  const staleTs = freshNow - (vis.LIVENESS_FRESH_MS + 1000);
-  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, staleTs), false, "a stale liveness grab must not count as on screen");
+  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, { streamLive: true, liveFrame: 0 }), true, "a live stream must keep the overlay shown");
+  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, { streamLive: true, liveFrame: freshNow - 60000 }), true, "a live stream never goes stale");
+  // A fresh grab stamp counts; it outlives the slowest reader backoff.
+  assert.ok(vis.LIVENESS_FRESH_MS > 10000, "the freshness window must outlive the 10 s reader backoff cap");
+  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, { liveFrame: freshNow }), true, "a fresh grab must count as on screen");
+  // Reader rounds more than 4 s apart (the old window) must not blink the
+  // overlay off: a stamp from 10.5 s ago is still fresh.
+  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, { liveFrame: freshNow - 10500 }), true, "a slow reader round must not hide the overlay");
+  assert.strictEqual(vis.livenessIsFresh(freshNow - 10500, freshNow), true);
   // livenessIsFresh: missing/invalid never fresh; future (clock skew) fresh.
   assert.strictEqual(vis.livenessIsFresh(0, freshNow), false);
   assert.strictEqual(vis.livenessIsFresh(null, freshNow), false);
@@ -175,13 +188,16 @@ function mkdtempKeepVisible() {
   assert.strictEqual(vis.livenessIsFresh(freshNow - vis.LIVENESS_FRESH_MS, freshNow), true);
   assert.strictEqual(vis.livenessIsFresh(freshNow - vis.LIVENESS_FRESH_MS - 1, freshNow), false);
   assert.strictEqual(vis.livenessIsFresh(freshNow + 1000, freshNow), true, "clock skew never a false hide");
-  // And the full show rule for the process-only case: process exists with a
-  // fresh grab -> shown; no grab -> hidden unless interact mode or the
-  // keep-visible option is on.
-  const procFreshVisible = vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRowWayland, freshNow), interact: false, keepVisible: false });
-  assert.strictEqual(procFreshVisible, true, "a running Wayland session (fresh grab) must show the overlay");
-  const procVisible = vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRowWayland, 0), interact: false, keepVisible: false });
-  assert.strictEqual(procVisible, false, "a bare process must never show the overlay by itself");
+  // No signal either way (reader off, never approved, cancelled prompt): the
+  // row counts - the HUD never hides a running game it cannot prove
+  // otherwise (documented trade-off).
+  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, {}), true, "no evidence either way must not hide a possibly-running game");
+  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, { streamLive: false, liveFrame: 0 }), true);
+  // And the full show rule for the process-only case.
+  const procStreamVisible = vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRowWayland, { streamLive: true }), interact: false, keepVisible: false });
+  assert.strictEqual(procStreamVisible, true, "a running Wayland session (live stream) must show the overlay");
+  const procGoneHidden = vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRowWayland, { provenGone: true }), interact: false, keepVisible: false });
+  assert.strictEqual(procGoneHidden, false, "an ended capture must hide the overlay");
   assert.strictEqual(vis.overlayShouldShow({ gameDetected: false, interact: true, keepVisible: false }), true, "interact mode still shows");
   assert.strictEqual(vis.overlayShouldShow({ gameDetected: false, interact: false, keepVisible: true }), true, "keep-visible still shows");
 
@@ -291,15 +307,16 @@ function mkdtempKeepVisible() {
   console.log("HUD-13 overlay visibility rule, persistence and wiring: ok");
 }
 
-// 6. HUD-13 review correction 3 (behavioral): the follow poll never probes.
-// A process-only detection row is judged by the capture the reader ALREADY
-// has (the cached readerSourceId + the kept-alive stream). Repeated follow
-// polls must NOT call getSources (each call opens a new ScreenCast portal
-// session on Wayland - the repeating prompt of issue #9) and must never open
-// a capture of their own. A running Wayland session (the reader's kept-alive
-// stream grabs fresh frames) still shows the overlay; a leftover process
-// with no game window (no approved capture, or an ended stream) stays
-// hidden.
+// 6. HUD-13 review correction 4 (behavioral): the follow poll never probes,
+// and the process-only row is judged by evidence that needs NO capture and
+// NO prompt. Repeated follow polls must NOT call getSources (each call opens
+// a new ScreenCast portal session on Wayland - the repeating prompt of issue
+// #9) and must never open a capture of their own. The overlay stays shown
+// during normal Wayland play with the reader OFF, before an approved
+// capture, and after a cancelled prompt (no evidence either way -> the
+// running game is never hidden); a live kept-alive stream keeps it shown
+// even when reader rounds are slower than the old 4 s window; an ended
+// track, a failed grab or the process exiting hides it.
 async function testFollowPollNeverProbes() {
   const root = path.join(__dirname, "..");
   const vis = require(path.join(root, "src", "main", "overlay-visibility.js"));
@@ -343,8 +360,9 @@ async function testFollowPollNeverProbes() {
       gameFound: false,
       gameDetectedVia: "",
       gameOnScreenFlag: false,
-      gameWindowLiveAt: 0,
-      captureStreamEnded: false,
+      gameWindowLiveAt: o.liveAt === undefined ? 0 : o.liveAt,
+      captureStreamLive: o.streamLive === true,
+      captureStreamGone: o.gone === true,
       readerSourceId: o.readerSourceId === undefined ? null : o.readerSourceId,
       readerRoundInFlight: false,
       readerTimer: null,
@@ -356,7 +374,7 @@ async function testFollowPollNeverProbes() {
         round: () => ({ delayMs: 0, tags: [] }),
       },
       IS_WAYLAND: true,
-      waylandPromptBlocked: false,
+      waylandPromptBlocked: o.promptBlocked === true,
       readerCaptureNotice: null,
       pushReaderState: () => {},
       supervisor: null,
@@ -426,8 +444,10 @@ async function testFollowPollNeverProbes() {
       "this.readerCaptureRound = readerCaptureRound;" +
       "this.__getLive = () => gameWindowLiveAt;" +
       "this.__getSourceId = () => readerSourceId;" +
-      "this.__ended = () => captureStreamEnded;" +
-      "this.__setEnded = (v) => { captureStreamEnded = Boolean(v); };" +
+      "this.__streamLive = () => captureStreamLive;" +
+      "this.__streamGone = () => captureStreamGone;" +
+      "this.__setStreamLive = (v) => { captureStreamLive = Boolean(v); if (captureStreamLive) captureStreamGone = false; };" +
+      "this.__setStreamGone = (v) => { captureStreamGone = Boolean(v); if (captureStreamGone) { captureStreamLive = false; gameWindowLiveAt = 0; } };" +
       "this.__deps = captureDeps;",
       sandbox);
     sandbox.__deps.desktopCapturer = sandbox.captureDeps.desktopCapturer;
@@ -456,8 +476,10 @@ async function testFollowPollNeverProbes() {
   }
   assert.strictEqual(noCapture.__getSourcesCalls(), 0, "the follow poll must never call getSources (issue #9 prompt loop)");
   assert.strictEqual(noCapture.__grabCalls(), 0, "the follow poll must never open a capture");
-  assert.strictEqual(noCapture.__shownCount, 0, "a bare process with no capture must never show the overlay");
   assert.strictEqual(noCapture.__getLive(), 0, "no capture means no liveness stamp");
+  // No evidence either way (reader off, never approved): a running Wayland
+  // game must NOT be hidden - the overlay stays shown (documented trade-off).
+  assert.ok(noCapture.__shownCount >= 1, "a running Wayland game with no approved capture must keep the overlay shown");
 
   const cached = makePollSandbox({ readerSourceId: "window:9", readerEnabled: false });
   for (let i = 0; i < 5; i++) {
@@ -466,45 +488,106 @@ async function testFollowPollNeverProbes() {
   }
   assert.strictEqual(cached.__getSourcesCalls(), 0, "repeated polls with a cached source must not call getSources");
   assert.strictEqual(cached.__grabCalls(), 0, "repeated polls with a cached source must not grab (no new prompt)");
-  assert.strictEqual(cached.__shownCount, 0, "a cached source alone (no fresh grab) must not show the overlay");
+
+  // (a2) The reader OFF with a live kept-alive stream: the poll reads only
+  // the stream flag (no getSources, no grab) and keeps the overlay shown.
+  const readerOff = makePollSandbox({ readerSourceId: "window:9", readerEnabled: false, streamLive: true });
+  for (let i = 0; i < 5; i++) {
+    await readerOff.syncOverlay();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.strictEqual(readerOff.__getSourcesCalls(), 0, "a live stream with the reader off must never call getSources");
+  assert.strictEqual(readerOff.__grabCalls(), 0, "a live stream with the reader off must never grab");
+  assert.ok(readerOff.__shownCount >= 1, "a running Wayland game with the reader off and a live stream must keep the overlay shown");
+
+  // (a3) The portal prompt was CANCELLED (waylandPromptBlocked): no stream
+  // exists, no re-prompt, and the running game is still not hidden.
+  const cancelled = makePollSandbox({ readerSourceId: null, readerEnabled: true, promptBlocked: true });
+  for (let i = 0; i < 5; i++) {
+    await cancelled.syncOverlay();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.strictEqual(cancelled.__getSourcesCalls(), 0, "a cancelled prompt must never trigger a new portal session");
+  assert.ok(cancelled.__shownCount >= 1, "a cancelled prompt must not hide a running Wayland game");
 
   // (b) A RUNNING Wayland SESSION keeps the overlay shown: the reader's
-  // kept-alive stream grabs fresh frames (stamping liveness); the poll reads
-  // only that stamp and shows the overlay - without any getSources call.
+  // kept-alive stream grabs fresh frames (stamping liveness + the live
+  // stream flag); the poll reads only those and shows the overlay - without
+  // any getSources call.
   const running = makePollSandbox({ readerSourceId: "window:9", readerEnabled: true });
   await running.readerCaptureRound();
   assert.ok(running.__getLive() > 0, "a successful reader grab must stamp liveness");
+  assert.strictEqual(running.__streamLive(), true, "a successful grab must mark the kept-alive stream live");
   await running.syncOverlay();
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(running.__getSourcesCalls(), 0, "the running-session poll must never call getSources");
   assert.ok(running.__shownCount >= 1, "a running Wayland session (fresh grab) must show the overlay");
   assert.strictEqual(running.__getSourceId(), "window:9", "the reader must keep its cached source across rounds");
 
+  // (b2) Reader rounds SLOWER than the old 4 s freshness window: a stamp
+  // from more than 4 s ago (but within the new window) must NOT blink the
+  // overlay off, and a live stream keeps it shown regardless.
+  const slowRounds = makePollSandbox({ readerSourceId: "window:9", readerEnabled: true, streamLive: true, liveAt: Date.now() - 6000 });
+  for (let i = 0; i < 3; i++) {
+    await slowRounds.syncOverlay();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.ok(slowRounds.__shownCount >= 1, "reader rounds more than 4 s apart must not hide the overlay");
+  const staleOnly = makePollSandbox({ readerSourceId: "window:9", readerEnabled: true, liveAt: Date.now() - (vis.LIVENESS_FRESH_MS + 2000) });
+  await staleOnly.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(staleOnly.__shownCount >= 1, "a stale stamp with no stream evidence must still not hide a running game");
+
   // (c) The capture track ENDED (the user stopped sharing / window went
-  // away): liveness is cleared and the overlay hides; further polls stay
-  // silent (no re-prompt, no re-grab).
-  running.__setEnded(true);
+  // away): the gone proof hides the overlay, and further polls stay silent
+  // (no re-prompt, no re-grab).
+  running.__setStreamGone(true);
   running.__shownCount = 0;
   await running.syncOverlay();
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(running.__getLive(), 0, "an ended capture must clear the liveness stamp");
+  assert.strictEqual(running.__streamGone(), true, "an ended capture must set the gone proof");
   assert.strictEqual(running.__shownCount, 0, "an ended capture must hide the overlay");
   for (let i = 0; i < 3; i++) {
     await running.syncOverlay();
     await new Promise((r) => setImmediate(r));
   }
   assert.strictEqual(running.__getSourcesCalls(), 0, "after the stream ended the poll must never re-prompt");
+  assert.strictEqual(running.__shownCount, 0, "the gone proof must keep the overlay hidden across polls");
 
-  // (d) A LEFTOVER PROCESS with no game window stays hidden: no approved
-  // capture exists, so repeated polls neither show nor prompt. (Boot,
-  // shutdown and leftover-process cases all land here.)
+  // (c2) A FAILED GRAB through the stream is a transient pause, not a gone
+  // proof (the track may still be live): the cached source is dropped, the
+  // round takes the pause path (the reader's own one-shot chooser decides
+  // next), and the poll keeps the live stream shown without re-listing.
+  const failedGrab = makePollSandbox({ readerSourceId: "window:9", readerEnabled: true, streamLive: true, grabResult: null });
+  await failedGrab.readerCaptureRound();
+  assert.strictEqual(failedGrab.__getSourceId(), null, "a failed grab must drop the cached source");
+  assert.strictEqual(failedGrab.__streamLive(), true, "a failed grab must not clear a live stream");
+  assert.strictEqual(failedGrab.__streamGone(), false, "a failed grab is not a gone proof while the track is live");
+  const failedGrabListCalls = failedGrab.__getSourcesCalls();
+  await failedGrab.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(failedGrab.__shownCount >= 1, "a live stream must keep the overlay shown across a failed grab");
+  assert.strictEqual(failedGrab.__getSourcesCalls(), failedGrabListCalls, "the follow poll must never re-list sources after a failed grab");
+
+  // (d) A LEFTOVER PROCESS with no game window: with no evidence either way
+  // the HUD cannot tell it apart from a running game on Wayland without a
+  // capture, so it keeps the overlay shown (the documented trade-off, stated
+  // in the hand-in) - and never prompts.
   const leftover = makePollSandbox({ readerSourceId: null, readerEnabled: false, grabResult: null });
   for (let i = 0; i < 3; i++) {
     await leftover.syncOverlay();
     await new Promise((r) => setImmediate(r));
   }
-  assert.strictEqual(leftover.__shownCount, 0, "a leftover process with no game window must never show the overlay");
   assert.strictEqual(leftover.__getSourcesCalls(), 0, "a leftover process must never trigger a portal prompt");
+  // ...but once ANY gone proof exists (an ended stream / the process exit
+  // path), the leftover process IS hidden.
+  const leftoverGone = makePollSandbox({ readerSourceId: null, readerEnabled: false, gone: true });
+  for (let i = 0; i < 3; i++) {
+    await leftoverGone.syncOverlay();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.strictEqual(leftoverGone.__shownCount, 0, "a leftover process with a gone proof must stay hidden");
 
   // (e) The game process EXITING (no row at all) hides the overlay and
   // clears the stamp, even after a fresh grab.
@@ -517,8 +600,130 @@ async function testFollowPollNeverProbes() {
   console.log("HUD-13 follow poll reuses the reader capture (no getSources, no prompt loop): ok");
 }
 
+// 7. HUD-13 review correction 4 cleanups: the ended-stream report is gated
+// on the capture-host window (event.sender), the capture host re-arms its
+// ended-report guard when a NEW kept-alive stream opens (so a later end of
+// the same source id is still reported), and the reader round keeps a line
+// break before the grab call.
+async function testCaptureEndedReportCleanups() {
+  const root = path.join(__dirname, "..");
+  const vm = require("vm");
+  const mainSrc = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
+  const hostSrc = fs.readFileSync(path.join(root, "src", "renderer", "capture-host.js"), "utf8");
+
+  // (1) The "hud:capture-stream-ended" handler must check event.sender
+  // against the capture-host window: a report from any other window is
+  // ignored. Behavioral: drive the REAL handler block in a vm sandbox.
+  const handlerStart = mainSrc.indexOf('ipcMain.on("hud:capture-stream-ended"');
+  assert.ok(handlerStart > 0, "the capture-stream-ended handler must exist");
+  const handlerEnd = mainSrc.indexOf("});", handlerStart);
+  assert.ok(handlerEnd > handlerStart, "the handler block must close");
+  const handlerBlock = mainSrc.slice(handlerStart, handlerEnd + 3);
+  assert.ok(handlerBlock.includes("event.sender"), "the ended report must come from the capture-host window (event.sender)");
+
+  let handled = 0;
+  const endedSandbox = {
+    ipcMain: {
+      on: (channel, fn) => { endedSandbox.__handler = fn; },
+    },
+    readerSourceId: "window:9",
+    captureStreamGone: false,
+    captureStreamLive: true,
+    gameWindowLiveAt: 12345,
+    captureHostWindow: { isDestroyed: () => false, webContents: { id: 7 } },
+    lastGameRow: null,
+    overlayVisibility: require(path.join(root, "src", "main", "overlay-visibility.js")),
+    applyOverlayVisibility: () => { handled += 1; },
+    console,
+  };
+  vm.createContext(endedSandbox);
+  vm.runInContext(handlerBlock, endedSandbox);
+  // A foreign sender is ignored (no state change, no re-apply).
+  endedSandbox.__handler({ sender: { id: 99 } }, "window:9");
+  assert.strictEqual(endedSandbox.captureStreamGone, false, "a foreign sender must not mark the stream gone");
+  assert.strictEqual(handled, 0, "a foreign sender must not re-apply visibility");
+  // The capture host itself: the report is handled (gone proof + re-apply).
+  endedSandbox.__handler({ sender: { id: 7 } }, "window:9");
+  assert.strictEqual(endedSandbox.captureStreamGone, true, "the capture host's ended report must set the gone proof");
+  assert.strictEqual(endedSandbox.captureStreamLive, false, "the ended report must clear the live stream");
+  assert.strictEqual(endedSandbox.gameWindowLiveAt, 0, "the ended report must clear the liveness stamp");
+  assert.strictEqual(handled, 1, "the ended report must re-apply the visibility rule immediately");
+
+  // (2) capture-host.js re-arms the ended-report guard when a NEW kept-alive
+  // stream opens (the guard is per-stream, not per source id): a later end
+  // of the SAME source id is still reported once.
+  const rgba = new Uint8Array(8 * 4 * 4).fill(128);
+  let getUserMediaCalls = 0;
+  let reportedEndedId = null;
+  let trackState = "live";
+  const listeners = [];
+  const track = {
+    get readyState() { return trackState; },
+    stop: () => { trackState = "ended"; },
+    addEventListener: (ev, fn) => { if (ev === "ended") listeners.push(fn); },
+  };
+  const stream = { getVideoTracks: () => [track], getTracks: () => [track] };
+  const videoStub = { muted: false, srcObject: null, videoWidth: 8, videoHeight: 4, play: async () => {} };
+  const hostSandbox = {
+    window: {},
+    navigator: {
+      mediaDevices: {
+        getUserMedia: async () => {
+          getUserMediaCalls += 1;
+          trackState = "live";
+          return stream;
+        },
+      },
+    },
+    document: { createElement: () => videoStub },
+    OffscreenCanvas: class {
+      constructor(w, h) { this.width = w; this.height = h; }
+      getContext() {
+        return {
+          drawImage: () => {},
+          getImageData: (_x, _y, w, h) => ({ data: rgba.slice(0, w * h * 4) }),
+        };
+      }
+    },
+    btoa: (s) => Buffer.from(s, "binary").toString("base64"),
+    JSON, Number, String, Uint8Array, Promise, setTimeout, clearTimeout, console,
+  };
+  hostSandbox.window.__sentryCaptureEnded = (id) => { reportedEndedId = id; };
+  vm.createContext(hostSandbox);
+  vm.runInContext(hostSrc, hostSandbox);
+
+  // First kept-alive stream on window:9, then its track ends -> reported.
+  const f1 = await hostSandbox.window.__sentryGrabFrame("window:9", { keepAlive: true });
+  assert.ok(f1, "the first grab must succeed");
+  assert.strictEqual(reportedEndedId, null, "a live stream must not report ended");
+  for (const fn of listeners) fn();
+  assert.strictEqual(reportedEndedId, "window:9", "the first ended track must be reported once");
+  const firstReportCount = listeners.length;
+  for (const fn of listeners) fn();
+  assert.strictEqual(reportedEndedId, "window:9", "the same ended track must never report twice");
+
+  // A NEW kept-alive stream on the SAME source id re-arms the guard: its
+  // end is reported again (getUserMedia called a second time).
+  hostSandbox.window.__sentryStopCapture();
+  const f2 = await hostSandbox.window.__sentryGrabFrame("window:9", { keepAlive: true });
+  assert.ok(f2, "the reopened stream must grab");
+  assert.strictEqual(getUserMediaCalls, 2, "a new kept-alive stream must call getUserMedia again");
+  assert.strictEqual(reportedEndedId, "window:9", "the guard reset must not re-report the old stream");
+  const newListeners = listeners.slice(firstReportCount);
+  assert.ok(newListeners.length >= 1, "the new stream must register its own ended listener");
+  for (const fn of newListeners) fn();
+  assert.strictEqual(reportedEndedId, "window:9", "the new stream's end must be reported");
+
+  // (3) The reader round keeps a line break before the frame = ... line that
+  // follows the closing brace (the correction-3 squashed `}    frame =`).
+  assert.ok(mainSrc.includes("}\n    frame = await captureLib.grabGameWindowFrame({"),
+    "the reader round must keep a line break before the grab call");
+  console.log("HUD-13 capture-ended report cleanups (sender gate, guard reset, line break): ok");
+}
+
 (async () => {
   await testFollowPollNeverProbes();
+  await testCaptureEndedReportCleanups();
   console.log("# done test_hud10_wayland_observed_tabs.js");
 })().catch((err) => {
   console.error(err);

@@ -193,6 +193,10 @@
       const result = grabFromVideo(video, binary);
       if (!result) return null;
       if (keepAlive) {
+        // HUD-13 review correction 4: a NEW kept-alive stream re-arms the
+        // ended report (the guard is per-stream, not per source id), so a
+        // later end of the same source id is still reported once.
+        reportedEnded = "";
         const entry = { sourceId: id, stream, video, track };
         active = entry;
         if (typeof track.addEventListener === "function") {

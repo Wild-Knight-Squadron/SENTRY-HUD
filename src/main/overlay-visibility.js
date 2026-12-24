@@ -14,21 +14,33 @@
  * whole display while the game was still booting) and the keep-visible
  * option was in-memory only (unchecked every launch).
  *
- * Review corrections 2-3 (issue #13): a process-only detection row must not
+ * Review corrections 2-4 (issue #13): a process-only detection row must not
  * be rejected outright either. On KDE Wayland the window list (wmctrl)
  * cannot see the game window, so a RUNNING Star Citizen session is detected
- * only as the process-only row. The row is judged by a POSITIVE window
- * signal only: a frame of the game window source grabbed RIGHT NOW proves
- * the window is mapped and on screen. That signal comes ONLY from the
- * capture the reader already has: the cached reader source id and the
- * kept-alive capture stream. The follow poll NEVER calls getSources and
- * NEVER opens a capture of its own (a getSources call on Wayland opens a
- * new ScreenCast portal session - the repeating prompt of issue #9). With
- * no approved capture there is no liveness signal and the process-only row
- * does not count (the overlay stays hidden unless interact mode or the
- * persisted keep-visible option is on; a one-shot capture attempt is the
- * reader's job, never the poll's). Row geometry alone is NOT a signal: the
- * process-only row carries the primary-display bounds by construction.
+ * only as the process-only row. The follow poll never calls getSources and
+ * never opens a capture of its own (a getSources call on Wayland opens a
+ * new ScreenCast portal session - the repeating prompt of issue #9). The
+ * row is judged by evidence that does NOT need a capture or a prompt:
+ *
+ *   - A kept-alive capture stream that was opened and has NOT ended proves
+ *     the window is there (the user approved the share and the track is
+ *     still live), no matter whether reader rounds run. This also covers a
+ *     cancelled portal prompt: if the prompt was cancelled there is no
+ *     stream, and the next rule applies.
+ *   - A failed grab through the stream (the window went away) proves the
+ *     window is gone.
+ *   - The game process exiting (no row at all) proves the game is gone.
+ *
+ *   With NO stream evidence either way (reader off, never approved, prompt
+ *   cancelled) there is no signal that separates a RUNNING game from a
+ *   leftover/booting/shutting-down process without a capture. That is
+ *   stated in the hand-in: the HUD prefers NOT to hide a running game, so
+ *   the process-only row counts as on screen (documented trade-off, same as
+ *   the pre-ticket behavior). The ended-track report and the process-exit
+ *   path still hide the overlay in that state.
+ *
+ * Row geometry alone is NOT a signal: the process-only row carries the
+ * primary-display bounds by construction.
  */
 
 "use strict";
@@ -63,11 +75,14 @@ function isProcessOnlyRow(row) {
   return String(row.id || "") === "wayland-proc";
 }
 
-// How long a successful grab of the game window source keeps counting as
-// "the window is on screen". The liveness probe runs on the follow poll
-// (every FOLLOW_POLL_MS); a signal older than this window is stale (the
-// grab failed since, or the probe has not run for a whole poll interval).
-const LIVENESS_FRESH_MS = 4000;
+// How long a successful grab of the game window source counts as positive
+// "the window is on screen" evidence. It must outlive the slowest reader
+// backoff (the supervisor caps rounds at READER_BACKOFF_CAP_MS = 10 s), so a
+// still screen never lets the stamp go stale between rounds and blink the
+// overlay off. It is NOT the only signal: a live, un-ended kept-alive stream
+// keeps the row on screen on its own, and a failed grab / ended track /
+// process exit clears it immediately.
+const LIVENESS_FRESH_MS = 15000;
 
 // Whether a liveness timestamp is still fresh (within LIVENESS_FRESH_MS of
 // now). A missing/invalid timestamp is never fresh; a future timestamp is
@@ -80,34 +95,45 @@ function livenessIsFresh(liveAt, now) {
   return true;
 }
 
-// Positive on-screen verdict for a process-only row. The process existing
-// is NOT proof (a game can be booting, shutting down, or a leftover process
-// with no window). The signal that proves the window is on screen is a live
-// grab: the window-liveness probe grabbed a frame of the game window source
-// recently, and a window that is being grabbed right now is mapped. Row
-// geometry is not used here: the process-only row carries the primary-
-// display bounds by construction (findGameWindow fills them from the
-// primary display), so it reports finite geometry whether or not the game
-// window exists.
-function processRowIsOnScreen(row, liveFrame) {
+// Positive on-screen verdict for a process-only row.
+//   provenGone === true: a signal PROVES the game window is gone - the
+//   kept-alive stream's track ended (hud:capture-stream-ended) or a grab
+//   through the stream failed. Hidden until a fresh approved capture proves
+//   the window is back (a successful grab clears the flags).
+//   streamLive === true: a kept-alive capture stream was opened for the game
+//   window source and has not ended. That proves the window is there, with
+//   no capture listing or prompt of its own - the poll only reads the flag.
+//   liveFrame: the timestamp (ms) of the last successful grab through that
+//   stream (0 = no grab yet). A fresh stamp is positive evidence; it goes
+//   stale after LIVENESS_FRESH_MS (longer than the slowest reader backoff).
+//   With NO signal either way (reader off, never approved, prompt
+//   cancelled): no evidence either way. The HUD must not hide a running
+//   game it cannot prove otherwise, so the row counts (documented
+//   trade-off - a leftover/booting/shutdown process with no window cannot
+//   be told apart on Wayland without a capture). The ended-track report,
+//   the failed-grab flag and the process-exit path still hide the overlay
+//   even then.
+function processRowIsOnScreen(row, opts) {
   if (!row || typeof row !== "object") return false;
-  if (liveFrame === true) return true;
-  return livenessIsFresh(liveFrame, Date.now());
+  const o = opts && typeof opts === "object" ? opts : {};
+  if (o.provenGone === true) return false;
+  if (o.streamLive === true) return true;
+  if (livenessIsFresh(o.liveFrame, Date.now())) return true;
+  return true; // no evidence either way: never hide a possibly-running game
 }
 
 // Whether a detected game window row counts as "game running" (and the
 // overlay may show for it).
 // - A real matched window (wmctrl/xprop) is on screen unless it explicitly
 //   reports hidden (minimized/withdrawn).
-// - A process-only row (Wayland /proc fallback) is judged by the positive
-//   grab signal only: on-screen when the window-liveness probe recently
-//   grabbed a frame of the game window source (or a capture round did),
-//   hidden otherwise (booting, shutting down, or a leftover process with no
-//   game window).
-function gameRowIsOnScreen(row, liveFrame) {
+// - A process-only row (Wayland /proc fallback) is judged by the evidence
+//   above: an ended track or a failed grab (provenGone) proves the window is
+//   gone; a live stream or a fresh grab proves it is there; with no signal
+//   the row counts (see processRowIsOnScreen).
+function gameRowIsOnScreen(row, opts) {
   if (!row || typeof row !== "object") return false;
   if (isProcessOnlyRow(row)) {
-    return processRowIsOnScreen(row, liveFrame);
+    return processRowIsOnScreen(row, opts);
   }
   const hidden = row.hidden === true || String(row.state || "") === "hidden";
   if (hidden) return false;
