@@ -13,6 +13,16 @@
  * session and re-prompt the user every poll. window.__sentryStopCapture()
  * stops and releases the active stream when reading pauses or stops.
  *
+ * Issue #16 (v2): one approval covers the capture. On Wayland the HUD does
+ * not enumerate desktop-capturer sources at all (each getSources call is a
+ * new portal share dialog that Chromium cannot reuse for the stream - the
+ * double prompt). When the source id is the portal sentinel (window:portal:*
+ *), the grab asks the portal with getDisplayMedia: that share dialog is the
+ * single approval and the frame is grabbed from that same approved session.
+ * Where the portal supports saved screen-share permissions it grants without
+ * a dialog; a refused or cancelled pick is remembered (one chooser per
+ * approval epoch, never a loop).
+ *
  * Capture rules (same as capture-policy.js): the caller passes ONLY the
  * Star Citizen window source id; "screen:" ids are rejected here as well
  * (whole-desktop capture is never used). No telemetry, no game memory
@@ -101,7 +111,7 @@
     });
   }
 
-  function grabFromVideo(video, binary) {
+  function grabFromVideo(video, binary, label) {
     const width = video.videoWidth;
     const height = video.videoHeight;
     if (!Number.isFinite(width) || width <= 0) return null;
@@ -122,8 +132,14 @@
       bytes[i + 1] = data[j + 1];
       bytes[i + 2] = data[j + 2];
     }
-    if (binary) return { width, height, bytes };
-    return JSON.stringify({ width, height, data: toBase64(bytes) });
+    if (binary) {
+      const out = { width, height, bytes };
+      if (label) out.label = label;
+      return out;
+    }
+    const j = { width, height, data: toBase64(bytes) };
+    if (label) j.label = label;
+    return JSON.stringify(j);
   }
 
   window.__sentryStopCapture = function () {
@@ -151,6 +167,48 @@
   function markDenied(id) {
     const now = typeof Date.now === "function" ? Date.now() : 0;
     lastDenied = { sourceId: id, at: now };
+  }
+
+  // Issue #16 (v2): the portal sentinel id (main.js). On Wayland the portal
+  // picks the window in its single share dialog; the HUD never enumerates
+  // sources and never names the desktop.
+  const PORTAL_SOURCE_RE = /^window:portal:/i;
+  const isPortalSource = (id) => PORTAL_SOURCE_RE.test(String(id || ""));
+  // Bounded wait for the first portal frame: the stream may exist before
+  // the share dialog is answered (no frames until the user picks), and a
+  // cancel ends the track (fail fast instead of waiting the whole timeout).
+  const PORTAL_FIRST_FRAME_WAIT_MS = 120000;
+
+  // Open the portal share dialog (the single approval) and return the
+  // approved { stream, track, label }, or null when the pick was refused,
+  // cancelled, or the whole desktop (the HUD never captures the entire
+  // screen: a monitor pick is treated as a declined choice and the stream
+  // is stopped).
+  async function openPortalStream() {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices
+        || typeof navigator.mediaDevices.getDisplayMedia !== "function") return null;
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        audio: false,
+        video: { width: { max: 5120 }, height: { max: 2160 }, frameRate: { max: 5 } },
+      });
+    } catch (err) {
+      return null; // refused or cancelled
+    }
+    const track = stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+    if (!track) { stopStream(stream); return null; }
+    let displaySurface = "";
+    try {
+      const st = typeof track.getSettings === "function" ? track.getSettings() : null;
+      displaySurface = String((st && st.displaySurface) || "");
+    } catch { /* ignore */ }
+    const label = String(track.label || "").trim();
+    if (displaySurface === "monitor" || (!displaySurface && label.toLowerCase() === "screen")) {
+      stopStream(stream); // whole-desktop pick: never acceptable
+      return null;
+    }
+    return { stream, track, label };
   }
 
   // Grab one frame of the given window source as RGB24 bytes + dimensions,
@@ -183,26 +241,64 @@
     if (isDeniedRecently(id)) return null;
 
     let stream = null;
+    let track = null;
+    let label = "";
+    const portal = isPortalSource(id);
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {
-          mandatory: {
-            chromeMediaSource: "desktop",
-            chromeMediaSourceId: id,
-            maxFrameRate: 5,
+      if (portal) {
+        // Issue #16 (v2): the single approval. The share dialog is opened
+        // by the portal for THIS session; the frame is grabbed from that
+        // same approved session (no second screen-cast, no second dialog).
+        const opened = await openPortalStream();
+        if (!opened) {
+          // Refused, cancelled, or a whole-desktop pick (never acceptable):
+          // remember the refusal so the chooser does not loop.
+          markDenied(id);
+          return null;
+        }
+        stream = opened.stream;
+        track = opened.track;
+        label = opened.label;
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            mandatory: {
+              chromeMediaSource: "desktop",
+              chromeMediaSourceId: id,
+              maxFrameRate: 5,
+            },
           },
-        },
-      });
-      const track = stream.getVideoTracks()[0];
-      if (!track) return null;
+        });
+        track = stream.getVideoTracks()[0];
+        if (!track) return null;
+      }
       const video = document.createElement("video");
       video.muted = true;
       video.srcObject = stream;
-      await video.play();
-      const ready = await waitForVideoDimensions(video, 600);
+      try { await video.play(); } catch { /* a portal stream stays frameless until the dialog is answered; the wait below covers it */ }
+      let ready = false;
+      if (portal) {
+        // The portal stream may have no frame until the user answers the
+        // share dialog; a cancel ends the track (fail fast, no long hang).
+        const endedFirst = new Promise((resolve) => {
+          if (typeof track.addEventListener === "function") {
+            track.addEventListener("ended", () => resolve(true));
+          } else {
+            resolve(false);
+          }
+        });
+        const outcome = await Promise.race([
+          waitForVideoDimensions(video, PORTAL_FIRST_FRAME_WAIT_MS).then((ok) => ({ ok })),
+          endedFirst.then(() => ({ ended: true })),
+        ]);
+        if (outcome.ended) { markDenied(id); return null; }
+        ready = outcome.ok;
+      } else {
+        ready = await waitForVideoDimensions(video, 600);
+      }
       if (!ready) return null;
-      const result = grabFromVideo(video, binary);
+      const result = grabFromVideo(video, binary, label);
       if (!result) return null;
       if (keepAlive) {
         const entry = { sourceId: id, stream, video, track };

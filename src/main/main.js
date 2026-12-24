@@ -24,7 +24,7 @@
 
 "use strict";
 
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell, Tray, Menu, nativeImage } = require("electron");
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell, Tray, Menu, nativeImage, session } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
@@ -98,7 +98,7 @@ let readerTimer = null;             // capture/confirm round timer
 let readerUnloaded = true;          // true while the reader is not running
 let readerRoundInFlight = false;    // one round at a time
 let readerDelayMs = 0;              // backoff from the supervisor
-let readerSourceId = null;          // desktopCapturer source id of the game window
+let readerSourceId = null;          // source id of the game window (or the Wayland portal sentinel)
 let rememberedWindow = null;        // issue #16: persisted pick { name, id, rememberedAt } (match key only)
 let readerFullscreenNotice = null;  // policy notice shown while fullscreen-blocked
 let readerCaptureNotice = null;     // Wayland screen-share permission/retry notice
@@ -1096,7 +1096,7 @@ async function defaultGrabSourceFrame(opts) {
         ? raw.bytes
         : new Uint8Array(raw.bytes.buffer || raw.bytes);
       if (bytes.length !== width * height * 3) return null;
-      return { bytes, width, height };
+      return { bytes, width, height, label: String(raw.label || "") };
     }
     if (typeof raw !== "string" || raw === "") return null;
     const parsed = JSON.parse(raw);
@@ -1108,7 +1108,7 @@ async function defaultGrabSourceFrame(opts) {
     if (!b64) return null;
     const bytes = new Uint8Array(Buffer.from(b64, "base64"));
     if (bytes.length !== width * height * 3) return null;
-    return { bytes, width, height };
+    return { bytes, width, height, label: String(parsed.label || "") };
   } catch (err) {
     return null;
   }
@@ -1300,6 +1300,55 @@ function restoreRememberedWindow(sources) {
   return windowMemory.findMatchedSource(sources, rememberedWindow);
 }
 
+// Issue #16 (v2): the Wayland portal sentinel source id. It is NOT a real
+// window: on Wayland the HUD never enumerates desktop-capturer sources
+// (every getSources call is a NEW portal share dialog that Chromium cannot
+// reuse for the stream - the double prompt). The capture host recognizes
+// this sentinel and asks the portal via getDisplayMedia instead: one share
+// dialog, one approved session, and the frame is grabbed from that same
+// session.
+const WAYLAND_PORTAL_SOURCE_ID = "window:portal:0";
+
+// Issue #16 (v2): stop Chromium from opening its own picker for the
+// getDisplayMedia request (that would be a second dialog). It returns the
+// portal placeholder; the portal itself chooses the window in the single
+// share dialog, and the stream that follows is the one just approved
+// (same pattern as the SENTRY Overlay Wayland reader; electron/electron#30652).
+// The capture host is a sandboxed renderer: it needs the media / display-capture
+// permissions granted before getDisplayMedia can run at all, so those are set
+// first (exactly like the overlay's installDisplayMediaHandler).
+// Wayland only; a failure leaves the default behavior in place.
+function installWaylandDisplayMediaHandler() {
+  if (!IS_WAYLAND) return;
+  try {
+    const ses = session.defaultSession;
+    if (!ses) return;
+    // Grant the media / display-capture permissions the capture host needs
+    // to run getDisplayMedia (proven requirement from the sister overlay
+    // reader); everything else stays at the default.
+    if (typeof ses.setPermissionCheckHandler === "function") {
+      ses.setPermissionCheckHandler((_wc, permission) => (
+        permission === "media" || permission === "display-capture" || permission === "mediaKeySystem"
+      ));
+    }
+    if (typeof ses.setPermissionRequestHandler === "function") {
+      ses.setPermissionRequestHandler((_wc, permission, callback) => {
+        callback(permission === "media" || permission === "display-capture" || permission === "mediaKeySystem");
+      });
+    }
+    if (typeof ses.setDisplayMediaRequestHandler === "function") {
+      ses.setDisplayMediaRequestHandler(
+        (request, callback) => {
+          try {
+            callback({ video: { id: WAYLAND_PORTAL_SOURCE_ID, name: "Window picked in share dialog" } });
+          } catch { /* best effort */ }
+        },
+        { useSystemPicker: false },
+      );
+    }
+  } catch { /* best effort */ }
+}
+
 async function readerCaptureRound() {
   const isWayland = typeof IS_WAYLAND !== "undefined" && Boolean(IS_WAYLAND);
   let frame = null;
@@ -1321,49 +1370,81 @@ async function readerCaptureRound() {
       readerRound(null, null, null);
       return;
     }
-    // Issue #16: ask once. ONE source listing per round: the remembered
-    // pick is matched against it first (no second chooser when the desktop
-    // still lists/grants the window), and the chooser fallback reuses the
-    // same list.
-    const sources = await captureLib.listCaptureSources({ desktopCapturer: captureDeps.desktopCapturer });
-    let source = restoreRememberedWindow(sources);
-    if (!source) {
-      source = capturePolicy.pickGameSource(sources, { allowWaylandPortalWindow: isWayland });
-    }
-    if (!source) {
-      if (isWayland && typeof waylandPromptBlocked !== "undefined") {
-        waylandPromptBlocked = true;
-        // A refused/cancelled permission invalidates the saved choice: drop
-        // it so the next explicit retry asks again instead of silently
-        // trusting a permission the desktop no longer grants.
+    if (isWayland) {
+      // Issue #16 (v2): ONE approval covers the capture. On Wayland every
+      // desktopCapturer.getSources call is a NEW portal session (a new
+      // share dialog) that Chromium cannot reuse for the stream - listing
+      // first is the first of the two dialogs behind the double prompt.
+      // The capture host asks the portal via getDisplayMedia instead: that
+      // share dialog is the single approval, and the frame is grabbed from
+      // that same approved session (never a second screen-cast). Where the
+      // portal supports saved screen-share permissions it grants this
+      // without a dialog; a lost or refused permission asks exactly once,
+      // and the guard below stops any loop after a cancel. The sentinel is
+      // not a real window: the portal picks, the HUD only grabs (the
+      // capture host rejects whole-desktop picks, so that invariant holds
+      // here too).
+      readerSourceId = WAYLAND_PORTAL_SOURCE_ID;
+      frame = await captureLib.grabGameWindowFrame({
+        sourceId: readerSourceId,
+        grabSourceFrame: captureDeps.grabSourceFrame,
+      });
+      if (!frame) {
+        readerSourceId = null;
+        if (typeof waylandPromptBlocked !== "undefined") waylandPromptBlocked = true;
+        // A refused or declined pick means the saved permission is gone:
+        // drop the remembered window so the next explicit retry asks again
+        // instead of silently trusting a permission the desktop no longer
+        // grants.
         if (rememberedWindow) {
           rememberedWindow = null;
           if (settingsStore && typeof settingsStore.clearRememberedWindow === "function") {
             try { settingsStore.clearRememberedWindow(); } catch { /* ignore */ }
           }
         }
-        readerCaptureNotice = "Wayland screen-share permission was cancelled or no Star Citizen window was selected. Click Retry capture (or toggle the reader off and on) to pick the Star Citizen window.";
+        readerCaptureNotice = "Wayland screen-share was declined or the selected window could not be captured. Click Retry capture (or toggle the reader off and on) to pick the Star Citizen window.";
+        if (typeof pushReaderState === "function") pushReaderState();
+        readerRound(null, null, null);
+        return;
+      }
+      // Remember the approved pick for the next launch (the picked
+      // window's name when the grab reported it); the desktop's saved
+      // permission does the actual grant on relaunch where it supports
+      // that.
+      rememberWindowPick({
+        name: frame.label || (rememberedWindow && rememberedWindow.name) || "star citizen",
+        id: WAYLAND_PORTAL_SOURCE_ID,
+        rememberedAt: typeof Date.now === "function" ? Date.now() : 0,
+      });
+      if (typeof readerCaptureNotice !== "undefined" && readerCaptureNotice) {
+        readerCaptureNotice = null;
         if (typeof pushReaderState === "function") pushReaderState();
       }
-      readerRound(null, null, null);
-      return;
-    }
-    readerSourceId = String(source.id || "");
-    rememberWindowPick(source);
-    frame = await captureLib.grabGameWindowFrame({
-      sourceId: readerSourceId,
-      grabSourceFrame: captureDeps.grabSourceFrame,
-    });
-    if (!frame) {
-      readerSourceId = null;
-      if (isWayland && typeof waylandPromptBlocked !== "undefined") {
-        waylandPromptBlocked = true;
-        readerCaptureNotice = "Could not capture the selected Wayland window. Click Retry capture (or toggle the reader off and on) to try again.";
+    } else {
+      // Issue #16 (X11/Windows, no portal): ask once. ONE source listing
+      // per round; the remembered pick is matched against it first and the
+      // policy fallback reuses the same list (screen: rows never pass).
+      const sources = await captureLib.listCaptureSources({ desktopCapturer: captureDeps.desktopCapturer });
+      let source = restoreRememberedWindow(sources);
+      if (!source) {
+        source = capturePolicy.pickGameSource(sources, { allowWaylandPortalWindow: false });
+      }
+      if (!source) {
+        readerRound(null, null, null);
+        return;
+      }
+      readerSourceId = String(source.id || "");
+      rememberWindowPick(source);
+      frame = await captureLib.grabGameWindowFrame({
+        sourceId: readerSourceId,
+        grabSourceFrame: captureDeps.grabSourceFrame,
+      });
+      if (!frame) {
+        readerSourceId = null;
+      } else if (typeof readerCaptureNotice !== "undefined" && readerCaptureNotice) {
+        readerCaptureNotice = null;
         if (typeof pushReaderState === "function") pushReaderState();
       }
-    } else if (typeof readerCaptureNotice !== "undefined" && readerCaptureNotice) {
-      readerCaptureNotice = null;
-      if (typeof pushReaderState === "function") pushReaderState();
     }
   }
 
@@ -2310,6 +2391,9 @@ app.whenReady().then(() => {
   if (!hasSingleInstanceLock) return;
   initSettingsStore();
   restoreAccount();
+  // Issue #16 (v2): one approval covers the capture - the display-media
+  // handler must be installed before any capture host runs getDisplayMedia.
+  installWaylandDisplayMediaHandler();
   // If a restored session has no handle yet, check /api/v1/auth/me in the
   // background so the Account tab shows who is signed in.
   if (authSessionCtl) {

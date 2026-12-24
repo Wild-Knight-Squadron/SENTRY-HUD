@@ -37,10 +37,14 @@ async function listCaptureSources(deps) {
 }
 
 // Grab one frame of the game window source as raw RGB24 bytes plus its
-// dimensions. The frame is produced by the injected capturer surface:
-// deps.desktopCapturer -> getUserMedia on the source id -> draw to an
-// OffscreenCanvas -> getImageData -> RGB24. Returns { bytes, width, height }
-// or null when the source cannot be captured (pause path, never a throw).
+// dimensions. The frame is produced by the injected capturer surface: on
+// X11/Windows the capture host runs getUserMedia on the source id; on
+// Wayland it asks the portal via getDisplayMedia (the single share dialog,
+// issue #16 v2) - and in both cases the frame is drawn from that same
+// approved session to an OffscreenCanvas -> getImageData -> RGB24. Returns
+// { bytes, width, height, label } (label = the picked window's name, "" if
+// unknown) or null when the source cannot be captured (pause path, never a
+// throw).
 async function grabGameWindowFrame(deps) {
   const d = deps && typeof deps === "object" ? deps : {};
   const sourceId = String(d.sourceId || "");
@@ -58,7 +62,7 @@ async function grabGameWindowFrame(deps) {
   const height = Number(frame.height);
   if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) return null;
   if (frame.bytes.length !== width * height * 3) return null;
-  return { bytes: frame.bytes, width, height };
+  return { bytes: frame.bytes, width, height, label: String(frame.label || "") };
 }
 
 module.exports = {
