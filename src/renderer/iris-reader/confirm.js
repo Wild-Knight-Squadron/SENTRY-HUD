@@ -17,9 +17,12 @@
  * Mapping to the overlay OCR path (ocr.js onTags callback):
  *   ocr.js calls options.onTags(outTags) with an array of tag objects
  *   { handle, x, y, w, h, ... } in normalised frame coordinates. This module's
- *   confirmFromTags(outTags, state) keeps a per-tag read history (keyed by lowercased handle and
- *   box position) and returns the same tags plus a `confirmed` flag when the IRIS rule fires, and
- *   a `stopped` flag when the stop rule fires. The confirmed plate becomes
+ *   confirmFromTags(outTags, state) keeps a per-plate read history (plates are
+ *   matched by lowercased handle plus proximity of the last read position, so
+ *   a nameplate that moves between reads keeps one plate) and returns the same
+ *   tags plus a `confirmed` flag when the IRIS rule fires, a `confirmed-seen`
+ *   event on later reads of an already-confirmed plate (issue #17), and a
+ *   `stopped` flag when the stop rule fires. The confirmed plate becomes
  *   { name, distance, colour, box, confidence }:
  *     name       - the agreeing handle (as read; spelling corrections are the caller's job)
  *     distance   - the caller's per-tag distance field if present, else null
@@ -46,6 +49,11 @@ const PlateStatus = Object.freeze({
 const PolicyEvent = Object.freeze({
   None: "none",
   Confirmed: "confirmed",
+  // A read of a plate that is ALREADY confirmed: the plate keeps its
+  // confirmed name on this read too (issue #17: only the transition round
+  // was reported, so the supervisor pushed the name once and the overlay
+  // cleared it the next round).
+  ConfirmedSeen: "confirmed-seen",
   Stopped: "stopped",
 });
 
@@ -68,6 +76,11 @@ function defaultPipelineSettings() {
     IgnoredReadsLimit: 6,
     LineHeightTolerance: 0.3,
     LineHeightMinTolerancePx: 2.0,
+    // HUD fix (issue #17): max distance (normalised frame fractions) between
+    // a repeat read and the plate's last read position for them to count as
+    // the SAME nameplate. A plate that drifts a few pixels between frames in
+    // flight must keep its read history instead of starting a new plate.
+    PlateMatchDistance: 0.03,
   };
 }
 
@@ -303,6 +316,12 @@ class PlateState {
     this.lastReadMs = 0;
     this.name = null;
     this.recent = [];
+    // HUD fix (issue #17): proximity matching. The lowercased handle and the
+    // normalised position of the plate's LAST read, so a repeat read of the
+    // same nameplate at a slightly different position reuses this plate.
+    this.handle = null;
+    this.x = null;
+    this.y = null;
   }
 
   record(read, maxHistory) {
@@ -341,7 +360,14 @@ class ReadPolicy {
     }
 
     plate.record({ ms: observation.ms, frame: observation.frame, kind, name, nameWidth: observation.nameWidth }, s.MaxPlateReadHistory);
-    if (plate.status === PlateStatus.Confirmed || plate.status === PlateStatus.Stopped) {
+    if (plate.status === PlateStatus.Confirmed) {
+      // HUD fix (issue #17): a confirmed plate keeps its confirmed name on
+      // every later read while it is still being seen. Report it as
+      // "confirmed-seen" so the supervisor keeps the name in the overlay
+      // output on every round, not only the round it became confirmed.
+      return { event: PolicyEvent.ConfirmedSeen, kind, name: plate.name, duplicateOf: null };
+    }
+    if (plate.status === PlateStatus.Stopped) {
       return { event: PolicyEvent.None, kind, name, duplicateOf: null };
     }
     plate.status = kind === ReadKind.Unclear ? PlateStatus.Unclear : PlateStatus.Unconfirmed;
@@ -390,20 +416,62 @@ function plateOutput(plate, tag, colour) {
   };
 }
 
+/* HUD fix (issue #17): proximity matching.
+ *
+ * A nameplate moves between reads (in-flight the plate drifts every frame,
+ * and the reader reports slightly different positions each time). Keying the
+ * plate states by the EXACT position ("handle@x,y,w,h") therefore started a
+ * brand-new plate on every read, and a moving plate never accumulated the 3
+ * agreeing reads it needs to confirm. Match by proximity instead: the same
+ * lowercased handle within maxDistance (normalised frame fractions) of the
+ * plate's last read position is the same nameplate. Returns the nearest
+ * matching plate, or null when the read is a new sighting. */
+function matchPlate(states, handleLower, x, y, maxDistance) {
+  if (!states || typeof states.values !== "function") return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  let best = null;
+  let bestD = Infinity;
+  for (const plate of states.values()) {
+    if (!plate || plate.handle !== handleLower) continue;
+    if (!Number.isFinite(plate.x) || !Number.isFinite(plate.y)) continue;
+    const dx = x - plate.x;
+    const dy = y - plate.y;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d <= maxDistance && d < bestD) {
+      best = plate;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
 /* Feed a list of ocr.js onTags tags into per-key plate states.
  * tags: [{ handle, x, y, w, h, distance?, frameMs?, lineHeight?, colour? }]
- * states: Map key -> PlateState (caller keeps it across frames; key = lowercased handle + box)
+ * states: Map key -> PlateState (caller keeps it across frames; plates are
+ * matched by handle + proximity, so a moving plate keeps one plate state)
  * returns: array of { tag, event, output } in tag order */
 function confirmFromTags(tags, states, policy, frameMs) {
   const out = [];
+  const p = policy && policy.settings ? policy.settings : null;
+  const maxDistance = (p && Number.isFinite(p.PlateMatchDistance) && p.PlateMatchDistance > 0)
+    ? p.PlateMatchDistance
+    : defaultPipelineSettings().PlateMatchDistance;
   for (const tag of tags || []) {
     const handle = String(tag.handle || "").trim();
     if (!handle) continue;
-    const key = `${handle.toLowerCase()}@${tag.x},${tag.y},${tag.w},${tag.h}`;
-    let plate = states.get(key);
+    const handleLower = handle.toLowerCase();
+    const x = Number(tag.x);
+    const y = Number(tag.y);
+    let plate = matchPlate(states, handleLower, x, y, maxDistance);
     if (!plate) {
       plate = new PlateState(states.size);
-      states.set(key, plate);
+      plate.handle = handleLower;
+      plate.x = Number.isFinite(x) ? x : 0;
+      plate.y = Number.isFinite(y) ? y : 0;
+      states.set(handleLower + "@" + plate.id, plate);
+    } else {
+      if (Number.isFinite(x)) plate.x = x;
+      if (Number.isFinite(y)) plate.y = y;
     }
     const ms = tag.frameMs != null ? tag.frameMs : frameMs;
     const observation = {

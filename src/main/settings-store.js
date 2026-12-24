@@ -37,11 +37,17 @@ const contactsSettings = require("./contacts-settings");
 const widgetPositions = require("./widget-positions");
 const contactLists = require("./contact-lists");
 const authSession = require("./auth-session");
+const overlayVisibility = require("./overlay-visibility");
+const windowMemory = require("./window-memory");
 
 // HUD-7: the local contacts book. Capped so a stray write loop cannot grow
 // the file without bound.
 const CONTACTS_KEY = "contacts";
 const CONTACTS_MAX = 200;
+
+// Issue #16: the remembered Star Citizen window pick. Only the normalized
+// match key ({ name, id, rememberedAt }) is stored; garbage -> null.
+const REMEMBERED_WINDOW_KEY = "rememberedWindow";
 
 function normalizeContactEntry(entry) {
   const e = entry && typeof entry === "object" ? entry : {};
@@ -105,6 +111,13 @@ function createSettingsStore(deps) {
       raw[widgetPositions.POSITIONS_KEY],
     );
     out[contactLists.SETTINGS_KEY] = contactLists.normalizeContactLists(raw[contactLists.SETTINGS_KEY]);
+    // HUD-13: the keep-visible choice persists as a real boolean only.
+    out[overlayVisibility.KEEP_VISIBLE_KEY] = overlayVisibility.normalizeKeepOverlayVisible(
+      raw[overlayVisibility.KEEP_VISIBLE_KEY],
+    );
+    // Issue #16: the remembered window pick (a name/id match key only, never
+    // a capture token). Garbage falls back to null so the HUD asks once.
+    out[REMEMBERED_WINDOW_KEY] = windowMemory.normalizeRemembered(raw[REMEMBERED_WINDOW_KEY]);
     return out;
   }
 
@@ -211,6 +224,35 @@ function createSettingsStore(deps) {
     return next[contactLists.SETTINGS_KEY];
   }
 
+  // HUD-13: persist the "Keep overlay visible even when Star Citizen is
+  // not detected" choice. Only a real boolean survives; anything else is
+  // stored as false. Returns the full settings object after the write.
+  function setKeepOverlayVisible(enabled) {
+    const next = load();
+    next[overlayVisibility.KEEP_VISIBLE_KEY] = overlayVisibility.normalizeKeepOverlayVisible(enabled);
+    writeRaw(next);
+    return next;
+  }
+
+  // --- Issue #16: the remembered window pick (ask once, remember across launches) ---
+  function loadRememberedWindow() {
+    const raw = readRaw();
+    return windowMemory.normalizeRemembered(raw[REMEMBERED_WINDOW_KEY]);
+  }
+
+  function saveRememberedWindow(entry) {
+    const pick = windowMemory.normalizeRememberedWindow(entry);
+    const next = load();
+    if (pick) next[REMEMBERED_WINDOW_KEY] = pick;
+    else delete next[REMEMBERED_WINDOW_KEY];
+    writeRaw(next);
+    return pick;
+  }
+
+  function clearRememberedWindow() {
+    return saveRememberedWindow(null);
+  }
+
   // --- HUD-5: account book (method/handle + safeStorage ciphertext only) ---
   function loadAuth() {
     const raw = readRaw();
@@ -239,7 +281,8 @@ function createSettingsStore(deps) {
 
   return {
     load, patch, setPosition, resetContactsWidgets, loadAuth, saveAuth, clearAuth,
-    loadContacts, addContact, removeContact, loadLists, saveLists, file,
+    loadContacts, addContact, removeContact, loadLists, saveLists, setKeepOverlayVisible, file,
+    loadRememberedWindow, saveRememberedWindow, clearRememberedWindow,
   };
 }
 

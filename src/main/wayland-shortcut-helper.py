@@ -21,7 +21,29 @@ def emit(obj):
     sys.stdout.flush()
 
 
+def set_parent_death_signal():
+    """Exit when the HUD process that started us dies (crash or kill).
+
+    A crashed HUD used to leave this helper alive holding the Ctrl+Shift+S
+    binding, so a fresh HUD start came up with no helper of its own and
+    shortcut presses went to the leftover helper. PR_SET_PDEATHSIG makes the
+    kernel kill us as soon as the parent goes, by any means. The portal drops
+    our session when the D-Bus connection closes, so the binding frees up for
+    the next HUD run. Best effort: never fail the helper because of this.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        PR_SET_PDEATHSIG = 1
+        libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    except Exception:
+        pass
+
+
 def main():
+    set_parent_death_signal()
     shortcut_id = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else "interact-mode"
     preferred_trigger = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else "CTRL+SHIFT+s"
     description = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else "Toggle SENTRY HUD interact mode"
@@ -48,6 +70,20 @@ def main():
         return 1
 
     loop = GLib.MainLoop()
+
+    def on_bus_disconnected(_conn):
+        # If the session bus goes away the binding is gone with it. Exit so
+        # we do not sit around holding a dead session; the HUD (or the next
+        # HUD run) starts a fresh helper when it needs one.
+        emit({"type": "error", "code": "bus-disconnected",
+              "message": "Session bus disconnected; the shortcut helper is exiting."})
+        loop.quit()
+
+    try:
+        bus.connect("disconnect", on_bus_disconnected)
+    except Exception:
+        pass
+
     portal_dest = "org.freedesktop.portal.Desktop"
     portal_path = "/org/freedesktop/portal/desktop"
     portal_iface = "org.freedesktop.portal.GlobalShortcuts"

@@ -67,11 +67,14 @@ function formatShortcutStatus(info) {
       detail: "Ctrl+Shift+S is already in use by another app or an older SENTRY HUD instance. Close extra HUD instances or use Toggle Interact Mode below.",
     };
   }
+  const helperError = String(s.helperError || "").trim();
   return {
     backend: "local-only",
     active: false,
     trigger: "Ctrl+Shift+S",
-    detail: "Global Ctrl+Shift+S unavailable; press Ctrl+Shift+S while a HUD window is focused or use Toggle Interact Mode below.",
+    detail: helperError
+      ? "Global Ctrl+Shift+S is unavailable (" + helperError + "). Restart SENTRY HUD, press Ctrl+Shift+S while a HUD window is focused, or use Toggle Interact Mode below."
+      : "Global Ctrl+Shift+S unavailable; press Ctrl+Shift+S while a HUD window is focused or use Toggle Interact Mode below.",
   };
 }
 
@@ -86,12 +89,20 @@ function createWaylandGlobalShortcutClient(opts) {
   const readScript = typeof o.readScript === "function"
     ? o.readScript
     : () => fs.readFileSync(HELPER_PATH, "utf8");
+  // A fresh HUD run must not be left without its own helper: if the helper
+  // exits before it could bind (or dies right after), restart it a bounded
+  // number of times and report each failure through onStatus.
+  const maxRetries = Number.isFinite(Number(o.maxRetries)) ? Math.max(0, Number(o.maxRetries)) : 3;
+  const retryDelayMs = Number.isFinite(Number(o.retryDelayMs)) ? Math.max(0, Number(o.retryDelayMs)) : 500;
 
   let child = null;
   let stopped = false;
+  let bound = false;
+  let retries = 0;
+  let retryTimer = null;
   let stdoutBuf = "";
 
-  function start() {
+  function spawnChild() {
     if (child || stopped) return false;
     let scriptText;
     try {
@@ -110,6 +121,7 @@ function createWaylandGlobalShortcutClient(opts) {
       child = null;
       return false;
     }
+    stdoutBuf = "";
     if (child.stdin) {
       try {
         child.stdin.write(scriptText);
@@ -130,6 +142,10 @@ function createWaylandGlobalShortcutClient(opts) {
             if (msg.type === "activated" && (!msg.id || msg.id === shortcutId)) {
               onActivate(msg);
             } else if (msg.type === "bound") {
+              if (msg.ok) {
+                bound = true;
+                retries = 0;
+              }
               onStatus({
                 ok: Boolean(msg.ok),
                 trigger: String(msg.trigger || ""),
@@ -147,24 +163,71 @@ function createWaylandGlobalShortcutClient(opts) {
     if (typeof child.on === "function") {
       child.on("error", (err) => {
         onStatus({ ok: false, error: err && err.message ? err.message : "child-error" });
-        child = null;
       });
-      child.on("exit", () => {
+      child.on("exit", (code) => {
+        if (child === null) return; // already torn down or replaced
         child = null;
+        if (stopped) return;
+        // The helper died without a clean stop. Surface it, then try to give
+        // this HUD run its own helper again (bounded) so a fresh start is not
+        // left without one while a leftover helper holds the binding.
+        onStatus({
+          ok: false,
+          error: "helper-exited",
+          code: Number.isFinite(Number(code)) ? Number(code) : 0,
+          message: bound
+            ? "Shortcut helper exited after binding; the global shortcut is no longer active."
+            : "Shortcut helper exited before it could bind the shortcut.",
+        });
+        scheduleRetry();
       });
     }
     return true;
   }
 
+  function scheduleRetry() {
+    if (stopped || child || retryTimer) return;
+    if (retries >= maxRetries) {
+      onStatus({ ok: false, error: "helper-exited", message: "Shortcut helper keeps exiting; not retrying further." });
+      return;
+    }
+    retries += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (!stopped && !child) spawnChild();
+    }, retryDelayMs);
+    if (retryTimer && typeof retryTimer.unref === "function") retryTimer.unref();
+  }
+
+  function start() {
+    if (child || stopped) return false;
+    return spawnChild();
+  }
+
   function stop() {
     stopped = true;
+    if (retryTimer) {
+      try { clearTimeout(retryTimer); } catch { /* ignore */ }
+      retryTimer = null;
+    }
     if (child) {
       try { child.kill("SIGTERM"); } catch { /* already exited */ }
       child = null;
     }
   }
 
-  return { start, stop };
+  // Test/inspection surface; not used by the app beyond start/stop.
+  function state() {
+    return {
+      running: Boolean(child),
+      bound,
+      retries,
+      stopped,
+      retryPending: Boolean(retryTimer),
+    };
+  }
+
+  return { start, stop, state };
 }
 
 module.exports = {

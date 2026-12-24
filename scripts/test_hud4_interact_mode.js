@@ -80,6 +80,8 @@ const root = path.join(__dirname, "..");
   const block = mainSrc.slice(start, end);
 
   const policy = require(path.join(root, "src", "main", "window-policy.js"));
+  // HUD-13: applyMode now routes through the shared pure visibility rule.
+  const overlayVisibility = require(path.join(root, "src", "main", "overlay-visibility.js"));
   let ignoreSent = null;
   let sentMode = null;
   const overlayWindow = {
@@ -102,8 +104,14 @@ const root = path.join(__dirname, "..");
     overlayIgnoreMouseOptions: policy.overlayIgnoreMouseOptions,
     lookupWindowsVisible: policy.lookupWindowsVisible,
     shouldAcceptHotkeyTrigger: policy.shouldAcceptHotkeyTrigger,
+    overlayVisibility,
     overlayWindow,
     hudMode: policy.MODE_PLAY,
+    gameFound: false,
+    // HUD-13 review correction: applyMode play-mode branch reads the real
+    // on-screen verdict (a process-only /proc row is not on screen).
+    gameOnScreenFlag: false,
+    keepOverlayVisible: false,
     lastHotkeyTriggerAt: null,
     auxiliaryWindows,
     console,
@@ -191,8 +199,9 @@ const root = path.join(__dirname, "..");
   // HUD-4 correction added moveWidget (hud:widget-move) next to the
   // exitInteract action; HUD-5 added onAccount (hud:account) and the
   // HUD-5 correction added onDeviceSignIn (hud:device-signin); HUD-6/7
-  // added openReport/openLookup and HUD-8 added onContactLists.
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "onContactLists"]);
+  // added openReport/openLookup and HUD-8 added onContactLists; GitHub
+  // issue #14 added requestOverlayKeyboard (hud:overlay-keyboard).
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "requestOverlayKeyboard", "onContactLists"]);
   exposed.api.onTags(() => {});
   exposed.api.onWidgetSettings(() => {});
   exposed.api.onMode(() => {});
@@ -384,29 +393,29 @@ const root = path.join(__dirname, "..");
   console.log("overlay.html: interact-mode chrome markup: ok");
 }
 
-// --- drop-in module: sample widgets only in interact mode ---
+// --- drop-in module: payload tags only (the sample widgets were removed,
+// SENTRY-HUD-Source#15; arrangement uses the real contacts and filter-list
+// widgets) ---
 {
   const ui = require(path.join(root, "packages", "sentry-overlay-ui", "sentry-overlay-ui.js"));
   const live = [{ id: "t1", display: "SynthPilotA", x: 0.5, y: 0.25 }];
-  // Play mode: only the payload tags (no samples).
   assert.strictEqual(ui.modeOf({ mode: "play" }), "play");
   assert.strictEqual(ui.modeOf({}), "play");
   assert.strictEqual(ui.modeOf({ mode: "junk" }), "play");
   assert.strictEqual(ui.modeOf({ mode: "interact" }), "interact");
+  // The sample widgets are gone: SAMPLE_TAGS is no longer exported.
+  assert.strictEqual(ui.SAMPLE_TAGS, undefined, "SAMPLE_TAGS must not be exported anymore");
   const s1 = { ownerDocument: { createElement: () => ({ innerHTML: "", parentNode: null, className: "", appendChild() {} }) }, appendChild() {} };
   const inst = ui.create();
   const host = { width: 1920, height: 1080 };
+  // Both modes draw exactly the payload tags (no sample widgets in either).
   const drawnPlay = inst.render(s1, { mode: "play", tags: live }, host);
   assert.strictEqual(drawnPlay, 1);
-  // Interact mode: payload tags + the two sample widgets (made-up names).
   const s2 = { ownerDocument: { createElement: () => ({ innerHTML: "", parentNode: null, className: "", appendChild() {} }) }, appendChild() {} };
   const inst2 = ui.create();
   const drawnInteract = inst2.render(s2, { mode: "interact", tags: live }, host);
-  assert.strictEqual(drawnInteract, 3);
-  // The sample names are the synthetic fixture names.
-  const sampleNames = ui.SAMPLE_TAGS.map((t) => t.display);
-  assert.deepStrictEqual(sampleNames, ["SynthPilotA", "SynthPilotB"]);
-  console.log("sentry-overlay-ui.js: sample widgets by mode: ok");
+  assert.strictEqual(drawnInteract, 1);
+  console.log("sentry-overlay-ui.js: payload tags only (samples removed): ok");
 }
 
 // --- HUD-4 correction: drop-in module drag surface (overrides, draggable
@@ -474,7 +483,8 @@ const root = path.join(__dirname, "..");
   }
 
   // Interact mode: every drawn tag is marked draggable and onTag fires
-  // once per drawn tag.
+  // once per drawn tag. (The sample widgets were removed,
+  // SENTRY-HUD-Source#15: interact mode draws only the payload tags.)
   {
     const { layer, stage } = fakeStage();
     const inst = ui.create();
@@ -485,10 +495,10 @@ const root = path.join(__dirname, "..");
     }, { width: 1000, height: 600 }, {
       onTag: (node, entry) => { seen.push({ id: entry.tag.id, draggable: layer.innerHTML.indexOf('data-id="' + entry.tag.id + '"') !== -1 }); },
     });
-    assert.strictEqual(n, 3); // payload + two samples
-    assert.strictEqual(seen.length, 3, "onTag must fire once per drawn tag");
+    assert.strictEqual(n, 1); // the payload tag only (samples removed)
+    assert.strictEqual(seen.length, 1, "onTag must fire once per drawn tag");
     const draggableCount = (layer.innerHTML.match(/data-draggable="1"/g) || []).length;
-    assert.strictEqual(draggableCount, 3, "every interact-mode tag must be draggable");
+    assert.strictEqual(draggableCount, 1, "every interact-mode tag must be draggable");
     console.log("interact-mode draggable marks: ok");
   }
 
@@ -542,7 +552,9 @@ const root = path.join(__dirname, "..");
     // The markup itself must NOT carry a style attribute anywhere (CSP).
     assert.ok(layer.innerHTML.indexOf("style=") === -1, "the module must not emit inline style attributes (style-src 'self' refuses them)");
     // Every drawn tag got its placed box applied through the CSSOM.
-    assert.strictEqual(applied.length, 3, "the applier must run once per drawn tag");
+    // (The sample widgets were removed, SENTRY-HUD-Source#15: interact mode
+    // draws only the payload tag.)
+    assert.strictEqual(applied.length, 1, "the applier must run once per drawn tag");
     assert.ok(applied.every((a) => a.ok === true));
     // The override tag (t1) is placed at the override point: with the
     // right anchor the name sits left of x=100, so the applied left must

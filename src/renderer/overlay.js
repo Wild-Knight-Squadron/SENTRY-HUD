@@ -19,10 +19,11 @@
  * HUD-4: the mode arrives over hud:mode ("play" | "interact"). The main
  * process owns the mode (hotkey / Esc / Done all go through it); this
  * script only shows/hides the interact-mode chrome (grid, "Interact mode"
- * badge, Done button), passes the mode into every render (interact mode
- * draws the sample contacts widgets with made-up names) and asks the main
+ * badge, Done button), passes the mode into every render and asks the main
  * process to leave interact mode on Esc or Done. The renderer never flips
- * the window's click-through state itself.
+ * the window's click-through state itself. The sample contacts widgets
+ * were removed (SENTRY-HUD-Source#15); arrangement uses the real contacts
+ * and filter-list widgets.
  *
  * HUD-4 correction: widget dragging. The widget settings payload carries
  * the arranged positions book ({ id -> {x, y} }, 0..1 fractions); every
@@ -472,15 +473,36 @@
   function openLookup() {
     if (mode !== "interact") return;
     if (lookupPanelEl) {
-      lookupPanelOpen = true;
-      applyChrome(mode);
-      if (lookupQueryEl && typeof lookupQueryEl.focus === "function") {
-        try { lookupQueryEl.focus(); } catch { /* optional */ }
-      }
+      openLookupPanel();
       return;
     }
     if (window.sentryHud && typeof window.sentryHud.openLookup === "function") {
       window.sentryHud.openLookup().catch(() => { /* never throw in the UI */ });
+    }
+  }
+
+  // GitHub issue #14: open the in-overlay lookup panel and make the field
+  // ready for typing. Focus the field inside the page, and ask the main
+  // process to take keyboard focus for the overlay window too: when
+  // interact mode was entered from the control window, some compositors
+  // keep keyboard focus with the window that was clicked, so the in-page
+  // field focus alone never receives keystrokes.
+  function openLookupPanel() {
+    lookupPanelOpen = true;
+    applyChrome(mode);
+    if (lookupQueryEl && typeof lookupQueryEl.focus === "function") {
+      try { lookupQueryEl.focus(); } catch { /* optional */ }
+    }
+    requestOverlayKeyboard();
+  }
+
+  // GitHub issue #14: ask the main process to take keyboard focus for the
+  // overlay window. The main process validates the request (interact mode
+  // only) and re-activates the overlay window after a short delay, so the
+  // in-page field focus actually receives typing.
+  function requestOverlayKeyboard() {
+    if (window.sentryHud && typeof window.sentryHud.requestOverlayKeyboard === "function") {
+      try { window.sentryHud.requestOverlayKeyboard(); } catch { /* never throw in the UI */ }
     }
   }
 
@@ -610,6 +632,18 @@
   }
   if (lookupCloseEl && typeof lookupCloseEl.addEventListener === "function") {
     lookupCloseEl.addEventListener("click", closeLookupPanel);
+  }
+  // GitHub issue #14: clicking the lookup field (or anywhere in the open
+  // panel) gives the page a chance to take keyboard focus through the main
+  // process. The main process ignores the request outside interact mode.
+  if (lookupPanelEl && typeof lookupPanelEl.addEventListener === "function") {
+    lookupPanelEl.addEventListener("pointerdown", (event) => {
+      if (mode !== "interact") return;
+      if (event && event.target === lookupQueryEl && lookupQueryEl && typeof lookupQueryEl.focus === "function") {
+        try { lookupQueryEl.focus(); } catch { /* optional */ }
+      }
+      requestOverlayKeyboard();
+    });
   }
   if (typeof window.addEventListener === "function") {
     window.addEventListener("keydown", (event) => {

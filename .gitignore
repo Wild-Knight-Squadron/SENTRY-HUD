@@ -2,6 +2,10 @@ node_modules/
 dist/
 *.log
 
+# Python bytecode cache (the Wayland shortcut helper is a .py file).
+__pycache__/
+*.pyc
+
 # IRIS reader wasm build artifact (native/iris-wasm/build.sh output).
 # The models are committed; the compiled module is built locally.
 src/renderer/iris-reader/iris.wasm

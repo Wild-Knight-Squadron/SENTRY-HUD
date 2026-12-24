@@ -8,6 +8,50 @@ the version numbers follow the SENTRY Overlay release line.
 
 ### Fixed
 
+- **Ctrl+Shift+S interact-mode shortcut on Wayland (issue #3).** A crashed HUD
+  copy no longer leaves its Wayland shortcut helper running while it holds
+  the Ctrl+Shift+S binding, and a fresh HUD start is not left without its
+  own helper. The helper now exits as soon as the HUD process that started
+  it dies (by any means, including a crash), so the binding frees up for the
+  next HUD run. If the helper exits before it could bind the shortcut, the
+  running HUD restarts it a bounded number of times and reports the failure
+  in the Overview tab. The helper also exits when the session bus
+  disconnects instead of sitting around holding a dead session.
+- **Name reader never kept player names (issue #17).** A nameplate that
+  moves between reads (normal in-flight motion) now keeps its read history
+  instead of starting a new unconfirmed plate on every pixel of drift, so
+  moving plates confirm like still ones. And once a name is confirmed it
+  stays in the overlay output on every round while the plate is still being
+  seen, instead of being cleared on the next round; it leaves the overlay
+  when the plate no longer appears. The Observed Players readout now fills
+  in as well, since it is recorded from the names the overlay is pushed.
+  An unchanged captured frame (a mostly still scene, where reading is
+  skipped) no longer clears the confirmed names either: they stay while the
+  picture is unchanged and leave only when the picture changes and the
+  plate is gone.
+- **Overlay visible when Star Citizen is not running (issue #13).** The
+  overlay no longer shows from a leftover game process with no game window.
+  A process-only row (detected with no window, the normal Wayland case)
+  does not count as "game running" on its own; the reader's own capture is
+  the proof the game window is on screen (a successful grab stamps liveness,
+  the kept-alive stream staying live keeps the row on its own, and an ended
+  capture is a one-way gone proof that only a fresh approved capture clears).
+  A minimized or withdrawn game window does not count as running either, the
+  show rule is one shared pure module, and the "keep overlay visible"
+  choice now persists across restarts.
+- **Lookup field focus (issue #14).** Opening the citizen lookup panel in
+  interact mode now takes keyboard focus for the overlay window (after a
+  short delay), so typing reaches the field even when interact mode was
+  entered from the control window (some compositors keep focus with the
+  window that was clicked). Play mode stays click-through and never takes
+  the keyboard.
+- **Sample widgets removed (issue #15).** The demo contacts widgets are no
+  longer bundled with the HUD; the shared UI package no longer ships them.
+- **One screen-share approval per capture (issue #16).** The HUD no longer
+  asks for screen share twice (a chooser dialog followed by a second portal
+  prompt): one approval covers the capture, the picked window is remembered
+  across restarts, and an explicit stop/retry re-arms the chooser. Whole-
+  desktop capture stays impossible.
 - **Filtered contact list Remove button.** Clicking Remove on a filter row now removes that row. The button previously had no effect.
 - **Name reader missed readable nameplates.** The reader now reads each
   nameplate separately, so player handles such as RADIOACTIVE_RAT and

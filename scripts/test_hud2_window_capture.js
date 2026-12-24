@@ -158,6 +158,10 @@ async function testReaderCaptureRound() {
     captureLib,
     capturePolicy: policy,
     readerSourceId: null,
+    // Issue #16: the round block reads these module-scope bindings.
+    rememberedWindow: null,
+    settingsStore: null,
+    windowMemory: require(path.join(__dirname, "..", "src", "main", "window-memory.js")),
     readerRoundInFlight: false,
     supervisor,
     readerTimer: null,

@@ -104,7 +104,7 @@ const root = path.join(__dirname, "..");
   // the HUD-4 correction added moveWidget (hud:widget-move); HUD-5 added
   // onAccount (hud:account, read-only status) and the HUD-5 correction
   // added onDeviceSignIn (hud:device-signin).
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "onContactLists"]);
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "requestOverlayKeyboard", "onContactLists"]);
   // The onTags callback registers exactly one listener, on hud:tags.
   assert.deepStrictEqual(channels, []); // nothing registers until onTags runs
   exposed.api.onTags(() => {});
@@ -155,6 +155,10 @@ const root = path.join(__dirname, "..");
     readerRoundInFlight: false,
     readerDelayMs: 0,
     readerSourceId: null,
+    // Issue #16: the round block reads these module-scope bindings.
+    rememberedWindow: null,
+    settingsStore: null,
+    windowMemory: require(path.join(root, "src", "main", "window-memory.js")),
     readerFullscreenNotice: null,
     readerCaptureState: "idle",
     lastTags: [],

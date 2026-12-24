@@ -24,7 +24,7 @@
 
 "use strict";
 
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell, Tray, Menu, nativeImage } = require("electron");
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell, Tray, Menu, nativeImage, session } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
@@ -54,11 +54,13 @@ const {
 } = require("./reader-supervisor");
 const confirmRules = require("../renderer/iris-reader/confirm.js");
 const captureLib = require("./capture-round");
+const windowMemory = require("./window-memory");
 const citizenLookupModule = require("./citizen-lookup");
 const contactsSettings = require("./contacts-settings");
 const widgetPositions = require("./widget-positions");
 const contactLists = require("./contact-lists");
 const { createSettingsStore } = require("./settings-store");
+const overlayVisibility = require("./overlay-visibility");
 const authSession = require("./auth-session");
 const navcomSignin = require("./navcom-signin");
 const reputationReportsModule = require("./reputation-reports");
@@ -80,6 +82,48 @@ let hudMode = MODE_PLAY;
 let followTimer = null;
 let gameFound = false;
 let gameDetectedVia = "";
+// HUD-13 review correction: the last poll's "game window is really on screen"
+// verdict (a real matched window not hidden, or a process-only row backed by
+// a fresh window-liveness grab). A StarCitizen.exe process with no game window
+// (booting, shutting down, leftover process) leaves this false, so the overlay
+// stays hidden for it unless interact mode or the persisted keep-visible
+// option is on.
+let gameOnScreenFlag = false;
+// HUD-13 review correction 3/4: the window-liveness signal for a process-only
+// detection row. The timestamp (ms) of the last successful grab of the game
+// window source through the capture the reader ALREADY has (the cached
+// readerSourceId and the kept-alive capture stream): a positive "the game
+// window is mapped and on screen" signal on Wayland, where the window list
+// cannot see the game window. The follow poll never calls getSources and
+// never opens a capture of its own (that would reopen the ScreenCast portal
+// prompt every poll - issue #9). The stamp only needs to outlive the slowest
+// reader backoff (LIVENESS_FRESH_MS); a live un-ended stream keeps the row on
+// screen on its own (captureStreamLive), so the overlay never blinks off
+// between slower rounds. A failed grab, an ended capture track, or the game
+// process exiting sets captureStreamGone, which proves the window is gone.
+let gameWindowLiveAt = 0;
+// HUD-13 review correction 4/5: the kept-alive capture stream was opened for
+// the game window source and has not ended. An approved live stream proves
+// the window is there (no capture listing or prompt needed - the poll only
+// reads this flag), so a running Wayland game keeps the overlay shown even
+// with the reader off, before a grab, or after a cancelled prompt (no
+// stream exists then; the process-only row falls back to counting, the
+// documented trade-off - which does NOT apply once a gone proof exists). The
+// capture host reports the track's "ended" event once
+// (hud:capture-stream-ended) -> captureStreamGone, which is ONE-WAY: it is
+// never cleared by stopping the reader, the reader rounds or the capture
+// stream. Only a fresh successful grab (or a new approved stream, the same
+// proof) clears it, so a leftover process with no game window keeps the
+// overlay hidden even when the reader is toggled afterwards.
+let captureStreamLive = false;
+// HUD-13 review correction 5: the gone proof is ONE-WAY. Once a signal has
+// proved the game window is gone (an ended track, a failed grab, or the game
+// process exiting), it stays set until a fresh successful grab or a new
+// approved kept-alive stream proves the window is BACK. Turning the reader
+// off, stopping reader rounds or stopping the capture stream NEVER clears it:
+// a leftover StarCitizen.exe process whose game window is gone keeps the
+// overlay hidden even when the reader is toggled afterwards.
+let captureStreamGone = false;
 let keepOverlayVisible = false;
 let lastRows = [];
 const IS_WAYLAND = process.platform === "linux"
@@ -97,7 +141,8 @@ let readerTimer = null;             // capture/confirm round timer
 let readerUnloaded = true;          // true while the reader is not running
 let readerRoundInFlight = false;    // one round at a time
 let readerDelayMs = 0;              // backoff from the supervisor
-let readerSourceId = null;          // desktopCapturer source id of the game window
+let readerSourceId = null;          // source id of the game window (or the Wayland portal sentinel)
+let rememberedWindow = null;        // issue #16: persisted pick { name, id, rememberedAt } (match key only)
 let readerFullscreenNotice = null;  // policy notice shown while fullscreen-blocked
 let readerCaptureNotice = null;     // Wayland screen-share permission/retry notice
 let waylandPromptBlocked = false;   // true after cancel/failure so Wayland portal never loops
@@ -106,6 +151,7 @@ let shortcutPortalBound = false;
 let shortcutPortalTrigger = "";
 let shortcutX11Registered = false;
 let shortcutX11InUse = false;
+let shortcutHelperError = "";
 let fallOffRefreshTimer = null;
 // Tray icon for this instance (kept referenced so it is not garbage collected).
 let trayIcon = null;
@@ -154,6 +200,7 @@ function overlayStatusPayload() {
       x11Registered: shortcutX11Registered,
       x11InUse: shortcutX11InUse,
       isWayland: IS_WAYLAND,
+      helperError: shortcutHelperError,
     }),
   };
 }
@@ -275,17 +322,43 @@ function createOverlayWindow() {
     pushContactListsToOverlay();
     refreshContactLists().catch(() => { /* best effort on startup */ });
     pushLookupAccount();
-    if (gameFound || hudMode === MODE_INTERACT || keepOverlayVisible) {
-      if (typeof overlayWindow.showInactive === "function" && hudMode !== MODE_INTERACT) {
-        overlayWindow.showInactive();
-      } else {
-        overlayWindow.show();
-      }
-    }
+    // HUD-13: never show the overlay from this startup path. The overlay
+    // stays hidden until the follow poll finds the game (or the persisted
+    // keep-visible / interact-mode option says otherwise). Showing here
+    // made the overlay flash at launch before the first game check and,
+    // with a stale keep-visible flag, showed it with no game running.
     pushOverlayStatus();
   });
   overlayWindow.on("closed", () => { overlayWindow = null; });
   return overlayWindow;
+}
+
+// GitHub issue #14: take keyboard focus for the overlay window on behalf of
+// its page. The in-page field focus alone is not enough when interact mode
+// was entered from the control window: some compositors (KDE Plasma Wayland
+// among them) keep keyboard focus with the window that was clicked, so the
+// control window keeps the keystrokes and typing never reaches the overlay.
+// Re-activating the overlay window after a short delay takes the keyboard
+// away from the control window and lets the in-page field receive typing.
+// The request is only honoured in interact mode (play mode stays
+// click-through and never takes the keyboard).
+function takeOverlayKeyboardNow() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  if (hudMode !== MODE_INTERACT) return;
+  try {
+    if (typeof overlayWindow.show === "function") overlayWindow.show();
+    if (typeof overlayWindow.focus === "function") overlayWindow.focus();
+    // Re-assert focusability: the window was created focusable:false and
+    // some paths (older compositors, the did-finish-load startup path) may
+    // not have re-applied it. Interact mode always takes the mouse anyway.
+    if (typeof overlayWindow.setFocusable === "function") overlayWindow.setFocusable(true);
+  } catch { /* platform optional */ }
+}
+
+function scheduleOverlayKeyboardFocus(delayMs) {
+  const delay = Number.isFinite(Number(delayMs)) ? Number(delayMs) : 250;
+  if (typeof setTimeout !== "function") { takeOverlayKeyboardNow(); return; }
+  setTimeout(() => { takeOverlayKeyboardNow(); }, delay);
 }
 
 function applyMode(mode) {
@@ -310,9 +383,23 @@ function applyMode(mode) {
       if (typeof overlayWindow.focus === "function") {
         try { overlayWindow.focus(); } catch { /* platform optional */ }
       }
-    } else if ((typeof gameFound === "undefined" || !gameFound) && (typeof keepOverlayVisible === "undefined" || !keepOverlayVisible)) {
-      if (typeof overlayWindow.isVisible === "function" && overlayWindow.isVisible()) {
-        if (typeof overlayWindow.hide === "function") overlayWindow.hide();
+    } else if (overlayVisibility.overlayShouldShow({
+      gameDetected: gameOnScreenFlag,
+      interact: false,
+      keepVisible: keepOverlayVisible,
+    })) {
+      // Play mode with a real game window on screen (not a bare process) or
+      // keep-visible on: show if hidden.
+      if (typeof overlayWindow.isVisible === "function" && !overlayWindow.isVisible()) {
+        if (typeof overlayWindow.showInactive === "function") {
+          try { overlayWindow.showInactive(); } catch { /* platform optional */ }
+        } else if (typeof overlayWindow.show === "function") {
+          try { overlayWindow.show(); } catch { /* platform optional */ }
+        }
+      }
+    } else if (typeof overlayWindow.isVisible === "function" && overlayWindow.isVisible()) {
+      if (typeof overlayWindow.hide === "function") {
+        try { overlayWindow.hide(); } catch { /* platform optional */ }
       }
     }
   }
@@ -405,13 +492,16 @@ function parseWmctrlLine(line) {
   const stateCandidate = tokens[6] || "";
   const hasStateColumn = hasGeometry && stateCandidate !== "" && stateCandidate !== last && !/\s/.test(stateCandidate) && tokens.length > 8;
   if (hasGeometry) {
+    const st = hasStateColumn ? stateCandidate : "";
     return {
       id: tokens[0],
       x: nums[0],
       y: nums[1],
       width: nums[2],
       height: nums[3],
-      state: hasStateColumn ? stateCandidate : "",
+      state: st,
+      // HUD-13: a minimized/withdrawn window is not on screen.
+      hidden: /^(iconic|withdrawn)$/i.test(st),
       windowClass: hasStateColumn ? (tokens[7] || "") : (tokens[6] || ""),
       title: tokens.slice(hasStateColumn ? 8 : 7).join(" "),
     };
@@ -424,6 +514,8 @@ function parseWmctrlLine(line) {
     width: NaN,
     height: NaN,
     state: "",
+    // HUD-13: dashed geometry is a hidden/minimized window.
+    hidden: true,
     windowClass: hasStateColumn ? (tokens[7] || "") : (tokens[6] || ""),
     title: tokens.slice(hasStateColumn ? 8 : 7).join(" "),
   };
@@ -569,33 +661,67 @@ function syncOverlay() {
   findGameWindow().then((row) => {
     gameFound = Boolean(row);
     gameDetectedVia = row && row.via ? String(row.via) : "";
-    lastGameRow = row;
-    lastGameRect = row
-      ? { x: row.x, y: row.y, width: row.width, height: row.height }
-      : null;
-    if (!overlayWindow || overlayWindow.isDestroyed()) return;
-    const state = row
-      ? { attached: true, bounds: { x: row.x, y: row.y, width: row.width, height: row.height } }
-      : { attached: false };
-    const shouldShow = overlayVisible(state) || hudMode === MODE_INTERACT || keepOverlayVisible;
-    if (shouldShow) {
-      const bounds = overlayVisible(state)
-        ? overlayBoundsForGameRect(state.bounds)
-        : primaryDisplayArea();
-      if (bounds) overlayWindow.setBounds(bounds);
-      if (!overlayWindow.isVisible()) {
-        if (hudMode === MODE_INTERACT || typeof overlayWindow.showInactive !== "function") {
-          overlayWindow.show();
-        } else {
-          overlayWindow.showInactive();
-        }
-      }
-    } else if (overlayWindow.isVisible()) {
-      overlayWindow.hide();
-    }
-    pushOverlayStatus();
-    refreshReaderFactsAndSync();
+    // HUD-13 review correction 4: remember the real on-screen verdict. A
+    // real matched window counts unless it reports hidden. A process-only
+    // row (Wayland) is judged by evidence that needs NO capture listing and
+    // NO prompt: an ended track or a failed grab (captureStreamGone) proves
+    // the window is gone; a kept-alive stream that was opened and has not
+    // ended (captureStreamLive) or a fresh grab stamp proves it is there.
+    // With no signal either way (reader off, never approved, cancelled
+    // prompt) the row counts as on screen - the HUD must not hide a running
+    // game it cannot prove otherwise (documented trade-off; a leftover
+    // process with no window cannot be told apart on Wayland without a
+    // capture). The follow poll NEVER probes, NEVER calls getSources and
+    // NEVER opens a capture of its own - no repeating ScreenCast prompt
+    // (issue #9).
+    gameOnScreenFlag = Boolean(row) && overlayVisibility.gameRowIsOnScreen(row, {
+      provenGone: captureStreamGone,
+      streamLive: captureStreamLive,
+      liveFrame: gameWindowLiveAt,
+    });
+    applyOverlayVisibility(row, gameOnScreenFlag);
   });
+}
+
+// Apply the shared visibility rule to the overlay window for one poll row.
+// Split out of syncOverlay so the capture-ended path can re-apply the rule
+// immediately (HUD-13 review correction 3).
+function applyOverlayVisibility(row, gameOnScreenFlag) {
+  lastGameRow = row;
+  lastGameRect = row
+    ? { x: row.x, y: row.y, width: row.width, height: row.height }
+    : null;
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  const state = row
+    ? { attached: true, bounds: { x: row.x, y: row.y, width: row.width, height: row.height } }
+    : { attached: false };
+  // HUD-13: the shared pure visibility rule. A real window that reports
+  // hidden (minimized/withdrawn) is not game running, and a process-only
+  // row counts only with a fresh window-liveness grab - the overlay stays
+  // hidden unless interact mode or the keep-visible option is on.
+  const gameOnScreen = gameOnScreenFlag;
+  const shouldShow = overlayVisibility.overlayShouldShow({
+    gameDetected: gameOnScreen,
+    interact: hudMode === MODE_INTERACT,
+    keepVisible: keepOverlayVisible,
+  });
+  if (shouldShow) {
+    const bounds = (gameOnScreen && overlayVisible(state))
+      ? overlayBoundsForGameRect(state.bounds)
+      : primaryDisplayArea();
+    if (bounds) overlayWindow.setBounds(bounds);
+    if (!overlayWindow.isVisible()) {
+      if (hudMode === MODE_INTERACT || typeof overlayWindow.showInactive !== "function") {
+        overlayWindow.show();
+      } else {
+        overlayWindow.showInactive();
+      }
+    }
+  } else if (overlayWindow.isVisible()) {
+    overlayWindow.hide();
+  }
+  pushOverlayStatus();
+  refreshReaderFactsAndSync();
 }
 
 function startFollowing() {
@@ -631,11 +757,19 @@ function initSettingsStore() {
     widgetSettings = contactsSettings.fromSettings(loaded);
     widgetPositionBook = widgetPositions.fromSettings(loaded);
     listsBook = contactLists.fromSettings(loaded);
+    // HUD-13: restore the persisted keep-visible choice (it used to be
+    // in-memory only and came back unchecked every launch).
+    keepOverlayVisible = overlayVisibility.normalizeKeepOverlayVisible(loaded[overlayVisibility.KEEP_VISIBLE_KEY]);
+    // Issue #16: the remembered window pick survives HUD and game
+    // relaunches (the portal still decides whether it is granted).
+    rememberedWindow = windowMemory.normalizeRemembered(loaded.rememberedWindow);
   } catch {
     settingsStore = null;
     widgetSettings = contactsSettings.fromSettings(null);
     widgetPositionBook = widgetPositions.fromSettings(null);
     listsBook = contactLists.fromSettings(null);
+    keepOverlayVisible = false;
+    rememberedWindow = null;
   }
   return widgetSettings;
 }
@@ -1053,8 +1187,43 @@ function ensureCaptureHostReady() {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
+      // HUD-13 review correction 3: one-way "capture stream ended" signal
+      // from the page (see capture-host-preload.js). No other surface.
+      preload: path.join(__dirname, "..", "preload", "capture-host-preload.js"),
     },
   });
+  // HUD-13 review correction 3/4: when the kept-alive capture stream ends
+  // (the user stopped sharing, or the window went away), the capture host
+  // reports it once. Treat the game window as gone: the process-only
+  // detection row stops counting as on screen (the overlay hides unless
+  // interact mode or the persisted keep-visible option is on). The follow
+  // poll itself never probes and never opens a capture (no repeating
+  // ScreenCast prompt, issue #9). The report must come from the capture-host
+  // window itself (event.sender), never from another window.
+  ipcMain.on("hud:capture-stream-ended", (event, sourceId) => {
+    const senderWebContents = event && event.sender ? event.sender : null;
+    if (senderWebContents
+      && (!captureHostWindow || captureHostWindow.isDestroyed()
+        || senderWebContents.id !== captureHostWindow.webContents.id)) {
+      return; // only the capture-host window may report the stream ended
+    }
+    const id = typeof sourceId === "string" ? sourceId : "";
+    if (!id) return;
+    if (readerSourceId && readerSourceId !== id) return; // a newer capture owns the stream
+    captureStreamGone = true;
+    captureStreamLive = false;
+    gameWindowLiveAt = 0;
+    // The capture track ending is the strongest "game window gone" signal
+    // (the user stopped sharing, or the window went away): re-apply the
+    // visibility rule now instead of waiting for the next poll.
+    applyOverlayVisibility(lastGameRow, Boolean(lastGameRow)
+      && overlayVisibility.gameRowIsOnScreen(lastGameRow, {
+        provenGone: true,
+        streamLive: false,
+        liveFrame: gameWindowLiveAt,
+      }));
+  });
+
   captureHostReady = new Promise((resolve) => {
     captureHostWindow.webContents.once("did-finish-load", () => resolve());
   });
@@ -1090,7 +1259,7 @@ async function defaultGrabSourceFrame(opts) {
         ? raw.bytes
         : new Uint8Array(raw.bytes.buffer || raw.bytes);
       if (bytes.length !== width * height * 3) return null;
-      return { bytes, width, height };
+      return { bytes, width, height, label: String(raw.label || "") };
     }
     if (typeof raw !== "string" || raw === "") return null;
     const parsed = JSON.parse(raw);
@@ -1102,7 +1271,7 @@ async function defaultGrabSourceFrame(opts) {
     if (!b64) return null;
     const bytes = new Uint8Array(Buffer.from(b64, "base64"));
     if (bytes.length !== width * height * 3) return null;
-    return { bytes, width, height };
+    return { bytes, width, height, label: String(parsed.label || "") };
   } catch (err) {
     return null;
   }
@@ -1253,16 +1422,102 @@ const captureDeps = {
 
 function stopCaptureStream() {
   readerSourceId = null;
+  captureStreamLive = false;
+  // HUD-13 review correction 5: stopping the stream does NOT clear the gone
+  // proof. Only a fresh successful grab or a new approved stream (the
+  // successful-grab path in readerCaptureRound) proves the window is back.
+  // Clearing it here would let a leftover process with no game window show
+  // the overlay again when the reader is turned off (the process-only row
+  // would fall back to counting with no evidence).
   if (captureHostWindow && !captureHostWindow.isDestroyed() && captureHostWindow.webContents) {
     try {
       captureHostWindow.webContents.executeJavaScript(
-        "window.__sentryStopCapture && window.__sentryStopCapture()", true
+        "window.__sentryStopCapture && window.__sentryStopCapture();" +
+        // Issue #16: an explicit stop/retry re-arms the chooser: the denial
+        // memory must not block the next explicit approval attempt.
+        "window.__sentryClearDenial && window.__sentryClearDenial();", true
       ).catch(() => {});
     } catch { /* best effort */ }
   }
 }
 
 let lastCapturedFingerprint = "";
+
+// Issue #16: remember the approved window pick (the match key only) and
+// keep it for the next launch. The desktop's own saved screen-share
+// permission decides whether the pick is granted without a chooser; a
+// refused or missing permission falls back to the chooser and re-remembers.
+function rememberWindowPick(source) {
+  const pick = windowMemory.normalizeRememberedWindow({
+    name: source && source.name,
+    id: source && source.id,
+    rememberedAt: typeof Date.now === "function" ? Date.now() : 0,
+  });
+  if (!pick) return;
+  rememberedWindow = pick;
+  if (settingsStore && typeof settingsStore.saveRememberedWindow === "function") {
+    try { settingsStore.saveRememberedWindow(pick); } catch { /* memory-only fallback */ }
+  }
+}
+
+// Issue #16: ask once - match the remembered pick against the source list
+// the round already fetched. Only sources returned by the CURRENT listing
+// are ever returned, so a remembered whole-desktop (screen:) id can never
+// match and whole-desktop capture stays impossible. Returns the source row
+// or null.
+function restoreRememberedWindow(sources) {
+  if (!rememberedWindow) return null;
+  return windowMemory.findMatchedSource(sources, rememberedWindow);
+}
+
+// Issue #16 (v2): the Wayland portal sentinel source id. It is NOT a real
+// window: on Wayland the HUD never enumerates desktop-capturer sources
+// (every getSources call is a NEW portal share dialog that Chromium cannot
+// reuse for the stream - the double prompt). The capture host recognizes
+// this sentinel and asks the portal via getDisplayMedia instead: one share
+// dialog, one approved session, and the frame is grabbed from that same
+// session.
+const WAYLAND_PORTAL_SOURCE_ID = "window:portal:0";
+
+// Issue #16 (v2): stop Chromium from opening its own picker for the
+// getDisplayMedia request (that would be a second dialog). It returns the
+// portal placeholder; the portal itself chooses the window in the single
+// share dialog, and the stream that follows is the one just approved
+// (same pattern as the SENTRY Overlay Wayland reader; electron/electron#30652).
+// The capture host is a sandboxed renderer: it needs the media / display-capture
+// permissions granted before getDisplayMedia can run at all, so those are set
+// first (exactly like the overlay's installDisplayMediaHandler).
+// Wayland only; a failure leaves the default behavior in place.
+function installWaylandDisplayMediaHandler() {
+  if (!IS_WAYLAND) return;
+  try {
+    const ses = session.defaultSession;
+    if (!ses) return;
+    // Grant the media / display-capture permissions the capture host needs
+    // to run getDisplayMedia (proven requirement from the sister overlay
+    // reader); everything else stays at the default.
+    if (typeof ses.setPermissionCheckHandler === "function") {
+      ses.setPermissionCheckHandler((_wc, permission) => (
+        permission === "media" || permission === "display-capture" || permission === "mediaKeySystem"
+      ));
+    }
+    if (typeof ses.setPermissionRequestHandler === "function") {
+      ses.setPermissionRequestHandler((_wc, permission, callback) => {
+        callback(permission === "media" || permission === "display-capture" || permission === "mediaKeySystem");
+      });
+    }
+    if (typeof ses.setDisplayMediaRequestHandler === "function") {
+      ses.setDisplayMediaRequestHandler(
+        (request, callback) => {
+          try {
+            callback({ video: { id: WAYLAND_PORTAL_SOURCE_ID, name: "Window picked in share dialog" } });
+          } catch { /* best effort */ }
+        },
+        { useSystemPicker: false },
+      );
+    }
+  } catch { /* best effort */ }
+}
 
 async function readerCaptureRound() {
   const isWayland = typeof IS_WAYLAND !== "undefined" && Boolean(IS_WAYLAND);
@@ -1271,11 +1526,28 @@ async function readerCaptureRound() {
   // Reuse the already-acquired source/stream so Wayland does not open a new
   // ScreenCast portal dialog on every poll round.
   if (readerSourceId) {
+    if (captureStreamGone) {
+      // HUD-13 review correction 4: the kept-alive stream is gone (its track
+      // ended, or a grab through it failed). The game window is gone: clear
+      // the liveness signal and the cached source so the process-only row
+      // does not count. Reopening a capture needs a fresh approval, which is
+      // a one-shot reader choice (never a poll loop).
+      gameWindowLiveAt = 0;
+      readerSourceId = null;
+      readerRound(null, null, null);
+      return;
+    }
     frame = await captureLib.grabGameWindowFrame({
       sourceId: readerSourceId,
       grabSourceFrame: captureDeps.grabSourceFrame,
     });
     if (!frame) {
+      // A grab through the kept-alive stream failed this round. The track
+      // may still be live (a transient grab failure proves nothing), so the
+      // stream flags stay; only the liveness stamp is cleared. The reader's
+      // own one-shot chooser (which respects waylandPromptBlocked and never
+      // loops the prompt after a cancel) decides what happens next round.
+      gameWindowLiveAt = 0;
       readerSourceId = null;
     }
   }
@@ -1285,37 +1557,96 @@ async function readerCaptureRound() {
       readerRound(null, null, null);
       return;
     }
-    const sources = await captureLib.listCaptureSources({ desktopCapturer: captureDeps.desktopCapturer });
-    const source = capturePolicy.pickGameSource(sources, { allowWaylandPortalWindow: isWayland });
-    if (!source) {
-      if (isWayland && typeof waylandPromptBlocked !== "undefined") {
-        waylandPromptBlocked = true;
-        readerCaptureNotice = "Wayland screen-share permission was cancelled or no Star Citizen window was selected. Click Retry capture (or toggle the reader off and on) to pick the Star Citizen window.";
+    if (isWayland) {
+      // Issue #16 (v2): ONE approval covers the capture. On Wayland every
+      // desktopCapturer.getSources call is a NEW portal session (a new
+      // share dialog) that Chromium cannot reuse for the stream - listing
+      // first is the first of the two dialogs behind the double prompt.
+      // The capture host asks the portal via getDisplayMedia instead: that
+      // share dialog is the single approval, and the frame is grabbed from
+      // that same approved session (never a second screen-cast). Where the
+      // portal supports saved screen-share permissions it grants this
+      // without a dialog; a lost or refused permission asks exactly once,
+      // and the guard below stops any loop after a cancel. The sentinel is
+      // not a real window: the portal picks, the HUD only grabs (the
+      // capture host rejects whole-desktop picks, so that invariant holds
+      // here too).
+      readerSourceId = WAYLAND_PORTAL_SOURCE_ID;
+      frame = await captureLib.grabGameWindowFrame({
+        sourceId: readerSourceId,
+        grabSourceFrame: captureDeps.grabSourceFrame,
+      });
+      if (!frame) {
+        readerSourceId = null;
+        if (typeof waylandPromptBlocked !== "undefined") waylandPromptBlocked = true;
+        // A refused or declined pick means the saved permission is gone:
+        // drop the remembered window so the next explicit retry asks again
+        // instead of silently trusting a permission the desktop no longer
+        // grants.
+        if (rememberedWindow) {
+          rememberedWindow = null;
+          if (settingsStore && typeof settingsStore.clearRememberedWindow === "function") {
+            try { settingsStore.clearRememberedWindow(); } catch { /* ignore */ }
+          }
+        }
+        readerCaptureNotice = "Wayland screen-share was declined or the selected window could not be captured. Click Retry capture (or toggle the reader off and on) to pick the Star Citizen window.";
+        if (typeof pushReaderState === "function") pushReaderState();
+        readerRound(null, null, null);
+        return;
+      }
+      // Remember the approved pick for the next launch (the picked
+      // window's name when the grab reported it); the desktop's saved
+      // permission does the actual grant on relaunch where it supports
+      // that.
+      rememberWindowPick({
+        name: frame.label || (rememberedWindow && rememberedWindow.name) || "star citizen",
+        id: WAYLAND_PORTAL_SOURCE_ID,
+        rememberedAt: typeof Date.now === "function" ? Date.now() : 0,
+      });
+      if (typeof readerCaptureNotice !== "undefined" && readerCaptureNotice) {
+        readerCaptureNotice = null;
         if (typeof pushReaderState === "function") pushReaderState();
       }
-      readerRound(null, null, null);
-      return;
-    }
-    readerSourceId = String(source.id || "");
-    frame = await captureLib.grabGameWindowFrame({
-      sourceId: readerSourceId,
-      grabSourceFrame: captureDeps.grabSourceFrame,
-    });
-    if (!frame) {
-      readerSourceId = null;
-      if (isWayland && typeof waylandPromptBlocked !== "undefined") {
-        waylandPromptBlocked = true;
-        readerCaptureNotice = "Could not capture the selected Wayland window. Click Retry capture (or toggle the reader off and on) to try again.";
+    } else {
+      // Issue #16 (X11/Windows, no portal): ask once. ONE source listing
+      // per round; the remembered pick is matched against it first and the
+      // policy fallback reuses the same list (screen: rows never pass).
+      const sources = await captureLib.listCaptureSources({ desktopCapturer: captureDeps.desktopCapturer });
+      let source = restoreRememberedWindow(sources);
+      if (!source) {
+        source = capturePolicy.pickGameSource(sources, { allowWaylandPortalWindow: false });
+      }
+      if (!source) {
+        readerRound(null, null, null);
+        return;
+      }
+      readerSourceId = String(source.id || "");
+      rememberWindowPick(source);
+      frame = await captureLib.grabGameWindowFrame({
+        sourceId: readerSourceId,
+        grabSourceFrame: captureDeps.grabSourceFrame,
+      });
+      if (!frame) {
+        readerSourceId = null;
+      } else if (typeof readerCaptureNotice !== "undefined" && readerCaptureNotice) {
+        readerCaptureNotice = null;
         if (typeof pushReaderState === "function") pushReaderState();
       }
-    } else if (typeof readerCaptureNotice !== "undefined" && readerCaptureNotice) {
-      readerCaptureNotice = null;
-      if (typeof pushReaderState === "function") pushReaderState();
     }
   }
 
   let reply = null;
   if (frame) {
+    // HUD-13 review correction 4: a successful grab of the game window source
+    // through the reader's kept-alive capture is the positive on-screen
+    // signal on Wayland - a window being captured right now is mapped. The
+    // kept-alive stream is now live: the poll reads captureStreamLive (no
+    // getSources, no prompt) so the overlay stays shown during normal play
+    // even with the reader off or between slow backoff rounds. A fresh
+    // approved capture also clears any earlier "gone" proof.
+    gameWindowLiveAt = Date.now();
+    captureStreamLive = true;
+    captureStreamGone = false;
     const fp = typeof readerSupervisor !== "undefined" && typeof readerSupervisor.frameFingerprint === "function"
       ? readerSupervisor.frameFingerprint(frame.bytes, frame.width, frame.height)
       : "";
@@ -1334,7 +1665,11 @@ async function readerCaptureRound() {
     }
   } else {
     lastCapturedFingerprint = "";
+    // No frame this round: the window is not provably on screen. Clear the
+    // liveness signal so a process-only row stops counting as on screen.
+    gameWindowLiveAt = 0;
   }
+
   readerRound(frame ? frame.bytes : null, reply, frame ? { width: frame.width, height: frame.height } : null);
 }
 
@@ -1375,6 +1710,11 @@ function stopReaderRounds() {
     readerTimer = null;
   }
   lastCapturedFingerprint = "";
+  gameWindowLiveAt = 0;
+  captureStreamLive = false;
+  // HUD-13 review correction 5: stopping reader rounds does NOT clear the
+  // gone proof either (see stopCaptureStream). A new approved capture is the
+  // only proof that the window came back.
   stopCaptureStream();
 }
 
@@ -2191,8 +2531,25 @@ ipcMain.handle("hud:set-mode", (_event, modeIn) => {
 
 ipcMain.handle("hud:overlay-status", () => overlayStatusPayload());
 
+// GitHub issue #14: the overlay renderer asks for keyboard focus when its
+// lookup field is ready (the panel opens, or any pointerdown on the page).
+// The main process takes keyboard focus for the overlay window only in
+// interact mode; play mode stays click-through and never takes the keyboard.
+ipcMain.handle("hud:overlay-keyboard", () => {
+  if (hudMode !== MODE_INTERACT) return { ok: false, reason: "not-interact" };
+  scheduleOverlayKeyboardFocus(250);
+  return { ok: true };
+});
+
 ipcMain.handle("hud:set-keep-visible", (_event, enabled) => {
   keepOverlayVisible = Boolean(enabled);
+  // HUD-13: persist the choice so it survives restarts (it used to be
+  // in-memory only and came back unchecked every launch).
+  if (settingsStore && typeof settingsStore.setKeepOverlayVisible === "function") {
+    try {
+      settingsStore.setKeepOverlayVisible(keepOverlayVisible);
+    } catch { /* best effort: the session still applies the choice */ }
+  }
   syncOverlay();
   return overlayStatusPayload();
 });
@@ -2257,6 +2614,9 @@ app.whenReady().then(() => {
   if (!hasSingleInstanceLock) return;
   initSettingsStore();
   restoreAccount();
+  // Issue #16 (v2): one approval covers the capture - the display-media
+  // handler must be installed before any capture host runs getDisplayMedia.
+  installWaylandDisplayMediaHandler();
   // If a restored session has no handle yet, check /api/v1/auth/me in the
   // background so the Account tab shows who is signed in.
   if (authSessionCtl) {
@@ -2304,6 +2664,7 @@ app.whenReady().then(() => {
       onStatus: (st) => {
         shortcutPortalBound = Boolean(st && st.ok);
         shortcutPortalTrigger = st && st.trigger ? String(st.trigger) : "";
+        shortcutHelperError = st && !st.ok && st.error ? String(st.error) : "";
         pushOverlayStatus();
       },
     });
@@ -2393,6 +2754,23 @@ module.exports = {
       gameHidden: gameHiddenFlag,
       gameFullscreen: gameFullscreenFlag,
     }),
+    // HUD-13 test seams (visibility + liveness of the process-only row).
+    syncOverlay,
+    findGameWindow,
+    overlayVisibility,
+    getGameWindowLiveAt: () => gameWindowLiveAt,
+    getGameOnScreenFlag: () => gameOnScreenFlag,
+    setCaptureStreamEnded: (ended) => {
+      captureStreamGone = Boolean(ended);
+      if (captureStreamGone) captureStreamLive = false;
+    },
+    // HUD-13 review correction 5: the test seam mirrors production - a live
+    // stream never clears a gone proof. The gone proof is only cleared by a
+    // fresh successful grab (or a new approved stream, which is the same
+    // proof); the ended report sets it.
+    setCaptureStreamLive: (live) => {
+      captureStreamLive = Boolean(live);
+    },
     // HUD-3 test seams.
     citizenLookupModule,
     contactsSettings,
