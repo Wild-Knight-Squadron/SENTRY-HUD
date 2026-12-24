@@ -291,40 +291,100 @@ function mkdtempKeepVisible() {
   console.log("HUD-13 overlay visibility rule, persistence and wiring: ok");
 }
 
-// 6. HUD-13 review correction 2 (behavioral): the window-liveness probe.
-// A process-only detection row is judged by a FRESH grab of the game window
-// source. A running Wayland session (grab succeeds) keeps the overlay
-// visible during normal play; a leftover process with no game window (grab
-// fails) does not. The probe runs independently of the reader.
-(async () => {
+// 6. HUD-13 review correction 3 (behavioral): the follow poll never probes.
+// A process-only detection row is judged by the capture the reader ALREADY
+// has (the cached readerSourceId + the kept-alive stream). Repeated follow
+// polls must NOT call getSources (each call opens a new ScreenCast portal
+// session on Wayland - the repeating prompt of issue #9) and must never open
+// a capture of their own. A running Wayland session (the reader's kept-alive
+// stream grabs fresh frames) still shows the overlay; a leftover process
+// with no game window (no approved capture, or an ended stream) stays
+// hidden.
+async function testFollowPollNeverProbes() {
   const root = path.join(__dirname, "..");
   const vis = require(path.join(root, "src", "main", "overlay-visibility.js"));
   const captureLib = require(path.join(root, "src", "main", "capture-round.js"));
   const capturePolicy = require(path.join(root, "src", "main", "capture-policy.js"));
+  const policy = require(path.join(root, "src", "main", "window-policy.js"));
   const vm = require("vm");
   const mainSrc = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
-  // Slice the capture block that holds probeWindowLiveness: from the capture
-  // marker to stopReaderRounds (the same range the capture tests slice).
-  const blockStart = mainSrc.indexOf("// --- real window capture (HUD-2 correction) ---");
-  const blockEnd = mainSrc.indexOf("function stopReaderRounds()");
-  assert.ok(blockStart > 0 && blockEnd > blockStart, "capture block must be found in main.js");
-  const block = mainSrc.slice(blockStart, blockEnd);
+
+  // Source gate: the poll path must never call the capture listing again.
+  assert.ok(!mainSrc.includes("probeWindowLiveness"), "the follow poll must not probe (removed in correction 3)");
+  const syncStart = mainSrc.indexOf("function syncOverlay() {");
+  const syncEnd = mainSrc.indexOf("// Apply the shared visibility rule");
+  assert.ok(syncStart > 0 && syncEnd > syncStart, "syncOverlay block must be found");
+  const syncBlock = mainSrc.slice(syncStart, syncEnd);
+  // Comment-tolerant gate: strip // line comments before scanning so the
+  // gate asserts real calls, not mentions.
+  const syncCode = syncBlock.split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+  assert.ok(!syncCode.includes("getSources"), "syncOverlay must never call getSources");
+  assert.ok(!syncCode.includes("listCaptureSources"), "syncOverlay must never list capture sources");
+  assert.ok(!syncCode.includes("captureLib"), "syncOverlay must never touch the capture library");
 
   const frameBytes = new Uint8Array(32 * 24 * 3);
   for (let i = 0; i < frameBytes.length; i++) frameBytes[i] = (i * 13) & 0xff;
+  const procRow = { id: "wayland-proc", via: "proc-wayland", x: 0, y: 0, width: 1920, height: 1080 };
 
-  function makeProbeSandbox(sources, grabResult, expectedSourceId) {
+  // Sandbox driving the REAL syncOverlay + readerCaptureRound blocks with a
+  // poisoned getSources: any call from the poll path fails the test loudly.
+  function makePollSandbox(opts) {
+    const o = opts || {};
+    let getSourcesCalls = 0;
+    let grabCalls = 0;
+    const shown = [];
     const sandbox = {
       captureLib,
       capturePolicy,
+      overlayVisibility: vis,
+      policy,
+      MODE_PLAY: policy.MODE_PLAY,
+      MODE_INTERACT: policy.MODE_INTERACT,
+      gameFound: false,
+      gameDetectedVia: "",
+      gameOnScreenFlag: false,
       gameWindowLiveAt: 0,
-      IS_WAYLAND: true,
-      readerSourceId: null,
+      captureStreamEnded: false,
+      readerSourceId: o.readerSourceId === undefined ? null : o.readerSourceId,
       readerRoundInFlight: false,
       readerTimer: null,
-      readerEnabled: true,
-      supervisor: null,
+      readerEnabled: o.readerEnabled === undefined ? true : o.readerEnabled,
+      readerSupervisor: null,
       readerRound: () => {},
+      readerSupervisor: {
+        frameFingerprint: () => "",
+        round: () => ({ delayMs: 0, tags: [] }),
+      },
+      IS_WAYLAND: true,
+      waylandPromptBlocked: false,
+      readerCaptureNotice: null,
+      pushReaderState: () => {},
+      supervisor: null,
+      hudMode: policy.MODE_PLAY,
+      keepOverlayVisible: false,
+      lastGameRow: null,
+      lastGameRect: null,
+      overlayVisible: () => true,
+      overlayBoundsForGameRect: () => null,
+      primaryDisplayArea: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+      pushOverlayStatus: () => {},
+      refreshReaderFactsAndSync: () => {},
+      controlWindow: null,
+      overlayIgnoreMouseOptions: policy.overlayIgnoreMouseOptions,
+      normalizeMode: policy.normalizeMode,
+      overlayWindow: {
+        isDestroyed: () => false,
+        isVisible: () => shown.length > 0,
+        setFocusable: () => {},
+        setIgnoreMouseEvents: () => {},
+        setBounds: () => {},
+        focus: () => {},
+        show() { shown.push("show"); },
+        showInactive() { shown.push("showInactive"); },
+        hide() { shown.length = 0; },
+        webContents: { send: () => {} },
+      },
+      findGameWindow: async () => (o.row === undefined ? procRow : o.row),
       defaultGrabSourceFrame: null,
       desktopCapturer: null,
       path,
@@ -333,10 +393,19 @@ function mkdtempKeepVisible() {
       requireIrisReaderModule: () => require(path.join(root, "src", "renderer", "iris-reader", "iris-reader.js")),
       IRIS_WASM_PATH: path.join(root, "src", "renderer", "iris-reader", "iris.wasm"),
       captureDeps: {
-        desktopCapturer: { getSources: async () => sources },
+        desktopCapturer: {
+          getSources: async () => {
+            getSourcesCalls += 1;
+            return [
+              { id: "screen:0", name: "Entire screen", display_id: "" },
+              { id: "window:9", name: "Star Citizen", display_id: "1" },
+            ];
+          },
+        },
         grabSourceFrame: async ({ sourceId }) => {
-          assert.strictEqual(sourceId, expectedSourceId || "window:9", "the probe must target the expected window source");
-          return grabResult;
+          grabCalls += 1;
+          assert.strictEqual(sourceId, "window:9");
+          return o.grabResult === undefined ? { bytes: frameBytes, width: 32, height: 24 } : o.grabResult;
         },
         irisReader: null,
       },
@@ -347,70 +416,109 @@ function mkdtempKeepVisible() {
       console,
     };
     vm.createContext(sandbox);
-    vm.runInContext(block, sandbox);
-    // The block declares its own `const captureDeps` (module scope), so a
-    // sandbox-injected captureDeps is shadowed. Expose the block's own object
-    // after the run and inject the synthetic deps into THAT.
+    const captureStart = mainSrc.indexOf("// --- real window capture (HUD-2 correction) ---");
+    const captureEnd = mainSrc.indexOf("function stopReaderRounds()");
+    assert.ok(captureStart > 0 && captureEnd > captureStart, "capture block must be found in main.js");
+    vm.runInContext(mainSrc.slice(captureStart, captureEnd), sandbox);
+    vm.runInContext(mainSrc.slice(syncStart, mainSrc.indexOf("function startFollowing()")), sandbox);
     vm.runInContext(
-      "this.probeWindowLiveness = probeWindowLiveness;" +
+      "this.syncOverlay = syncOverlay;" +
+      "this.readerCaptureRound = readerCaptureRound;" +
       "this.__getLive = () => gameWindowLiveAt;" +
+      "this.__getSourceId = () => readerSourceId;" +
+      "this.__ended = () => captureStreamEnded;" +
+      "this.__setEnded = (v) => { captureStreamEnded = Boolean(v); };" +
       "this.__deps = captureDeps;",
       sandbox);
     sandbox.__deps.desktopCapturer = sandbox.captureDeps.desktopCapturer;
     sandbox.__deps.grabSourceFrame = sandbox.captureDeps.grabSourceFrame;
     sandbox.__deps.irisReader = null;
+    sandbox.__shownCount = 0;
+    // Count shows through the fake overlay window.
+    const fakeOverlay = sandbox.overlayWindow;
+    const origShow = fakeOverlay.show;
+    const origShowInactive = fakeOverlay.showInactive;
+    fakeOverlay.show = function () { sandbox.__shownCount += 1; origShow.call(this); };
+    fakeOverlay.showInactive = function () { sandbox.__shownCount += 1; origShowInactive.call(this); };
+    sandbox.__getSourcesCalls = () => getSourcesCalls;
+    sandbox.__grabCalls = () => grabCalls;
     return sandbox;
   }
 
-  const gameSources = [
-    { id: "screen:0", name: "Entire screen", display_id: "" },
-    { id: "window:9", name: "Star Citizen", display_id: "1" },
-  ];
+  // (a) REPEATED FOLLOW POLLS with the process-only row never call
+  // getSources. Case 1: no approved capture at all (reader off / never
+  // granted). Case 2: the reader holds a cached source; the poll still must
+  // not list or grab anything (only reader rounds do that).
+  const noCapture = makePollSandbox({ readerSourceId: null });
+  for (let i = 0; i < 5; i++) {
+    await noCapture.syncOverlay();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.strictEqual(noCapture.__getSourcesCalls(), 0, "the follow poll must never call getSources (issue #9 prompt loop)");
+  assert.strictEqual(noCapture.__grabCalls(), 0, "the follow poll must never open a capture");
+  assert.strictEqual(noCapture.__shownCount, 0, "a bare process with no capture must never show the overlay");
+  assert.strictEqual(noCapture.__getLive(), 0, "no capture means no liveness stamp");
 
-  // A running Wayland session: the grab succeeds -> liveness refreshed ->
-  // the process-only row counts as on screen -> the overlay shows.
-  const liveSandbox = makeProbeSandbox(gameSources, { bytes: frameBytes, width: 32, height: 24 });
-  const grabbed = await liveSandbox.probeWindowLiveness();
-  assert.strictEqual(grabbed, true, "a successful grab must report liveness");
-  assert.ok(liveSandbox.__getLive() > 0, "a successful grab must stamp the liveness time");
-  const procRow = { id: "wayland-proc", via: "proc-wayland", x: 0, y: 0, width: 1920, height: 1080 };
-  assert.strictEqual(vis.gameRowIsOnScreen(procRow, liveSandbox.__getLive()), true,
-    "a running Wayland session (fresh grab) must count as on screen");
-  assert.strictEqual(vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRow, liveSandbox.__getLive()), interact: false, keepVisible: false }), true,
-    "a running Wayland session must show the overlay during normal play");
+  const cached = makePollSandbox({ readerSourceId: "window:9", readerEnabled: false });
+  for (let i = 0; i < 5; i++) {
+    await cached.syncOverlay();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.strictEqual(cached.__getSourcesCalls(), 0, "repeated polls with a cached source must not call getSources");
+  assert.strictEqual(cached.__grabCalls(), 0, "repeated polls with a cached source must not grab (no new prompt)");
+  assert.strictEqual(cached.__shownCount, 0, "a cached source alone (no fresh grab) must not show the overlay");
 
-  // A leftover process with no game window: no game source -> no grab ->
-  // liveness stays 0 -> the process-only row does NOT count -> hidden.
-  const leftoverSandbox = makeProbeSandbox(
-    [{ id: "screen:0", name: "Entire screen", display_id: "" }],
-    { bytes: frameBytes, width: 32, height: 24 });
-  const grabbedLeftover = await leftoverSandbox.probeWindowLiveness();
-  assert.strictEqual(grabbedLeftover, false, "no game window source must not report liveness");
-  assert.strictEqual(leftoverSandbox.__getLive(), 0, "no game window source must leave liveness cleared");
-  assert.strictEqual(vis.gameRowIsOnScreen(procRow, leftoverSandbox.__getLive()), false,
-    "a leftover process with no game window must not count as on screen");
-  assert.strictEqual(vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRow, leftoverSandbox.__getLive()), interact: false, keepVisible: false }), false,
-    "a leftover process must not show the overlay");
+  // (b) A RUNNING Wayland SESSION keeps the overlay shown: the reader's
+  // kept-alive stream grabs fresh frames (stamping liveness); the poll reads
+  // only that stamp and shows the overlay - without any getSources call.
+  const running = makePollSandbox({ readerSourceId: "window:9", readerEnabled: true });
+  await running.readerCaptureRound();
+  assert.ok(running.__getLive() > 0, "a successful reader grab must stamp liveness");
+  await running.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(running.__getSourcesCalls(), 0, "the running-session poll must never call getSources");
+  assert.ok(running.__shownCount >= 1, "a running Wayland session (fresh grab) must show the overlay");
+  assert.strictEqual(running.__getSourceId(), "window:9", "the reader must keep its cached source across rounds");
 
-  // A game source that fails the grab (window gone mid-probe): liveness
-  // cleared -> hidden. (Boot/shutdown case.)
-  const failSandbox = makeProbeSandbox(gameSources, null);
-  const grabbedFail = await failSandbox.probeWindowLiveness();
-  assert.strictEqual(grabbedFail, false, "a failed grab must not report liveness");
-  assert.strictEqual(failSandbox.__getLive(), 0, "a failed grab must leave liveness cleared");
+  // (c) The capture track ENDED (the user stopped sharing / window went
+  // away): liveness is cleared and the overlay hides; further polls stay
+  // silent (no re-prompt, no re-grab).
+  running.__setEnded(true);
+  running.__shownCount = 0;
+  await running.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(running.__getLive(), 0, "an ended capture must clear the liveness stamp");
+  assert.strictEqual(running.__shownCount, 0, "an ended capture must hide the overlay");
+  for (let i = 0; i < 3; i++) {
+    await running.syncOverlay();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.strictEqual(running.__getSourcesCalls(), 0, "after the stream ended the poll must never re-prompt");
 
-  // The Wayland portal window is the reader's own selection policy: when no
-  // source carries an identifying name, the window the user picked in the
-  // portal dialog proves liveness (its synthetic name often lacks "Star
-  // Citizen"). A whole-desktop row alone never does (leftover case above).
-  const portalSandbox = makeProbeSandbox(
-    [{ id: "window:7", name: "", display_id: "1" }],
-    { bytes: frameBytes, width: 32, height: 24 },
-    "window:7");
-  const grabbedPortal = await portalSandbox.probeWindowLiveness();
-  assert.strictEqual(grabbedPortal, true, "the selected portal window may prove liveness when no source is named");
-  assert.ok(portalSandbox.__getLive() > 0, "the portal grab must stamp the liveness time");
-  console.log("HUD-13 window-liveness probe (running vs leftover process): ok");
+  // (d) A LEFTOVER PROCESS with no game window stays hidden: no approved
+  // capture exists, so repeated polls neither show nor prompt. (Boot,
+  // shutdown and leftover-process cases all land here.)
+  const leftover = makePollSandbox({ readerSourceId: null, readerEnabled: false, grabResult: null });
+  for (let i = 0; i < 3; i++) {
+    await leftover.syncOverlay();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.strictEqual(leftover.__shownCount, 0, "a leftover process with no game window must never show the overlay");
+  assert.strictEqual(leftover.__getSourcesCalls(), 0, "a leftover process must never trigger a portal prompt");
+
+  // (e) The game process EXITING (no row at all) hides the overlay and
+  // clears the stamp, even after a fresh grab.
+  const exited = makePollSandbox({ readerSourceId: "window:9", readerEnabled: true, row: null });
+  exited.__shownCount = 0;
+  await exited.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(exited.__getLive(), 0, "the game process exiting must clear the liveness stamp");
+  assert.strictEqual(exited.__shownCount, 0, "the game process exiting must hide the overlay");
+  console.log("HUD-13 follow poll reuses the reader capture (no getSources, no prompt loop): ok");
+}
+
+(async () => {
+  await testFollowPollNeverProbes();
   console.log("# done test_hud10_wayland_observed_tabs.js");
 })().catch((err) => {
   console.error(err);

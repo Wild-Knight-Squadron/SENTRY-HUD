@@ -13,6 +13,14 @@
  * session and re-prompt the user every poll. window.__sentryStopCapture()
  * stops and releases the active stream when reading pauses or stops.
  *
+ * HUD-13 review correction 3: when the kept-alive stream's track ENDS (the
+ * user stopped sharing through the portal, or the captured window went
+ * away), the host reports it once through window.__sentryCaptureEnded (a
+ * preload-bridge call the main process listens for). The main process treats
+ * an ended track as "the game window is gone": the process-only detection
+ * row stops counting as on screen and the overlay hides. The report is never
+ * repeated for the same stopped capture.
+ *
  * Capture rules (same as capture-policy.js): the caller passes ONLY the
  * Star Citizen window source id; "screen:" ids are rejected here as well
  * (whole-desktop capture is never used). No telemetry, no game memory
@@ -26,6 +34,18 @@
   let reusableCtx = null;
   let reusableW = 0;
   let reusableH = 0;
+
+  // HUD-13: report an ended kept-alive capture to the main process, at most
+  // once per source id (never a repeating post).
+  let reportedEnded = "";
+  function reportCaptureEnded(sourceId) {
+    const id = String(sourceId == null ? "" : sourceId);
+    if (!id || reportedEnded === id) return;
+    reportedEnded = id;
+    try {
+      if (typeof window.__sentryCaptureEnded === "function") window.__sentryCaptureEnded(id);
+    } catch (e) { /* best effort */ }
+  }
 
   function toBase64(bytes) {
     let bin = "";
@@ -120,6 +140,7 @@
   }
 
   window.__sentryStopCapture = function () {
+    reportedEnded = "";
     stopActiveCapture();
     return true;
   };
@@ -176,7 +197,13 @@
         active = entry;
         if (typeof track.addEventListener === "function") {
           track.addEventListener("ended", () => {
-            if (active === entry) stopActiveCapture();
+            if (active === entry) {
+              stopActiveCapture();
+              // HUD-13: the user stopped sharing (or the window went away);
+              // report it once so the main process can treat the game window
+              // as gone.
+              reportCaptureEnded(id);
+            }
           });
         }
         stream = null; // ownership transferred to active

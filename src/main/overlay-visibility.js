@@ -14,19 +14,21 @@
  * whole display while the game was still booting) and the keep-visible
  * option was in-memory only (unchecked every launch).
  *
- * Review correction 2 (issue #13): a process-only detection row must not be
- * rejected outright either. On KDE Wayland the window list (wmctrl) cannot
- * see the game window, so a RUNNING Star Citizen session is detected only
- * as the process-only row. The row is judged by positive on-screen signals:
- * a live grab of the game window source (a window that is being grabbed
- * right now is mapped and on screen), probed independently of the reader.
- * A leftover process with no game window produces no grab frames, so it
- * stays hidden. Row geometry alone is NOT a signal: the process-only row
- * carries the primary-display bounds by construction, so it looks "real"
- * whether the game window exists or not. The liveness signal is also
- * TIME-BOXED (LIVENESS_FRESH_MS): a grab success only proves the window
- * was on screen at grab time, so a signal older than the follow-poll
- * interval never counts.
+ * Review corrections 2-3 (issue #13): a process-only detection row must not
+ * be rejected outright either. On KDE Wayland the window list (wmctrl)
+ * cannot see the game window, so a RUNNING Star Citizen session is detected
+ * only as the process-only row. The row is judged by a POSITIVE window
+ * signal only: a frame of the game window source grabbed RIGHT NOW proves
+ * the window is mapped and on screen. That signal comes ONLY from the
+ * capture the reader already has: the cached reader source id and the
+ * kept-alive capture stream. The follow poll NEVER calls getSources and
+ * NEVER opens a capture of its own (a getSources call on Wayland opens a
+ * new ScreenCast portal session - the repeating prompt of issue #9). With
+ * no approved capture there is no liveness signal and the process-only row
+ * does not count (the overlay stays hidden unless interact mode or the
+ * persisted keep-visible option is on; a one-shot capture attempt is the
+ * reader's job, never the poll's). Row geometry alone is NOT a signal: the
+ * process-only row carries the primary-display bounds by construction.
  */
 
 "use strict";
