@@ -3,7 +3,27 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-- GitHub issue: SENTRY-HUD-Source#1 ([HUD-9] SENTRY-HUD packaging path:
+## Current: GitHub SENTRY-HUD-Source#15 (remove the sample widgets shown in interact mode)
+
+- Branch: overlay-dev/p40-hud-15-sample-widgets-remove, based on
+  origin/overlay-dev/hud-0.1.3-reader-tray (4f8de50).
+- Change: packages/sentry-overlay-ui/sentry-overlay-ui.js no longer defines
+  or draws SAMPLE_TAGS (SynthPilotA "Sample widget" / SynthPilotB "Drag to
+  arrange"); both modes draw only the payload tags. The SAMPLE_TAGS export,
+  the interact-mode concat in render(), the module header comment and the
+  package README are retargeted; src/renderer/overlay.js header comment
+  retargeted. New regression test
+  scripts/test_hud15_sample_widgets_remove.js (proven red on the pre-fix
+  module: 3 failing assertions); test_hud4_interact_mode.js counts
+  retargeted (interact render now draws the payload only).
+- Status: DONE pending review.
+- Tests: node scripts/run-unit-tests.js -> 25 passed, 1 failed; the failure
+  (test_hud12_reader_plates_and_perf.js blank frame) is the pre-existing
+  local iris.wasm-artifact failure (documented for issues #16/#17, fails
+  identically without the change; reader/WASM untouched by this branch).
+- Next step: none. NAVCOM reviews and opens the PR.
+
+## Earlier: GitHub issue SENTRY-HUD-Source#1 ([HUD-9] SENTRY-HUD packaging path:
   Windows zip and Linux AppImage development builds, plus accepted HUD-4
   merge)
 - Branch: overlay-dev/hud-9-packaging
