@@ -120,8 +120,18 @@ function createReaderSupervisor(deps) {
     }
     // Only feed the confirmation rules on a changed picture: identical
     // frames would burn the confirm window with duplicate reads.
+    // HUD fix (issue #17 review, 2026-12-24): an unchanged picture still
+    // shows every plate that was seen on the last changed round, so the
+    // confirmed names stay in the overlay output instead of being cleared.
+    // Returning an empty list here made the overlay blink the names off
+    // whenever the scene went still (the reader is skipped on identical
+    // frames, so the round had no reads to report). A changed frame that
+    // no longer shows a plate still clears it (confirmed is recomputed).
     if (unchangedRounds > 0) {
-      return { delayMs: backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000, tags: [] };
+      return {
+        delayMs: backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000,
+        tags: confirmed.slice(),
+      };
     }
     let tags = [];
     if (reply && reply.type === "result" && confirm && typeof confirm.confirmFromTags === "function") {

@@ -16,6 +16,10 @@ the version numbers follow the SENTRY Overlay release line.
   seen, instead of being cleared on the next round; it leaves the overlay
   when the plate no longer appears. The Observed Players readout now fills
   in as well, since it is recorded from the names the overlay is pushed.
+  An unchanged captured frame (a mostly still scene, where reading is
+  skipped) no longer clears the confirmed names either: they stay while the
+  picture is unchanged and leave only when the picture changes and the
+  plate is gone.
 - **Filtered contact list Remove button.** Clicking Remove on a filter row now removes that row. The button previously had no effect.
 - **Name reader missed readable nameplates.** The reader now reads each
   nameplate separately, so player handles such as RADIOACTIVE_RAT and

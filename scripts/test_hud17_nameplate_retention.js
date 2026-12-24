@@ -184,7 +184,48 @@ function makeSupervisor() {
   console.log("confirm: proximity matching by handle and distance: ok");
 }
 
-// --- 7. Stopped plates still drop out (stop rule unchanged) ---
+// --- 7. REVIEW GAP: an UNCHANGED frame must keep the last confirmed names.
+// When the captured picture is identical to the previous frame the reader is
+// skipped (no new reads), but the picture has NOT changed: every plate that
+// was seen is still on screen, so the confirmed names must stay in the
+// overlay output instead of being cleared (issue #17 review, 2026-12-24).
+{
+  const sup = makeSupervisor();
+  const out = [];
+  let lastFrame = null;
+  for (let r = 1; r <= 3; r++) {
+    sup.advance();
+    // Changed frames while the confirmation window fills up.
+    lastFrame = frameAt(r);
+    out.push(sup.round(lastFrame, plateReply("SynthPilotI", 600, 350), { width: FRAME_W, height: FRAME_H }));
+  }
+  assert.deepStrictEqual(namesOf(out[2]), ["synthpiloti"], "confirmed on the changed frames");
+  // Now the picture freezes: the SAME frame bytes again, the reader is
+  // skipped (reply null, like main.js does on an unchanged fingerprint).
+  // The names must stay, not blink off.
+  sup.advance();
+  const u1 = sup.round(lastFrame, null, { width: FRAME_W, height: FRAME_H });
+  assert.deepStrictEqual(namesOf(u1), ["synthpiloti"],
+    "unchanged frame must keep the last confirmed names (was: cleared)");
+  sup.advance();
+  const u2 = sup.round(lastFrame, null, { width: FRAME_W, height: FRAME_H });
+  assert.deepStrictEqual(namesOf(u2), ["synthpiloti"],
+    "unchanged frame keeps the names on every round of a still picture");
+  // The backoff still applies on unchanged frames (reading pauses).
+  assert.ok(u2.delayMs > u1.delayMs || u2.delayMs >= 1000, "backoff still applies on unchanged frames");
+  // When the picture changes again, the normal rounds resume and the name
+  // is still there (the plate is still on screen).
+  sup.advance();
+  const back = sup.round(frameAt(20), plateReply("SynthPilotI", 600, 350), { width: FRAME_W, height: FRAME_H });
+  assert.deepStrictEqual(namesOf(back), ["synthpiloti"], "name survives the picture changing again");
+  // But a changed picture that no longer shows the plate DOES clear it.
+  sup.advance();
+  const gone = sup.round(frameAt(21), { type: "result", items: [] }, { width: FRAME_W, height: FRAME_H });
+  assert.deepStrictEqual(namesOf(gone), [], "a changed frame without the plate still clears it");
+  console.log("supervisor: unchanged frame keeps confirmed names: ok");
+}
+
+// --- 8. Stopped plates still drop out (stop rule unchanged) ---
 {
   const states = new Map();
   const policy = new confirm.ReadPolicy(
