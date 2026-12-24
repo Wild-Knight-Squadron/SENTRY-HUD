@@ -37,11 +37,16 @@ const contactsSettings = require("./contacts-settings");
 const widgetPositions = require("./widget-positions");
 const contactLists = require("./contact-lists");
 const authSession = require("./auth-session");
+const windowMemory = require("./window-memory");
 
 // HUD-7: the local contacts book. Capped so a stray write loop cannot grow
 // the file without bound.
 const CONTACTS_KEY = "contacts";
 const CONTACTS_MAX = 200;
+
+// Issue #16: the remembered Star Citizen window pick. Only the normalized
+// match key ({ name, id, rememberedAt }) is stored; garbage -> null.
+const REMEMBERED_WINDOW_KEY = "rememberedWindow";
 
 function normalizeContactEntry(entry) {
   const e = entry && typeof entry === "object" ? entry : {};
@@ -105,6 +110,9 @@ function createSettingsStore(deps) {
       raw[widgetPositions.POSITIONS_KEY],
     );
     out[contactLists.SETTINGS_KEY] = contactLists.normalizeContactLists(raw[contactLists.SETTINGS_KEY]);
+    // Issue #16: the remembered window pick (a name/id match key only, never
+    // a capture token). Garbage falls back to null so the HUD asks once.
+    out[REMEMBERED_WINDOW_KEY] = windowMemory.normalizeRemembered(raw[REMEMBERED_WINDOW_KEY]);
     return out;
   }
 
@@ -211,6 +219,25 @@ function createSettingsStore(deps) {
     return next[contactLists.SETTINGS_KEY];
   }
 
+  // --- Issue #16: the remembered window pick (ask once, remember across launches) ---
+  function loadRememberedWindow() {
+    const raw = readRaw();
+    return windowMemory.normalizeRemembered(raw[REMEMBERED_WINDOW_KEY]);
+  }
+
+  function saveRememberedWindow(entry) {
+    const pick = windowMemory.normalizeRememberedWindow(entry);
+    const next = load();
+    if (pick) next[REMEMBERED_WINDOW_KEY] = pick;
+    else delete next[REMEMBERED_WINDOW_KEY];
+    writeRaw(next);
+    return pick;
+  }
+
+  function clearRememberedWindow() {
+    return saveRememberedWindow(null);
+  }
+
   // --- HUD-5: account book (method/handle + safeStorage ciphertext only) ---
   function loadAuth() {
     const raw = readRaw();
@@ -240,6 +267,7 @@ function createSettingsStore(deps) {
   return {
     load, patch, setPosition, resetContactsWidgets, loadAuth, saveAuth, clearAuth,
     loadContacts, addContact, removeContact, loadLists, saveLists, file,
+    loadRememberedWindow, saveRememberedWindow, clearRememberedWindow,
   };
 }
 

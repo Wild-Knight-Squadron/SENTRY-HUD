@@ -54,6 +54,7 @@ const {
 } = require("./reader-supervisor");
 const confirmRules = require("../renderer/iris-reader/confirm.js");
 const captureLib = require("./capture-round");
+const windowMemory = require("./window-memory");
 const citizenLookupModule = require("./citizen-lookup");
 const contactsSettings = require("./contacts-settings");
 const widgetPositions = require("./widget-positions");
@@ -98,6 +99,7 @@ let readerUnloaded = true;          // true while the reader is not running
 let readerRoundInFlight = false;    // one round at a time
 let readerDelayMs = 0;              // backoff from the supervisor
 let readerSourceId = null;          // desktopCapturer source id of the game window
+let rememberedWindow = null;        // issue #16: persisted pick { name, id, rememberedAt } (match key only)
 let readerFullscreenNotice = null;  // policy notice shown while fullscreen-blocked
 let readerCaptureNotice = null;     // Wayland screen-share permission/retry notice
 let waylandPromptBlocked = false;   // true after cancel/failure so Wayland portal never loops
@@ -631,11 +633,15 @@ function initSettingsStore() {
     widgetSettings = contactsSettings.fromSettings(loaded);
     widgetPositionBook = widgetPositions.fromSettings(loaded);
     listsBook = contactLists.fromSettings(loaded);
+    // Issue #16: the remembered window pick survives HUD and game
+    // relaunches (the portal still decides whether it is granted).
+    rememberedWindow = windowMemory.normalizeRemembered(loaded.rememberedWindow);
   } catch {
     settingsStore = null;
     widgetSettings = contactsSettings.fromSettings(null);
     widgetPositionBook = widgetPositions.fromSettings(null);
     listsBook = contactLists.fromSettings(null);
+    rememberedWindow = null;
   }
   return widgetSettings;
 }
@@ -1256,13 +1262,43 @@ function stopCaptureStream() {
   if (captureHostWindow && !captureHostWindow.isDestroyed() && captureHostWindow.webContents) {
     try {
       captureHostWindow.webContents.executeJavaScript(
-        "window.__sentryStopCapture && window.__sentryStopCapture()", true
+        "window.__sentryStopCapture && window.__sentryStopCapture();" +
+        // Issue #16: an explicit stop/retry re-arms the chooser: the denial
+        // memory must not block the next explicit approval attempt.
+        "window.__sentryClearDenial && window.__sentryClearDenial();", true
       ).catch(() => {});
     } catch { /* best effort */ }
   }
 }
 
 let lastCapturedFingerprint = "";
+
+// Issue #16: remember the approved window pick (the match key only) and
+// keep it for the next launch. The desktop's own saved screen-share
+// permission decides whether the pick is granted without a chooser; a
+// refused or missing permission falls back to the chooser and re-remembers.
+function rememberWindowPick(source) {
+  const pick = windowMemory.normalizeRememberedWindow({
+    name: source && source.name,
+    id: source && source.id,
+    rememberedAt: typeof Date.now === "function" ? Date.now() : 0,
+  });
+  if (!pick) return;
+  rememberedWindow = pick;
+  if (settingsStore && typeof settingsStore.saveRememberedWindow === "function") {
+    try { settingsStore.saveRememberedWindow(pick); } catch { /* memory-only fallback */ }
+  }
+}
+
+// Issue #16: ask once - match the remembered pick against the source list
+// the round already fetched. Only sources returned by the CURRENT listing
+// are ever returned, so a remembered whole-desktop (screen:) id can never
+// match and whole-desktop capture stays impossible. Returns the source row
+// or null.
+function restoreRememberedWindow(sources) {
+  if (!rememberedWindow) return null;
+  return windowMemory.findMatchedSource(sources, rememberedWindow);
+}
 
 async function readerCaptureRound() {
   const isWayland = typeof IS_WAYLAND !== "undefined" && Boolean(IS_WAYLAND);
@@ -1285,11 +1321,27 @@ async function readerCaptureRound() {
       readerRound(null, null, null);
       return;
     }
+    // Issue #16: ask once. ONE source listing per round: the remembered
+    // pick is matched against it first (no second chooser when the desktop
+    // still lists/grants the window), and the chooser fallback reuses the
+    // same list.
     const sources = await captureLib.listCaptureSources({ desktopCapturer: captureDeps.desktopCapturer });
-    const source = capturePolicy.pickGameSource(sources, { allowWaylandPortalWindow: isWayland });
+    let source = restoreRememberedWindow(sources);
+    if (!source) {
+      source = capturePolicy.pickGameSource(sources, { allowWaylandPortalWindow: isWayland });
+    }
     if (!source) {
       if (isWayland && typeof waylandPromptBlocked !== "undefined") {
         waylandPromptBlocked = true;
+        // A refused/cancelled permission invalidates the saved choice: drop
+        // it so the next explicit retry asks again instead of silently
+        // trusting a permission the desktop no longer grants.
+        if (rememberedWindow) {
+          rememberedWindow = null;
+          if (settingsStore && typeof settingsStore.clearRememberedWindow === "function") {
+            try { settingsStore.clearRememberedWindow(); } catch { /* ignore */ }
+          }
+        }
         readerCaptureNotice = "Wayland screen-share permission was cancelled or no Star Citizen window was selected. Click Retry capture (or toggle the reader off and on) to pick the Star Citizen window.";
         if (typeof pushReaderState === "function") pushReaderState();
       }
@@ -1297,6 +1349,7 @@ async function readerCaptureRound() {
       return;
     }
     readerSourceId = String(source.id || "");
+    rememberWindowPick(source);
     frame = await captureLib.grabGameWindowFrame({
       sourceId: readerSourceId,
       grabSourceFrame: captureDeps.grabSourceFrame,

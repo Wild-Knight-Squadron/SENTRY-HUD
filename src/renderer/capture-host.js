@@ -22,6 +22,13 @@
 
 (function () {
   let active = null; // { sourceId, stream, video, track }
+  // Issue #16: when the desktop's saved screen-share permission no longer
+  // grants the remembered window, the restore attempt is refused by the
+  // portal. Remember that refusal so at most ONE chooser opens per
+  // approval epoch: the main process clears it on an explicit retry and
+  // after a successful re-pick. Never loops the prompt after a cancel.
+  let lastDenied = null; // { sourceId, at }
+  const DENY_TTL_MS = 30 * 60 * 1000;
   let reusableCanvas = null;
   let reusableCtx = null;
   let reusableW = 0;
@@ -124,6 +131,28 @@
     return true;
   };
 
+  // Issue #16: clear the single-chooser denial memory. Called by the main
+  // process after a successful re-pick and on an explicit Retry capture.
+  window.__sentryClearDenial = function () {
+    lastDenied = null;
+    return true;
+  };
+
+  function isDeniedRecently(id) {
+    if (!lastDenied || lastDenied.sourceId !== id) return false;
+    const now = typeof Date.now === "function" ? Date.now() : 0;
+    if (now - lastDenied.at > DENY_TTL_MS) {
+      lastDenied = null;
+      return false;
+    }
+    return true;
+  }
+
+  function markDenied(id) {
+    const now = typeof Date.now === "function" ? Date.now() : 0;
+    lastDenied = { sourceId: id, at: now };
+  }
+
   // Grab one frame of the given window source as RGB24 bytes + dimensions,
   // JSON-stringified for the main process. Returns null on any failure
   // (the main process treats null as the pause path). Never throws.
@@ -148,6 +177,10 @@
 
     if (typeof navigator === "undefined" || !navigator.mediaDevices) return null;
     if (keepAlive && active) stopActiveCapture();
+
+    // Issue #16: a recently-denied source must not re-open the portal
+    // chooser every poll round (that is the prompt-loop this issue fixes).
+    if (isDeniedRecently(id)) return null;
 
     let stream = null;
     try {
@@ -174,6 +207,7 @@
       if (keepAlive) {
         const entry = { sourceId: id, stream, video, track };
         active = entry;
+        lastDenied = null; // a fresh approval clears the denial memory
         if (typeof track.addEventListener === "function") {
           track.addEventListener("ended", () => {
             if (active === entry) stopActiveCapture();
@@ -183,6 +217,11 @@
       }
       return result;
     } catch (err) {
+      // Issue #16: a refused/cancelled getUserMedia means the saved
+      // permission is gone or the user cancelled: remember the refusal so
+      // the next round does not open another chooser (one chooser per
+      // approval epoch, never a loop after a cancel).
+      markDenied(id);
       if (keepAlive) stopActiveCapture();
       return null;
     } finally {

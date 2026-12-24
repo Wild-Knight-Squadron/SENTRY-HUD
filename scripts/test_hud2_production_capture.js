@@ -272,6 +272,9 @@ function testFullscreenNoticeWiring() {
     readerRoundInFlight: false,
     readerDelayMs: 0,
     readerSourceId: null,
+    // Issue #16: the round block reads these module-scope bindings.
+    rememberedWindow: null,
+    settingsStore: null,
     readerFullscreenNotice: null,
     readerCaptureState: "idle",
     READER_POLL_MS: 250,
