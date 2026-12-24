@@ -9,28 +9,38 @@ run must read this file and continue from the "Next step" below, not restart.
   Citizen is not running, v0.1.3)
 - Branch: overlay-dev/p40-hud-13-overlay-visible-without-game
 - Base: origin/overlay-dev/hud-0.1.3-reader-tray at 4f8de50
-- Status: DONE pending review (correction run done). Fix: new pure module
+- Status: DONE pending review (correction 2 run done). Fix: new pure module
   src/main/overlay-visibility.js (the shared show rule + keep-visible
-  normalizer + isProcessOnlyRow); main.js no longer shows the overlay from
-  the did-finish-load startup path, syncOverlay/applyMode route through the
+  normalizer + isProcessOnlyRow + the liveness freshness contract); main.js
+  no longer shows the overlay from the did-finish-load startup path, syncOverlay/applyMode route through the
   shared rule, a minimized/withdrawn game window does not count as "game
   running", and the keep-visible choice persists through settings-store
   (setKeepOverlayVisible / KEEP_VISIBLE_KEY) and is restored at startup.
-  Review correction (2026-12-24, review 1:31 AM CT Dec 24): the Wayland
-  process-only detection (/proc fallback) NEVER counts as game running by
-  itself - isProcessOnlyRow marks proc/proc-wayland/wayland-proc rows and
-  gameRowIsOnScreen returns false for them, so a StarCitizen.exe process
-  that exists while the game window is not on screen (booting, shutting
-  down, minimized) does not show the overlay; only interact mode or the
-  persisted keep-visible option may. applyMode's play-mode branch now reads
-  the new gameOnScreenFlag (the real on-screen verdict) instead of the raw
-  gameFound, closing the second show path.
+  Review correction 1 (2026-12-24, review 1:31 AM CT Dec 24): the Wayland
+  process-only detection (/proc fallback) does not count as game running on
+  its own - isProcessOnlyRow marks proc/proc-wayland/wayland-proc rows.
+  Review correction 2 (2026-12-24, review 09:40 UTC): correction 1 hid the
+  overlay on a genuinely RUNNING Wayland session too (the window list
+  cannot see the game window there), so a dedicated probeWindowLiveness()
+  now runs on every follow poll while a process-only row is detected,
+  INDEPENDENT of the reader toggle: a successful grab of the game window
+  source (same source policy as the reader rounds, whole-desktop never
+  accepted) stamps gameWindowLiveAt, and only a FRESH stamp (within
+  LIVENESS_FRESH_MS = 4000) makes the process-only row count as on screen.
+  Running Wayland session -> overlay shows; leftover/booting/shutdown
+  process (no game source or failed grab) -> overlay stays hidden. The
+  applyMode play-mode branch reads gameOnScreenFlag, not the raw gameFound.
 - Regression: scripts/test_hud10_wayland_observed_tabs.js block 2b (the
-  process-only row never counts as on screen; the full show rule for the
-  process-only case) and block 5 (behavioral vm test of the real applyMode
-  block: process exists but not on screen -> never shown; keep-visible ->
-  shown; real on-screen window -> shown). Both proven red on the pre-fix
-  code. test_hud4_interact_mode.js sandbox seeded with gameOnScreenFlag.
+  fresh/stale liveness contract for the process-only row: bare 0 -> off
+  screen, fresh grab -> on screen, stale -> off screen, livenessIsFresh
+  boundaries) and block 5 (behavioral vm test of the real applyMode block:
+  process exists but not on screen -> never shown; keep-visible -> shown;
+  real on-screen window -> shown) plus new block 6 (async vm test of the
+  real probeWindowLiveness: running Wayland session -> grab OK -> shown;
+  leftover process with only screen: sources -> no grab -> hidden; failed
+  grab -> hidden; unnamed Wayland portal window -> grab OK -> shown). Both
+  proven red on the pre-fix code. test_hud4_interact_mode.js sandbox seeded
+  with gameOnScreenFlag.
 - Suite: 24 passed, 1 failed (test_hud12_reader_plates_and_perf.js blank
   frame; reproduces on the untouched base 4f8de50 - pre-existing, not this
   ticket).
@@ -71,6 +81,37 @@ run must read this file and continue from the "Next step" below, not restart.
 - Commit state: step 1 committed; checkpoint pushed with it.
 
 ## Work log
+
+### 2026-12-24 - HUD-13 review correction 2: window-liveness probe independent of the reader (GitHub issue 13)
+
+- Review (09:40 UTC Dec 24) failed the correction-1 hand-in: rejecting
+  every process-only row hid the overlay on a genuinely RUNNING Wayland
+  session (Joe's KDE), where the window list cannot see the game window at
+  all and the only detection is the /proc process-only row.
+- Fix: main.js gains probeWindowLiveness(), run on every follow poll while
+  a process-only row is detected, INDEPENDENT of the reader toggle. It
+  lists capture sources and grabs one frame from the game window source
+  using the SAME policy as the reader rounds (pickGameSource with the
+  Wayland portal fallback; whole-desktop "screen:" rows never accepted).
+  A successful grab stamps gameWindowLiveAt = Date.now(); no source or a
+  failed grab clears it to 0. overlay-visibility.js gains
+  LIVENESS_FRESH_MS = 4000 and livenessIsFresh(liveAt, now); the
+  process-only row counts as on screen only with a fresh stamp (invalid or
+  missing timestamps never fresh; clock-skew future stamps are treated
+  fresh to avoid a false hide). Capture rounds stamp/clear the same
+  timestamp; stopReaderRounds clears it. syncOverlay now awaits the probe
+  before computing gameOnScreenFlag (application split into
+  applyOverlayVisibility) - no test slices syncOverlay.
+- Tests: test_hud10 block 2b rewritten for the fresh/stale contract;
+  new block 6 drives the real probeWindowLiveness in a vm sandbox
+  (running Wayland session -> shown; leftover process -> hidden; failed
+  grab -> hidden; unnamed portal window -> shown). Red-proven by stashing
+  the fix ("a fresh liveness grab must count as on screen" failed).
+  Slice anchors verified intact (test_hud2_production_capture.js,
+  test_hud2_window_capture.js, test_hud4_interact_mode.js).
+- Suite: 24 passed, 1 failed (the pre-existing test_hud12 blank-frame
+  failure, reproduces on base 4f8de50). Head 8047db0 pushed on
+  overlay-dev/p40-hud-13-overlay-visible-without-game.
 
 ### 2026-12-24 - HUD-13 review correction: process-only detection (GitHub issue 13)
 
