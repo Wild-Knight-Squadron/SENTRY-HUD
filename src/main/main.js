@@ -59,6 +59,7 @@ const contactsSettings = require("./contacts-settings");
 const widgetPositions = require("./widget-positions");
 const contactLists = require("./contact-lists");
 const { createSettingsStore } = require("./settings-store");
+const overlayVisibility = require("./overlay-visibility");
 const authSession = require("./auth-session");
 const navcomSignin = require("./navcom-signin");
 const reputationReportsModule = require("./reputation-reports");
@@ -275,13 +276,11 @@ function createOverlayWindow() {
     pushContactListsToOverlay();
     refreshContactLists().catch(() => { /* best effort on startup */ });
     pushLookupAccount();
-    if (gameFound || hudMode === MODE_INTERACT || keepOverlayVisible) {
-      if (typeof overlayWindow.showInactive === "function" && hudMode !== MODE_INTERACT) {
-        overlayWindow.showInactive();
-      } else {
-        overlayWindow.show();
-      }
-    }
+    // HUD-13: never show the overlay from this startup path. The overlay
+    // stays hidden until the follow poll finds the game (or the persisted
+    // keep-visible / interact-mode option says otherwise). Showing here
+    // made the overlay flash at launch before the first game check and,
+    // with a stale keep-visible flag, showed it with no game running.
     pushOverlayStatus();
   });
   overlayWindow.on("closed", () => { overlayWindow = null; });
@@ -310,9 +309,22 @@ function applyMode(mode) {
       if (typeof overlayWindow.focus === "function") {
         try { overlayWindow.focus(); } catch { /* platform optional */ }
       }
-    } else if ((typeof gameFound === "undefined" || !gameFound) && (typeof keepOverlayVisible === "undefined" || !keepOverlayVisible)) {
-      if (typeof overlayWindow.isVisible === "function" && overlayWindow.isVisible()) {
-        if (typeof overlayWindow.hide === "function") overlayWindow.hide();
+    } else if (overlayVisibility.overlayShouldShow({
+      gameDetected: gameFound,
+      interact: false,
+      keepVisible: keepOverlayVisible,
+    })) {
+      // Play mode with the game detected or keep-visible on: show if hidden.
+      if (typeof overlayWindow.isVisible === "function" && !overlayWindow.isVisible()) {
+        if (typeof overlayWindow.showInactive === "function") {
+          try { overlayWindow.showInactive(); } catch { /* platform optional */ }
+        } else if (typeof overlayWindow.show === "function") {
+          try { overlayWindow.show(); } catch { /* platform optional */ }
+        }
+      }
+    } else if (typeof overlayWindow.isVisible === "function" && overlayWindow.isVisible()) {
+      if (typeof overlayWindow.hide === "function") {
+        try { overlayWindow.hide(); } catch { /* platform optional */ }
       }
     }
   }
@@ -405,13 +417,16 @@ function parseWmctrlLine(line) {
   const stateCandidate = tokens[6] || "";
   const hasStateColumn = hasGeometry && stateCandidate !== "" && stateCandidate !== last && !/\s/.test(stateCandidate) && tokens.length > 8;
   if (hasGeometry) {
+    const st = hasStateColumn ? stateCandidate : "";
     return {
       id: tokens[0],
       x: nums[0],
       y: nums[1],
       width: nums[2],
       height: nums[3],
-      state: hasStateColumn ? stateCandidate : "",
+      state: st,
+      // HUD-13: a minimized/withdrawn window is not on screen.
+      hidden: /^(iconic|withdrawn)$/i.test(st),
       windowClass: hasStateColumn ? (tokens[7] || "") : (tokens[6] || ""),
       title: tokens.slice(hasStateColumn ? 8 : 7).join(" "),
     };
@@ -424,6 +439,8 @@ function parseWmctrlLine(line) {
     width: NaN,
     height: NaN,
     state: "",
+    // HUD-13: dashed geometry is a hidden/minimized window.
+    hidden: true,
     windowClass: hasStateColumn ? (tokens[7] || "") : (tokens[6] || ""),
     title: tokens.slice(hasStateColumn ? 8 : 7).join(" "),
   };
@@ -577,9 +594,17 @@ function syncOverlay() {
     const state = row
       ? { attached: true, bounds: { x: row.x, y: row.y, width: row.width, height: row.height } }
       : { attached: false };
-    const shouldShow = overlayVisible(state) || hudMode === MODE_INTERACT || keepOverlayVisible;
+    // HUD-13: the shared pure visibility rule. A process-only detection
+    // row that reports the window hidden (minimized/withdrawn) does not
+    // count as game running unless the keep-visible option is on.
+    const gameOnScreen = Boolean(row) && overlayVisibility.gameRowIsOnScreen(row);
+    const shouldShow = overlayVisibility.overlayShouldShow({
+      gameDetected: gameOnScreen,
+      interact: hudMode === MODE_INTERACT,
+      keepVisible: keepOverlayVisible,
+    });
     if (shouldShow) {
-      const bounds = overlayVisible(state)
+      const bounds = (gameOnScreen && overlayVisible(state))
         ? overlayBoundsForGameRect(state.bounds)
         : primaryDisplayArea();
       if (bounds) overlayWindow.setBounds(bounds);
@@ -631,11 +656,15 @@ function initSettingsStore() {
     widgetSettings = contactsSettings.fromSettings(loaded);
     widgetPositionBook = widgetPositions.fromSettings(loaded);
     listsBook = contactLists.fromSettings(loaded);
+    // HUD-13: restore the persisted keep-visible choice (it used to be
+    // in-memory only and came back unchecked every launch).
+    keepOverlayVisible = overlayVisibility.normalizeKeepOverlayVisible(loaded[overlayVisibility.KEEP_VISIBLE_KEY]);
   } catch {
     settingsStore = null;
     widgetSettings = contactsSettings.fromSettings(null);
     widgetPositionBook = widgetPositions.fromSettings(null);
     listsBook = contactLists.fromSettings(null);
+    keepOverlayVisible = false;
   }
   return widgetSettings;
 }
@@ -2193,6 +2222,13 @@ ipcMain.handle("hud:overlay-status", () => overlayStatusPayload());
 
 ipcMain.handle("hud:set-keep-visible", (_event, enabled) => {
   keepOverlayVisible = Boolean(enabled);
+  // HUD-13: persist the choice so it survives restarts (it used to be
+  // in-memory only and came back unchecked every launch).
+  if (settingsStore && typeof settingsStore.setKeepOverlayVisible === "function") {
+    try {
+      settingsStore.setKeepOverlayVisible(keepOverlayVisible);
+    } catch { /* best effort: the session still applies the choice */ }
+  }
   syncOverlay();
   return overlayStatusPayload();
 });

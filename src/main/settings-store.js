@@ -37,6 +37,7 @@ const contactsSettings = require("./contacts-settings");
 const widgetPositions = require("./widget-positions");
 const contactLists = require("./contact-lists");
 const authSession = require("./auth-session");
+const overlayVisibility = require("./overlay-visibility");
 
 // HUD-7: the local contacts book. Capped so a stray write loop cannot grow
 // the file without bound.
@@ -105,6 +106,10 @@ function createSettingsStore(deps) {
       raw[widgetPositions.POSITIONS_KEY],
     );
     out[contactLists.SETTINGS_KEY] = contactLists.normalizeContactLists(raw[contactLists.SETTINGS_KEY]);
+    // HUD-13: the keep-visible choice persists as a real boolean only.
+    out[overlayVisibility.KEEP_VISIBLE_KEY] = overlayVisibility.normalizeKeepOverlayVisible(
+      raw[overlayVisibility.KEEP_VISIBLE_KEY],
+    );
     return out;
   }
 
@@ -161,6 +166,16 @@ function createSettingsStore(deps) {
     const next = load();
     next[contactsSettings.SETTINGS_KEY] = contactsSettings.normalizeContactsWidgets(null);
     next[widgetPositions.POSITIONS_KEY] = widgetPositions.normalizePositions(null);
+    writeRaw(next);
+    return next;
+  }
+
+  // HUD-13: persist the "Keep overlay visible even when Star Citizen is
+  // not detected" choice. Only a real boolean survives; anything else is
+  // stored as false. Returns the full settings object after the write.
+  function setKeepOverlayVisible(enabled) {
+    const next = load();
+    next[overlayVisibility.KEEP_VISIBLE_KEY] = overlayVisibility.normalizeKeepOverlayVisible(enabled);
     writeRaw(next);
     return next;
   }
@@ -239,7 +254,7 @@ function createSettingsStore(deps) {
 
   return {
     load, patch, setPosition, resetContactsWidgets, loadAuth, saveAuth, clearAuth,
-    loadContacts, addContact, removeContact, loadLists, saveLists, file,
+    loadContacts, addContact, removeContact, loadLists, saveLists, setKeepOverlayVisible, file,
   };
 }
 

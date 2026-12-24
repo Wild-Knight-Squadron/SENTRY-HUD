@@ -3,6 +3,7 @@
 
 const assert = require("assert");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const root = path.join(__dirname, "..");
@@ -11,6 +12,11 @@ const contactLists = require(path.join(root, "src", "main", "contact-lists.js"))
 const observedPlayers = require(path.join(root, "src", "main", "observed-players.js"));
 const updateChecker = require(path.join(root, "src", "main", "update-checker.js"));
 const authState = require(path.join(root, "src", "renderer", "auth-state.js"));
+const { createSettingsStore } = require(path.join(root, "src", "main", "settings-store.js"));
+
+function mkdtempKeepVisible() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "sentry-hud-keepvisible-"));
+}
 
 // 1. game-window.js: dot-separated WM_CLASS and /proc cmdline matching
 {
@@ -113,6 +119,69 @@ const authState = require(path.join(root, "src", "renderer", "auth-state.js"));
   assert.ok(html.includes('id="overlay-keep-visible"'));
   assert.ok(html.includes('id="update-check-btn"'));
   console.log("settings.html: tabbed options & observed readout markup: ok");
+}
+
+// 6. HUD-13 (issue #13): the overlay must stay hidden while Star Citizen
+// is not running (no game window, no game process), unless interact mode
+// is on or the persisted keep-visible option is checked.
+{
+  const vis = require(path.join(root, "src", "main", "overlay-visibility.js"));
+
+  // 1. The shared rule: hidden with no game and no options.
+  assert.strictEqual(vis.overlayShouldShow({ gameDetected: false, interact: false, keepVisible: false }), false);
+  // Missing/unknown state never shows (the startup-flash case).
+  assert.strictEqual(vis.overlayShouldShow({}), false);
+  assert.strictEqual(vis.overlayShouldShow({ gameDetected: undefined, interact: undefined, keepVisible: undefined }), false);
+  // The two documented exceptions still show.
+  assert.strictEqual(vis.overlayShouldShow({ gameDetected: true, interact: false, keepVisible: false }), true);
+  assert.strictEqual(vis.overlayShouldShow({ gameDetected: false, interact: true, keepVisible: false }), true);
+  assert.strictEqual(vis.overlayShouldShow({ gameDetected: false, interact: false, keepVisible: true }), true);
+
+  // 2. A hidden (minimized/withdrawn) game window is not "game on screen".
+  assert.strictEqual(vis.gameRowIsOnScreen({ id: "0x1", via: "wmctrl", hidden: true }), false);
+  assert.strictEqual(vis.gameRowIsOnScreen({ id: "0x1", via: "wmctrl", state: "hidden" }), false);
+  assert.strictEqual(vis.gameRowIsOnScreen({ id: "0x1", via: "wmctrl", state: "", hidden: false }), true);
+  assert.strictEqual(vis.gameRowIsOnScreen(null), false);
+  // A process-only detection row (Wayland) is running when not hidden:
+  // the launcher alone does not start the game process, so a bare
+  // StarCitizen.exe process with no hidden verdict counts as running.
+  assert.strictEqual(vis.gameRowIsOnScreen({ id: "wayland-proc", via: "proc-wayland" }), true);
+
+  // 3. The keep-visible choice persists through the settings store.
+  const dir = mkdtempKeepVisible();
+  const store = createSettingsStore({ userDataPath: dir });
+  const fresh = store.load();
+  assert.strictEqual(fresh[vis.KEEP_VISIBLE_KEY], false, "fresh store: keep-visible off");
+  store.setKeepOverlayVisible(true);
+  assert.strictEqual(store.load()[vis.KEEP_VISIBLE_KEY], true, "choice persists as true");
+  // A second store instance over the same file reads it back (restart).
+  const reopened = createSettingsStore({ userDataPath: dir });
+  assert.strictEqual(reopened.load()[vis.KEEP_VISIBLE_KEY], true, "choice survives a restart");
+  // Junk values never persist as on.
+  store.setKeepOverlayVisible("yes");
+  assert.strictEqual(store.load()[vis.KEEP_VISIBLE_KEY], false, "junk value stores as off");
+  store.setKeepOverlayVisible(true);
+  // Garbage file on disk recovers to off (never guess on).
+  fs.writeFileSync(store.file, "{not json", "utf8");
+  assert.strictEqual(store.load()[vis.KEEP_VISIBLE_KEY], false, "garbage file recovers to off");
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // 4. main.js wiring: the startup show path is gone, the follow poll and
+  // applyMode route through the shared rule, and the IPC handler persists.
+  const mainSrc = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
+  const didFinishIdx = mainSrc.indexOf('overlayWindow.webContents.once("did-finish-load"');
+  assert.ok(didFinishIdx > 0, "did-finish-load handler must exist");
+  const didFinishBlock = mainSrc.slice(didFinishIdx, mainSrc.indexOf("});", didFinishIdx));
+  assert.ok(!didFinishBlock.includes("showInactive"), "startup load must never show the overlay by itself");
+  assert.ok(!didFinishBlock.includes("overlayWindow.show("), "startup load must never show the overlay by itself");
+  assert.ok(mainSrc.includes("overlayVisibility.overlayShouldShow("), "visibility decisions route through the shared rule");
+  const keepHandler = mainSrc.slice(mainSrc.indexOf('ipcMain.handle("hud:set-keep-visible"'),
+    mainSrc.indexOf('ipcMain.handle("observed-players:get"'));
+  assert.ok(keepHandler.includes("setKeepOverlayVisible"), "the keep-visible choice must be persisted");
+  const initStoreBlock = mainSrc.slice(mainSrc.indexOf("function initSettingsStore()"),
+    mainSrc.indexOf("function citizenLookupClient()"));
+  assert.ok(initStoreBlock.includes("normalizeKeepOverlayVisible"), "startup restores the persisted keep-visible choice");
+  console.log("HUD-13 overlay visibility rule, persistence and wiring: ok");
 }
 
 console.log("# done test_hud10_wayland_observed_tabs.js");

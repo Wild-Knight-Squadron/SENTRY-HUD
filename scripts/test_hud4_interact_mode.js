@@ -80,6 +80,8 @@ const root = path.join(__dirname, "..");
   const block = mainSrc.slice(start, end);
 
   const policy = require(path.join(root, "src", "main", "window-policy.js"));
+  // HUD-13: applyMode now routes through the shared pure visibility rule.
+  const overlayVisibility = require(path.join(root, "src", "main", "overlay-visibility.js"));
   let ignoreSent = null;
   let sentMode = null;
   const overlayWindow = {
@@ -102,8 +104,11 @@ const root = path.join(__dirname, "..");
     overlayIgnoreMouseOptions: policy.overlayIgnoreMouseOptions,
     lookupWindowsVisible: policy.lookupWindowsVisible,
     shouldAcceptHotkeyTrigger: policy.shouldAcceptHotkeyTrigger,
+    overlayVisibility,
     overlayWindow,
     hudMode: policy.MODE_PLAY,
+    gameFound: false,
+    keepOverlayVisible: false,
     lastHotkeyTriggerAt: null,
     auxiliaryWindows,
     console,
