@@ -83,17 +83,19 @@ let gameFound = false;
 let gameDetectedVia = "";
 // HUD-13 review correction: the last poll's "game window is really on screen"
 // verdict (a real matched window not hidden, or a process-only row backed by
-// a live capture of the game window source). A StarCitizen.exe process with
-// no capture frames (booting, shutting down, leftover process) leaves this
-// false, so the overlay stays hidden for it unless interact mode or the
-// persisted keep-visible option is on.
+// a fresh window-liveness grab). A StarCitizen.exe process with no game window
+// (booting, shutting down, leftover process) leaves this false, so the overlay
+// stays hidden for it unless interact mode or the persisted keep-visible
+// option is on.
 let gameOnScreenFlag = false;
-// HUD-13 review correction 2: the capture-round liveness signal. True while
-// the last capture round actually grabbed a frame of the game window source
-// (a window being captured right now is mapped and on screen - the positive
-// Wayland signal the window list cannot provide). Cleared when the grab
-// fails, the source vanishes or capture stops.
-let gameWindowLiveFlag = false;
+// HUD-13 review correction 2: the window-liveness signal. The timestamp (ms)
+// of the last successful grab of the game window source - the positive
+// "the game window is mapped and on screen" signal on Wayland, where the
+// window list cannot see the game window. Probed independently of the reader
+// (the reader may be off). A grab that fails, or a signal older than
+// LIVENESS_FRESH_MS, leaves the process-only row off-screen (booting,
+// shutting down, or a leftover process with no game window).
+let gameWindowLiveAt = 0;
 let keepOverlayVisible = false;
 let lastRows = [];
 const IS_WAYLAND = process.platform === "linux"
@@ -600,48 +602,61 @@ function syncOverlay() {
   findGameWindow().then((row) => {
     gameFound = Boolean(row);
     gameDetectedVia = row && row.via ? String(row.via) : "";
-    // HUD-13 review correction: remember the real on-screen verdict. A
-    // real matched window counts unless it reports hidden; a process-only
-    // row (Wayland) counts only when the capture liveness signal backs it
-    // (a leftover/booting/shutdown process produces no capture frames).
-    if (!row) gameWindowLiveFlag = false;
-    gameOnScreenFlag = Boolean(row) && overlayVisibility.gameRowIsOnScreen(row, gameWindowLiveFlag);
-    lastGameRow = row;
-    lastGameRect = row
-      ? { x: row.x, y: row.y, width: row.width, height: row.height }
-      : null;
-    if (!overlayWindow || overlayWindow.isDestroyed()) return;
-    const state = row
-      ? { attached: true, bounds: { x: row.x, y: row.y, width: row.width, height: row.height } }
-      : { attached: false };
-    // HUD-13: the shared pure visibility rule. A real window that reports
-    // hidden (minimized/withdrawn) is not game running, and a process-only
-    // row counts only with the capture liveness signal - the overlay stays
-    // hidden unless interact mode or the keep-visible option is on.
-    const gameOnScreen = gameOnScreenFlag;
-    const shouldShow = overlayVisibility.overlayShouldShow({
-      gameDetected: gameOnScreen,
-      interact: hudMode === MODE_INTERACT,
-      keepVisible: keepOverlayVisible,
+    // HUD-13 review correction: remember the real on-screen verdict. A real
+    // matched window counts unless it reports hidden; a process-only row
+    // (Wayland) counts only when a FRESH window-liveness grab backs it (a
+    // leftover/booting/shutdown process produces no grab frames). The
+    // process-only row also drives the liveness probe so a genuinely running
+    // Wayland session keeps showing the overlay.
+    const processOnly = Boolean(row) && overlayVisibility.isProcessOnlyRow(row);
+    const livenessDone = processOnly
+      ? probeWindowLiveness().then(() => undefined).catch(() => undefined)
+      : Promise.resolve((gameWindowLiveAt = 0));
+    return livenessDone.then(() => {
+      gameOnScreenFlag = Boolean(row) && overlayVisibility.gameRowIsOnScreen(row, gameWindowLiveAt);
+      applyOverlayVisibility(row, gameOnScreenFlag);
     });
-    if (shouldShow) {
-      const bounds = (gameOnScreen && overlayVisible(state))
-        ? overlayBoundsForGameRect(state.bounds)
-        : primaryDisplayArea();
-      if (bounds) overlayWindow.setBounds(bounds);
-      if (!overlayWindow.isVisible()) {
-        if (hudMode === MODE_INTERACT || typeof overlayWindow.showInactive !== "function") {
-          overlayWindow.show();
-        } else {
-          overlayWindow.showInactive();
-        }
-      }
-    } else if (overlayWindow.isVisible()) {
-      overlayWindow.hide();
-    }
-    pushOverlayStatus();
-    refreshReaderFactsAndSync();
   });
+}
+
+// Apply the shared visibility rule to the overlay window for one poll row.
+// Split out of syncOverlay so the (async) liveness probe can finish first.
+function applyOverlayVisibility(row, gameOnScreenFlag) {
+  lastGameRow = row;
+  lastGameRect = row
+    ? { x: row.x, y: row.y, width: row.width, height: row.height }
+    : null;
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  const state = row
+    ? { attached: true, bounds: { x: row.x, y: row.y, width: row.width, height: row.height } }
+    : { attached: false };
+  // HUD-13: the shared pure visibility rule. A real window that reports
+  // hidden (minimized/withdrawn) is not game running, and a process-only
+  // row counts only with a fresh window-liveness grab - the overlay stays
+  // hidden unless interact mode or the keep-visible option is on.
+  const gameOnScreen = gameOnScreenFlag;
+  const shouldShow = overlayVisibility.overlayShouldShow({
+    gameDetected: gameOnScreen,
+    interact: hudMode === MODE_INTERACT,
+    keepVisible: keepOverlayVisible,
+  });
+  if (shouldShow) {
+    const bounds = (gameOnScreen && overlayVisible(state))
+      ? overlayBoundsForGameRect(state.bounds)
+      : primaryDisplayArea();
+    if (bounds) overlayWindow.setBounds(bounds);
+    if (!overlayWindow.isVisible()) {
+      if (hudMode === MODE_INTERACT || typeof overlayWindow.showInactive !== "function") {
+        overlayWindow.show();
+      } else {
+        overlayWindow.showInactive();
+      }
+    }
+  } else if (overlayWindow.isVisible()) {
+    overlayWindow.hide();
+  }
+  pushOverlayStatus();
+  refreshReaderFactsAndSync();
 }
 
 function startFollowing() {
@@ -1312,6 +1327,45 @@ function stopCaptureStream() {
   }
 }
 
+// HUD-13 review correction 2: the window-liveness probe. On Wayland the
+// window list cannot see the game window, so a running Star Citizen session
+// is detected only as the process-only row (StarCitizen.exe in /proc). The
+// positive "the game window is mapped and on screen" signal is a successful
+// grab of the game window source: a window that is being grabbed right now
+// is mapped. The probe runs INDEPENDENTLY of the reader (the reader may be
+// off or paused), on the follow poll that detected the process-only row.
+// A failed grab (no game window source, grab failure) leaves the liveness
+// timestamp stale, so the process-only row stops counting as on screen
+// (booting, shutting down, or a leftover process with no game window).
+// Returns true when a frame was grabbed this round (liveness refreshed).
+async function probeWindowLiveness() {
+  const isWayland = typeof IS_WAYLAND !== "undefined" && Boolean(IS_WAYLAND);
+  const sources = await captureLib.listCaptureSources({ desktopCapturer: captureDeps.desktopCapturer });
+  // Use the SAME source policy as the reader rounds: a source positively
+  // identified as the Star Citizen window, or (on Wayland only) the window
+  // the user selected in the portal dialog - its synthetic name often does
+  // not include "Star Citizen", so a name-only rule would never fire on the
+  // very platform this ticket is about. Whole-desktop ("screen:") sources
+  // are never acceptable. A successful grab of that window proves it is
+  // mapped and on screen right now: the positive liveness signal the window
+  // list cannot provide on Wayland.
+  const source = capturePolicy.pickGameSource(sources, { allowWaylandPortalWindow: isWayland });
+  if (!source) {
+    gameWindowLiveAt = 0;
+    return false;
+  }
+  const frame = await captureLib.grabGameWindowFrame({
+    sourceId: String(source.id || ""),
+    grabSourceFrame: captureDeps.grabSourceFrame,
+  });
+  if (frame) {
+    gameWindowLiveAt = Date.now();
+    return true;
+  }
+  gameWindowLiveAt = 0;
+  return false;
+}
+
 let lastCapturedFingerprint = "";
 
 async function readerCaptureRound() {
@@ -1369,7 +1423,7 @@ async function readerCaptureRound() {
     // HUD-13 review correction 2: a successful grab of the game window source
     // is the positive on-screen signal on Wayland - a window being captured
     // right now is mapped. Feed the shared visibility rule.
-    gameWindowLiveFlag = true;
+    gameWindowLiveAt = Date.now();
     const fp = typeof readerSupervisor !== "undefined" && typeof readerSupervisor.frameFingerprint === "function"
       ? readerSupervisor.frameFingerprint(frame.bytes, frame.width, frame.height)
       : "";
@@ -1390,7 +1444,7 @@ async function readerCaptureRound() {
     lastCapturedFingerprint = "";
     // No frame this round: the window is not provably on screen. Clear the
     // liveness signal so a process-only row stops counting as on screen.
-    gameWindowLiveFlag = false;
+    gameWindowLiveAt = 0;
   }
   readerRound(frame ? frame.bytes : null, reply, frame ? { width: frame.width, height: frame.height } : null);
 }
@@ -1432,6 +1486,7 @@ function stopReaderRounds() {
     readerTimer = null;
   }
   lastCapturedFingerprint = "";
+  gameWindowLiveAt = 0;
   stopCaptureStream();
 }
 

@@ -18,11 +18,15 @@
  * rejected outright either. On KDE Wayland the window list (wmctrl) cannot
  * see the game window, so a RUNNING Star Citizen session is detected only
  * as the process-only row. The row is judged by positive on-screen signals:
- * a live capture of the game window source (a window being captured right
- * now is mapped and on screen). A leftover process with no game window
- * produces no capture frames, so it stays hidden. Row geometry alone is
- * NOT a signal: the process-only row carries the primary-display bounds by
- * construction, so it looks "real" whether the game window exists or not.
+ * a live grab of the game window source (a window that is being grabbed
+ * right now is mapped and on screen), probed independently of the reader.
+ * A leftover process with no game window produces no grab frames, so it
+ * stays hidden. Row geometry alone is NOT a signal: the process-only row
+ * carries the primary-display bounds by construction, so it looks "real"
+ * whether the game window exists or not. The liveness signal is also
+ * TIME-BOXED (LIVENESS_FRESH_MS): a grab success only proves the window
+ * was on screen at grab time, so a signal older than the follow-poll
+ * interval never counts.
  */
 
 "use strict";
@@ -57,17 +61,36 @@ function isProcessOnlyRow(row) {
   return String(row.id || "") === "wayland-proc";
 }
 
+// How long a successful grab of the game window source keeps counting as
+// "the window is on screen". The liveness probe runs on the follow poll
+// (every FOLLOW_POLL_MS); a signal older than this window is stale (the
+// grab failed since, or the probe has not run for a whole poll interval).
+const LIVENESS_FRESH_MS = 4000;
+
+// Whether a liveness timestamp is still fresh (within LIVENESS_FRESH_MS of
+// now). A missing/invalid timestamp is never fresh; a future timestamp is
+// treated as fresh (clock skew, never a false hide).
+function livenessIsFresh(liveAt, now) {
+  const at = Number(liveAt);
+  const t = Number(now);
+  if (!Number.isFinite(at) || !Number.isFinite(t)) return false;
+  if (t - at > LIVENESS_FRESH_MS) return false;
+  return true;
+}
+
 // Positive on-screen verdict for a process-only row. The process existing
 // is NOT proof (a game can be booting, shutting down, or a leftover process
 // with no window). The signal that proves the window is on screen is a live
-// capture: the capture round grabbed a frame of the game window source, and
-// a window that is being captured right now is mapped. Row geometry is not
-// used here: the process-only row carries the primary-display bounds by
-// construction (findGameWindow fills them from the primary display), so it
-// reports finite geometry whether or not the game window exists.
+// grab: the window-liveness probe grabbed a frame of the game window source
+// recently, and a window that is being grabbed right now is mapped. Row
+// geometry is not used here: the process-only row carries the primary-
+// display bounds by construction (findGameWindow fills them from the
+// primary display), so it reports finite geometry whether or not the game
+// window exists.
 function processRowIsOnScreen(row, liveFrame) {
   if (!row || typeof row !== "object") return false;
-  return liveFrame === true;
+  if (liveFrame === true) return true;
+  return livenessIsFresh(liveFrame, Date.now());
 }
 
 // Whether a detected game window row counts as "game running" (and the
@@ -75,9 +98,10 @@ function processRowIsOnScreen(row, liveFrame) {
 // - A real matched window (wmctrl/xprop) is on screen unless it explicitly
 //   reports hidden (minimized/withdrawn).
 // - A process-only row (Wayland /proc fallback) is judged by the positive
-//   capture signal only: on-screen when the last capture round grabbed a
-//   frame of the game window source, hidden otherwise (booting, shutting
-//   down, or a leftover process with no game window).
+//   grab signal only: on-screen when the window-liveness probe recently
+//   grabbed a frame of the game window source (or a capture round did),
+//   hidden otherwise (booting, shutting down, or a leftover process with no
+//   game window).
 function gameRowIsOnScreen(row, liveFrame) {
   if (!row || typeof row !== "object") return false;
   if (isProcessOnlyRow(row)) {
@@ -90,9 +114,11 @@ function gameRowIsOnScreen(row, liveFrame) {
 
 module.exports = {
   KEEP_VISIBLE_KEY,
+  LIVENESS_FRESH_MS,
   normalizeKeepOverlayVisible,
   overlayShouldShow,
   isProcessOnlyRow,
+  livenessIsFresh,
   processRowIsOnScreen,
   gameRowIsOnScreen,
 };

@@ -143,25 +143,45 @@ function mkdtempKeepVisible() {
   assert.strictEqual(vis.gameRowIsOnScreen({ id: "0x1", via: "wmctrl", state: "", hidden: false }), true);
   assert.strictEqual(vis.gameRowIsOnScreen(null), false);
 
-  // 2b. HUD-13 review correction: a process-only detection row (the Wayland
-  // /proc fallback) NEVER counts as game running by itself. A StarCitizen.exe
-  // process can exist while the game window is not on screen (booting,
-  // shutting down, minimized), so the overlay must not show for it alone -
-  // only interact mode or the persisted keep-visible option may show it.
+  // 2b. HUD-13 review correction 2: a process-only detection row (the Wayland
+  // /proc fallback) is judged by the window-liveness signal, NOT by the
+  // process alone. On KDE Wayland the window list cannot see the game window,
+  // so a RUNNING session is detected only as this row: a fresh grab of the
+  // game window source keeps the overlay visible during normal play. A
+  // leftover/booting/shutdown process produces no grab frames, so it stays
+  // hidden unless interact mode or the persisted keep-visible option is on.
   const procRowWayland = { id: "wayland-proc", x: 0, y: 0, width: 1920, height: 1080, state: "", windowClass: "StarCitizen.exe", title: "Star Citizen", via: "proc-wayland" };
   assert.strictEqual(vis.isProcessOnlyRow(procRowWayland), true);
   assert.strictEqual(vis.isProcessOnlyRow({ id: "0x9", via: "proc" }), true);
   assert.strictEqual(vis.isProcessOnlyRow({ id: "wayland-proc", via: "wmctrl" }), true);
   assert.strictEqual(vis.isProcessOnlyRow({ id: "0x1", via: "wmctrl" }), false);
   assert.strictEqual(vis.isProcessOnlyRow(null), false);
-  // The row itself never counts as on screen (no hidden verdict needed).
-  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland), false);
-  assert.strictEqual(vis.gameRowIsOnScreen({ id: "x", via: "proc" }), false);
-  // And the full show rule for the process-only case: process exists but the
-  // game window is not provably on screen -> hidden, unless interact mode or
-  // the keep-visible option is on.
-  const procVisible = vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRowWayland), interact: false, keepVisible: false });
-  assert.strictEqual(procVisible, false, "process-only detection must never show the overlay by itself");
+  // The process alone never counts as on screen (no liveness signal).
+  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, 0), false, "a bare process must not count as on screen");
+  assert.strictEqual(vis.gameRowIsOnScreen({ id: "x", via: "proc" }, 0), false);
+  // A FRESH liveness grab counts: a running Wayland session shows the overlay.
+  const freshNow = Date.now();
+  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, freshNow), true, "a fresh liveness grab must count as on screen");
+  assert.strictEqual(vis.gameRowIsOnScreen({ id: "x", via: "proc" }, freshNow), true);
+  // A STALE liveness grab does not: the signal expired (grab failed since).
+  const staleTs = freshNow - (vis.LIVENESS_FRESH_MS + 1000);
+  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland, staleTs), false, "a stale liveness grab must not count as on screen");
+  // livenessIsFresh: missing/invalid never fresh; future (clock skew) fresh.
+  assert.strictEqual(vis.livenessIsFresh(0, freshNow), false);
+  assert.strictEqual(vis.livenessIsFresh(null, freshNow), false);
+  assert.strictEqual(vis.livenessIsFresh(undefined, freshNow), false);
+  assert.strictEqual(vis.livenessIsFresh("junk", freshNow), false);
+  assert.strictEqual(vis.livenessIsFresh(freshNow, freshNow), true);
+  assert.strictEqual(vis.livenessIsFresh(freshNow - vis.LIVENESS_FRESH_MS, freshNow), true);
+  assert.strictEqual(vis.livenessIsFresh(freshNow - vis.LIVENESS_FRESH_MS - 1, freshNow), false);
+  assert.strictEqual(vis.livenessIsFresh(freshNow + 1000, freshNow), true, "clock skew never a false hide");
+  // And the full show rule for the process-only case: process exists with a
+  // fresh grab -> shown; no grab -> hidden unless interact mode or the
+  // keep-visible option is on.
+  const procFreshVisible = vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRowWayland, freshNow), interact: false, keepVisible: false });
+  assert.strictEqual(procFreshVisible, true, "a running Wayland session (fresh grab) must show the overlay");
+  const procVisible = vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRowWayland, 0), interact: false, keepVisible: false });
+  assert.strictEqual(procVisible, false, "a bare process must never show the overlay by itself");
   assert.strictEqual(vis.overlayShouldShow({ gameDetected: false, interact: true, keepVisible: false }), true, "interact mode still shows");
   assert.strictEqual(vis.overlayShouldShow({ gameDetected: false, interact: false, keepVisible: true }), true, "keep-visible still shows");
 
@@ -271,4 +291,128 @@ function mkdtempKeepVisible() {
   console.log("HUD-13 overlay visibility rule, persistence and wiring: ok");
 }
 
-console.log("# done test_hud10_wayland_observed_tabs.js");
+// 6. HUD-13 review correction 2 (behavioral): the window-liveness probe.
+// A process-only detection row is judged by a FRESH grab of the game window
+// source. A running Wayland session (grab succeeds) keeps the overlay
+// visible during normal play; a leftover process with no game window (grab
+// fails) does not. The probe runs independently of the reader.
+(async () => {
+  const root = path.join(__dirname, "..");
+  const vis = require(path.join(root, "src", "main", "overlay-visibility.js"));
+  const captureLib = require(path.join(root, "src", "main", "capture-round.js"));
+  const capturePolicy = require(path.join(root, "src", "main", "capture-policy.js"));
+  const vm = require("vm");
+  const mainSrc = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
+  // Slice the capture block that holds probeWindowLiveness: from the capture
+  // marker to stopReaderRounds (the same range the capture tests slice).
+  const blockStart = mainSrc.indexOf("// --- real window capture (HUD-2 correction) ---");
+  const blockEnd = mainSrc.indexOf("function stopReaderRounds()");
+  assert.ok(blockStart > 0 && blockEnd > blockStart, "capture block must be found in main.js");
+  const block = mainSrc.slice(blockStart, blockEnd);
+
+  const frameBytes = new Uint8Array(32 * 24 * 3);
+  for (let i = 0; i < frameBytes.length; i++) frameBytes[i] = (i * 13) & 0xff;
+
+  function makeProbeSandbox(sources, grabResult, expectedSourceId) {
+    const sandbox = {
+      captureLib,
+      capturePolicy,
+      gameWindowLiveAt: 0,
+      IS_WAYLAND: true,
+      readerSourceId: null,
+      readerRoundInFlight: false,
+      readerTimer: null,
+      readerEnabled: true,
+      supervisor: null,
+      readerRound: () => {},
+      defaultGrabSourceFrame: null,
+      desktopCapturer: null,
+      path,
+      fs,
+      __dirname: path.join(root, "src", "main"),
+      requireIrisReaderModule: () => require(path.join(root, "src", "renderer", "iris-reader", "iris-reader.js")),
+      IRIS_WASM_PATH: path.join(root, "src", "renderer", "iris-reader", "iris.wasm"),
+      captureDeps: {
+        desktopCapturer: { getSources: async () => sources },
+        grabSourceFrame: async ({ sourceId }) => {
+          assert.strictEqual(sourceId, expectedSourceId || "window:9", "the probe must target the expected window source");
+          return grabResult;
+        },
+        irisReader: null,
+      },
+      Date,
+      Promise,
+      Math,
+      JSON,
+      console,
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(block, sandbox);
+    // The block declares its own `const captureDeps` (module scope), so a
+    // sandbox-injected captureDeps is shadowed. Expose the block's own object
+    // after the run and inject the synthetic deps into THAT.
+    vm.runInContext(
+      "this.probeWindowLiveness = probeWindowLiveness;" +
+      "this.__getLive = () => gameWindowLiveAt;" +
+      "this.__deps = captureDeps;",
+      sandbox);
+    sandbox.__deps.desktopCapturer = sandbox.captureDeps.desktopCapturer;
+    sandbox.__deps.grabSourceFrame = sandbox.captureDeps.grabSourceFrame;
+    sandbox.__deps.irisReader = null;
+    return sandbox;
+  }
+
+  const gameSources = [
+    { id: "screen:0", name: "Entire screen", display_id: "" },
+    { id: "window:9", name: "Star Citizen", display_id: "1" },
+  ];
+
+  // A running Wayland session: the grab succeeds -> liveness refreshed ->
+  // the process-only row counts as on screen -> the overlay shows.
+  const liveSandbox = makeProbeSandbox(gameSources, { bytes: frameBytes, width: 32, height: 24 });
+  const grabbed = await liveSandbox.probeWindowLiveness();
+  assert.strictEqual(grabbed, true, "a successful grab must report liveness");
+  assert.ok(liveSandbox.__getLive() > 0, "a successful grab must stamp the liveness time");
+  const procRow = { id: "wayland-proc", via: "proc-wayland", x: 0, y: 0, width: 1920, height: 1080 };
+  assert.strictEqual(vis.gameRowIsOnScreen(procRow, liveSandbox.__getLive()), true,
+    "a running Wayland session (fresh grab) must count as on screen");
+  assert.strictEqual(vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRow, liveSandbox.__getLive()), interact: false, keepVisible: false }), true,
+    "a running Wayland session must show the overlay during normal play");
+
+  // A leftover process with no game window: no game source -> no grab ->
+  // liveness stays 0 -> the process-only row does NOT count -> hidden.
+  const leftoverSandbox = makeProbeSandbox(
+    [{ id: "screen:0", name: "Entire screen", display_id: "" }],
+    { bytes: frameBytes, width: 32, height: 24 });
+  const grabbedLeftover = await leftoverSandbox.probeWindowLiveness();
+  assert.strictEqual(grabbedLeftover, false, "no game window source must not report liveness");
+  assert.strictEqual(leftoverSandbox.__getLive(), 0, "no game window source must leave liveness cleared");
+  assert.strictEqual(vis.gameRowIsOnScreen(procRow, leftoverSandbox.__getLive()), false,
+    "a leftover process with no game window must not count as on screen");
+  assert.strictEqual(vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRow, leftoverSandbox.__getLive()), interact: false, keepVisible: false }), false,
+    "a leftover process must not show the overlay");
+
+  // A game source that fails the grab (window gone mid-probe): liveness
+  // cleared -> hidden. (Boot/shutdown case.)
+  const failSandbox = makeProbeSandbox(gameSources, null);
+  const grabbedFail = await failSandbox.probeWindowLiveness();
+  assert.strictEqual(grabbedFail, false, "a failed grab must not report liveness");
+  assert.strictEqual(failSandbox.__getLive(), 0, "a failed grab must leave liveness cleared");
+
+  // The Wayland portal window is the reader's own selection policy: when no
+  // source carries an identifying name, the window the user picked in the
+  // portal dialog proves liveness (its synthetic name often lacks "Star
+  // Citizen"). A whole-desktop row alone never does (leftover case above).
+  const portalSandbox = makeProbeSandbox(
+    [{ id: "window:7", name: "", display_id: "1" }],
+    { bytes: frameBytes, width: 32, height: 24 },
+    "window:7");
+  const grabbedPortal = await portalSandbox.probeWindowLiveness();
+  assert.strictEqual(grabbedPortal, true, "the selected portal window may prove liveness when no source is named");
+  assert.ok(portalSandbox.__getLive() > 0, "the portal grab must stamp the liveness time");
+  console.log("HUD-13 window-liveness probe (running vs leftover process): ok");
+  console.log("# done test_hud10_wayland_observed_tabs.js");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
