@@ -123,7 +123,17 @@ let captureStreamLive = false;
 // off, stopping reader rounds or stopping the capture stream NEVER clears it:
 // a leftover StarCitizen.exe process whose game window is gone keeps the
 // overlay hidden even when the reader is toggled afterwards.
+// SENTRY-HUD-Source#19 (the restart case): the one exception is the Star
+// Citizen process itself FULLY exiting. A gone proof left behind by a game
+// that has fully exited is cleared by the follow poll, so the next launch is
+// not stuck hidden until a fresh approved capture. A leftover process with no
+// game window keeps the proof - the reader-off path must not show the
+// overlay again in that case.
 let captureStreamGone = false;
+// SENTRY-HUD-Source#19: a gone proof stays cleared-until-proven-back only
+// while this holds; once a fresh grab/live stream sets it, only the full
+// process-exit check (not the reader toggle) can clear it again.
+let gameProcessExitedSinceGone = false;
 let keepOverlayVisible = false;
 let lastRows = [];
 const IS_WAYLAND = process.platform === "linux"
@@ -556,6 +566,46 @@ function findStarCitizenInProc() {
   return false;
 }
 
+// SENTRY-HUD-Source#19: whether the Star Citizen PROCESS itself is still
+// running. On Linux this is the /proc cmdline scan findGameWindow already
+// uses; on Windows it is the tasklist image-name check. This is a process
+// check, NOT a capture listing: it never calls getSources and never opens a
+// capture, so it cannot reopen the ScreenCast portal prompt (issue #9).
+// A null/unknown answer (the tool is unavailable, or a non-empty tasklist
+// output could not be parsed) must never be read as "fully exited": only a
+// definitive negative clears a gone proof.
+let lastProcessExitCheckAt = 0;
+// SENTRY-HUD-Source#19 test seam: an injected process check (tests never
+// read /proc or run tasklist). Production leaves it null and uses the real
+// check below.
+let gameProcessExitChecker = null;
+
+function checkGameProcessExited() {
+  if (gameProcessExitChecker) {
+    try {
+      return Promise.resolve(Boolean(gameProcessExitChecker()));
+    } catch { return Promise.resolve(false); }
+  }
+  // Throttle: a full-exit proof only matters across game sessions, so a
+  // few seconds between checks is plenty and keeps the cost off the hot
+  // poll path (the scan runs only while a gone proof exists).
+  const now = Date.now();
+  if (now - lastProcessExitCheckAt < 3000) return Promise.resolve(false);
+  lastProcessExitCheckAt = now;
+  if (process.platform === "win32") {
+    return runTool("tasklist", ["/FI", "IMAGENAME eq StarCitizen.exe", "/NH"]).then((out) => {
+      if (out == null) return false; // the tool failed: unknown, not exited
+      const text = String(out);
+      if (/no tasks are running/i.test(text)) return true;
+      const listed = /StarCitizen\.exe/i.test(text);
+      if (!listed && text.trim() === "") return true; // empty listing, definitively
+      return false; // listed, or the output shape changed: never guess
+    });
+  }
+  // Linux (and every other platform): the /proc cmdline scan.
+  return Promise.resolve(!findStarCitizenInProc());
+}
+
 function findGameWindow() {
   return listWindows().then((out) => {
     if (out != null) {
@@ -680,6 +730,28 @@ function syncOverlay() {
       liveFrame: gameWindowLiveAt,
     });
     applyOverlayVisibility(row, gameOnScreenFlag);
+    // SENTRY-HUD-Source#19: clear a gone proof the moment the Star Citizen
+    // process itself has FULLY exited, so the next launch is not stuck
+    // hidden until a fresh approved capture. A leftover process with no game
+    // window does NOT clear it (the reader-off path must not show the
+    // overlay again then). The check is a process check only: no getSources,
+    // no capture listing, no new prompt (issue #9). It runs only while a
+    // gone proof exists.
+    if (captureStreamGone && !row) {
+      checkGameProcessExited().then((exited) => {
+        if (!exited) return;
+        if (!captureStreamGone) return; // re-checked state moved on
+        captureStreamGone = false;
+        gameProcessExitedSinceGone = true;
+        captureStreamLive = false;
+        gameWindowLiveAt = 0;
+        // Re-apply the shared rule now with the cleared proof: with no row
+        // the overlay stays hidden (nothing detected), but a later launch
+        // that finds a process-only row is judged by fresh evidence instead
+        // of the stale gone proof.
+        applyOverlayVisibility(lastGameRow, false);
+      }).catch(() => { /* never crash the follow poll */ });
+    }
   });
 }
 
@@ -1213,6 +1285,9 @@ function ensureCaptureHostReady() {
     captureStreamGone = true;
     captureStreamLive = false;
     gameWindowLiveAt = 0;
+    // SENTRY-HUD-Source#19: the ended track is a gone proof again from the
+    // current capture epoch; the full-exit check may clear it later.
+    gameProcessExitedSinceGone = false;
     // The capture track ending is the strongest "game window gone" signal
     // (the user stopped sharing, or the window went away): re-apply the
     // visibility rule now instead of waiting for the next poll.
@@ -1647,6 +1722,7 @@ async function readerCaptureRound() {
     gameWindowLiveAt = Date.now();
     captureStreamLive = true;
     captureStreamGone = false;
+    gameProcessExitedSinceGone = false; // the window is proven back
     const fp = typeof readerSupervisor !== "undefined" && typeof readerSupervisor.frameFingerprint === "function"
       ? readerSupervisor.frameFingerprint(frame.bytes, frame.width, frame.height)
       : "";
@@ -2760,6 +2836,13 @@ module.exports = {
     overlayVisibility,
     getGameWindowLiveAt: () => gameWindowLiveAt,
     getGameOnScreenFlag: () => gameOnScreenFlag,
+    // SENTRY-HUD-Source#19 test seams: the process-exit check behind the
+    // restart clear (injectable so tests never touch /proc or tasklist).
+    checkGameProcessExited,
+    setGameProcessExitChecker: (fn) => {
+      gameProcessExitChecker = typeof fn === "function" ? fn : null;
+    },
+    getGameProcessExitedSinceGone: () => gameProcessExitedSinceGone,
     setCaptureStreamEnded: (ended) => {
       captureStreamGone = Boolean(ended);
       if (captureStreamGone) captureStreamLive = false;
