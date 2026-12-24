@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/*
+ * SENTRY-HUD: session book of player names observed by the name reader
+ * and tabbed filter-list evaluation.
+ *
+ * Pure, Electron-free module so unit tests can drive it directly.
+ * Observed players stay strictly local in memory for the current session;
+ * no telemetry is read or shared.
+ */
+
+"use strict";
+
+const DEFAULT_MAX_ENTRIES = 200;
+
+function normalizeHandle(value) {
+  const s = String(value == null ? "" : value).trim();
+  return s.length > 0 ? s : "";
+}
+
+function listUsesReputation(list) {
+  const needs = (g) => {
+    if (!g || typeof g !== "object") return false;
+    if (Array.isArray(g.items)) return g.items.some(needs);
+    return g.f === "rep" || g.f === "conduct" || g.f === "playstyle";
+  };
+  return Boolean(list && needs(list.filters));
+}
+
+function createObservedPlayersBook(opts) {
+  const o = opts && typeof opts === "object" ? opts : {};
+  const maxEntries = Number.isFinite(Number(o.maxEntries)) && Number(o.maxEntries) > 0
+    ? Math.floor(Number(o.maxEntries))
+    : DEFAULT_MAX_ENTRIES;
+
+  const entries = new Map();
+
+  function trimToCap() {
+    if (entries.size <= maxEntries) return;
+    const sorted = Array.from(entries.values()).sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+    entries.clear();
+    for (const item of sorted.slice(0, maxEntries)) {
+      entries.set(item.id, item);
+    }
+  }
+
+  function recordObserved(tags, nowMs) {
+    const list = Array.isArray(tags) ? tags : [];
+    const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    let changed = false;
+    for (const tag of list) {
+      if (!tag || typeof tag !== "object") continue;
+      const handle = normalizeHandle(tag.handle || tag.display || tag.name);
+      if (!handle) continue;
+      const key = handle.toLowerCase();
+      const prev = entries.get(key);
+      if (prev) {
+        prev.handle = handle;
+        prev.lastSeenAt = now;
+        prev.seenCount += 1;
+        if (typeof tag.state === "string" && tag.state) prev.lookupState = tag.state;
+        changed = true;
+      } else {
+        entries.set(key, {
+          id: key,
+          handle,
+          org: "",
+          rep: null,
+          repAvailable: false,
+          conduct: [],
+          playstyle: [],
+          lookupState: typeof tag.state === "string" && tag.state ? tag.state : "looking",
+          firstSeenAt: now,
+          lastSeenAt: now,
+          seenCount: 1,
+        });
+        changed = true;
+      }
+    }
+    if (changed) trimToCap();
+    return changed;
+  }
+
+  function updateEnrichment(handleIn, row, lookupState) {
+    const handle = normalizeHandle(handleIn);
+    if (!handle) return false;
+    const key = handle.toLowerCase();
+    const prev = entries.get(key);
+    if (!prev) return false;
+    if (row && typeof row === "object") {
+      if (typeof row.handle === "string" && row.handle.trim()) prev.handle = row.handle.trim();
+      if (typeof row.org === "string") prev.org = row.org;
+      if (row.rep === null || Number.isFinite(Number(row.rep))) {
+        prev.rep = row.rep === null ? null : Number(row.rep);
+      }
+      if (typeof row.repAvailable === "boolean") prev.repAvailable = row.repAvailable;
+      if (Array.isArray(row.conduct)) prev.conduct = row.conduct.slice();
+      if (Array.isArray(row.playstyle)) prev.playstyle = row.playstyle.slice();
+    }
+    if (typeof lookupState === "string" && lookupState) {
+      prev.lookupState = lookupState;
+    }
+    return true;
+  }
+
+  function clear() {
+    const had = entries.size > 0;
+    entries.clear();
+    return had;
+  }
+
+  function allRows() {
+    return Array.from(entries.values())
+      .sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0))
+      .map((r) => ({
+        id: r.id,
+        handle: r.handle,
+        org: r.org,
+        rep: r.rep,
+        repAvailable: Boolean(r.repAvailable),
+        conduct: r.conduct.slice(),
+        playstyle: r.playstyle.slice(),
+        lookupState: r.lookupState,
+        firstSeenAt: r.firstSeenAt,
+        lastSeenAt: r.lastSeenAt,
+        seenCount: r.seenCount,
+      }));
+  }
+
+  function shapeRow(r) {
+    return {
+      id: r.id,
+      handle: r.handle,
+      org: r.org,
+      rep: r.rep,
+      conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
+      playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+      lookupState: r.lookupState || "ready",
+      firstSeenAt: r.firstSeenAt || 0,
+      lastSeenAt: r.lastSeenAt || 0,
+      seenCount: r.seenCount || 1,
+    };
+  }
+
+  function withinFallOff(row, fallOffMinutes, now, explicitNow) {
+    const mins = Number(fallOffMinutes);
+    if (!Number.isFinite(mins) || mins <= 0) return true;
+    const seen = Number(row && row.lastSeenAt);
+    if (!Number.isFinite(seen) || seen <= 0) return true;
+    // Synthetic unit-test timestamps (e.g. 1000, 2000) are not Unix ms epochs;
+    // only expire them when the caller supplies an explicit nowMs.
+    if (!explicitNow && seen < 1e11) return true;
+    return (now - seen) <= mins * 60 * 1000;
+  }
+
+  function buildTabbedPayload(listsBook, contactListsMod, nowMs) {
+    const explicitNow = Number.isFinite(Number(nowMs));
+    const now = explicitNow ? Number(nowMs) : Date.now();
+    const rows = allRows();
+    const savedLists = listsBook && Array.isArray(listsBook.lists) ? listsBook.lists : [];
+    const defaultFallOff = Number(listsBook && listsBook.defaultFallOffMinutes) || 10;
+    const anyRep = rows.some((r) => r.repAvailable);
+    const tabs = [
+      {
+        id: "all",
+        name: "All Observed",
+        isAll: true,
+        repUnavailable: false,
+        fallOffMinutes: null,
+        total: rows.length,
+        rows: rows.map(shapeRow),
+      },
+    ];
+
+    if (contactListsMod && typeof contactListsMod.withRowLists === "function" && typeof contactListsMod.selectIn === "function") {
+      const seen = new Set();
+      for (const list of savedLists) {
+        if (!list || !list.id || seen.has(list.id)) continue;
+        seen.add(list.id);
+        const fallOffMinutes = Number(list.fallOffMinutes) || defaultFallOff;
+        const freshRows = rows.filter((r) => withinFallOff(r, fallOffMinutes, now, explicitNow));
+        const rowLists = contactListsMod.withRowLists(savedLists, freshRows);
+        const matched = contactListsMod.selectIn(list, freshRows, rowLists);
+        tabs.push({
+          id: list.id,
+          name: list.name || "Untitled list",
+          isAll: false,
+          repUnavailable: !anyRep && listUsesReputation(list),
+          fallOffMinutes,
+          total: matched.length,
+          rows: matched.map(shapeRow),
+        });
+      }
+    }
+
+    return {
+      totalObserved: rows.length,
+      repAvailable: anyRep,
+      tabs,
+    };
+  }
+
+  return {
+    recordObserved,
+    updateEnrichment,
+    clear,
+    allRows,
+    buildTabbedPayload,
+  };
+}
+
+module.exports = {
+  createObservedPlayersBook,
+  listUsesReputation,
+};

@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'">
+  <title>SENTRY-HUD capture host</title>
+</head>
+<body>
+  <!-- Hidden capture host (HUD-2, ticket 1413). getUserMedia and
+       OffscreenCanvas are renderer APIs; the main process asks this page
+       for one frame of the Star Citizen window source and receives a
+       JSON string. The page never shows content and calls no other API. -->
+  <script src="capture-host.js"></script>
+</body>
+</html>

@@ -1,0 +1,2898 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/*
+ * SENTRY-HUD main process (HUD-1 scaffold, ticket 1412).
+ *
+ * Two windows:
+ * - the control/settings window (normal desktop window),
+ * - the frameless, transparent in-game overlay window.
+ *
+ * The overlay follows the Star Citizen window the way SENTRY Overlay's
+ * in-game overlay does: a poll finds the game window (process name or the
+ * known game window class, never title alone) and the overlay is placed over
+ * the game window rect. When the game window cannot be found the overlay is
+ * hidden instead of floating over nothing.
+ *
+ * Play mode: the overlay is click-through (ignore mouse events always).
+ * Interact mode: the overlay takes input. Lookup windows stay invisible
+ * outside interact mode (later steps add them; the policy helpers already
+ * encode the rule).
+ *
+ * Series hard rules: no Star Citizen telemetry is read at all; no game
+ * memory reads, no injection, no input into the game. Star Citizen is only
+ * located as a window to follow.
+ */
+
+"use strict";
+
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell, Tray, Menu, nativeImage, session } = require("electron");
+const fs = require("fs");
+const path = require("path");
+const { execFile } = require("child_process");
+const {
+  isStarCitizenWindow,
+  isStarCitizenProcessCmdline,
+  overlayBoundsForGameRect,
+  overlayVisible,
+  parseXpropStackOrder,
+  gameWindowIsFrontmost,
+} = require("./game-window");
+const observedPlayers = require("./observed-players");
+const updateChecker = require("./update-checker");
+const waylandGlobalShortcut = require("./wayland-global-shortcut");
+const {
+  MODE_PLAY,
+  MODE_INTERACT,
+  normalizeMode,
+  overlayIgnoreMouseOptions,
+  lookupWindowsVisible,
+  HUD_INTERACT_HOTKEY,
+  shouldAcceptHotkeyTrigger,
+} = require("./window-policy");
+const capturePolicy = require("./capture-policy");
+const {
+  createReaderSupervisor,
+} = require("./reader-supervisor");
+const confirmRules = require("../renderer/iris-reader/confirm.js");
+const captureLib = require("./capture-round");
+const windowMemory = require("./window-memory");
+const citizenLookupModule = require("./citizen-lookup");
+const contactsSettings = require("./contacts-settings");
+const widgetPositions = require("./widget-positions");
+const contactLists = require("./contact-lists");
+const { createSettingsStore } = require("./settings-store");
+const overlayVisibility = require("./overlay-visibility");
+const authSession = require("./auth-session");
+const navcomSignin = require("./navcom-signin");
+const reputationReportsModule = require("./reputation-reports");
+const orgLookupModule = require("./org-lookup");
+const publicSearchModule = require("./public-search");
+const pkg = require("../../package.json");
+const hudTray = require("./tray");
+
+const FOLLOW_POLL_MS = 1500;
+const READER_POLL_MS = 1000;
+// The overlay window's title, as reported by wmctrl/xprop. The overlay is
+// always-on-top over the game window by design, so it is ignored when
+// deciding whether the game window is in front.
+const OVERLAY_WINDOW_TITLE = "SENTRY-HUD Overlay";
+
+let controlWindow = null;
+let overlayWindow = null;
+let hudMode = MODE_PLAY;
+let followTimer = null;
+let gameFound = false;
+let gameDetectedVia = "";
+// HUD-13 review correction: the last poll's "game window is really on screen"
+// verdict (a real matched window not hidden, or a process-only row backed by
+// a fresh window-liveness grab). A StarCitizen.exe process with no game window
+// (booting, shutting down, leftover process) leaves this false, so the overlay
+// stays hidden for it unless interact mode or the persisted keep-visible
+// option is on.
+let gameOnScreenFlag = false;
+// HUD-13 review correction 3/4: the window-liveness signal for a process-only
+// detection row. The timestamp (ms) of the last successful grab of the game
+// window source through the capture the reader ALREADY has (the cached
+// readerSourceId and the kept-alive capture stream): a positive "the game
+// window is mapped and on screen" signal on Wayland, where the window list
+// cannot see the game window. The follow poll never calls getSources and
+// never opens a capture of its own (that would reopen the ScreenCast portal
+// prompt every poll - issue #9). The stamp only needs to outlive the slowest
+// reader backoff (LIVENESS_FRESH_MS); a live un-ended stream keeps the row on
+// screen on its own (captureStreamLive), so the overlay never blinks off
+// between slower rounds. A failed grab, an ended capture track, or the game
+// process exiting sets captureStreamGone, which proves the window is gone.
+let gameWindowLiveAt = 0;
+// HUD-13 review correction 4/5: the kept-alive capture stream was opened for
+// the game window source and has not ended. An approved live stream proves
+// the window is there (no capture listing or prompt needed - the poll only
+// reads this flag), so a running Wayland game keeps the overlay shown even
+// with the reader off, before a grab, or after a cancelled prompt (no
+// stream exists then; the process-only row falls back to counting, the
+// documented trade-off - which does NOT apply once a gone proof exists). The
+// capture host reports the track's "ended" event once
+// (hud:capture-stream-ended) -> captureStreamGone, which is ONE-WAY: it is
+// never cleared by stopping the reader, the reader rounds or the capture
+// stream. Only a fresh successful grab (or a new approved stream, the same
+// proof) clears it, so a leftover process with no game window keeps the
+// overlay hidden even when the reader is toggled afterwards.
+let captureStreamLive = false;
+// HUD-13 review correction 5: the gone proof is ONE-WAY. Once a signal has
+// proved the game window is gone (an ended track, a failed grab, or the game
+// process exiting), it stays set until a fresh successful grab or a new
+// approved kept-alive stream proves the window is BACK. Turning the reader
+// off, stopping reader rounds or stopping the capture stream NEVER clears it:
+// a leftover StarCitizen.exe process whose game window is gone keeps the
+// overlay hidden even when the reader is toggled afterwards.
+// SENTRY-HUD-Source#19 (the restart case): the one exception is the Star
+// Citizen process itself FULLY exiting. A gone proof left behind by a game
+// that has fully exited is cleared by the follow poll, so the next launch is
+// not stuck hidden until a fresh approved capture. A leftover process with no
+// game window keeps the proof - the reader-off path must not show the
+// overlay again in that case.
+let captureStreamGone = false;
+// SENTRY-HUD-Source#19: a gone proof stays cleared-until-proven-back only
+// while this holds; once a fresh grab/live stream sets it, only the full
+// process-exit check (not the reader toggle) can clear it again.
+let gameProcessExitedSinceGone = false;
+let keepOverlayVisible = false;
+let lastRows = [];
+const IS_WAYLAND = process.platform === "linux"
+  && (String(process.env.XDG_SESSION_TYPE || "").toLowerCase() === "wayland"
+      || Boolean(process.env.WAYLAND_DISPLAY));
+const observedBook = observedPlayers.createObservedPlayersBook();
+// HUD-4: auxiliary windows that may appear in interact mode (citizen/org
+// lookup windows, report windows; later steps register them here). Outside
+// interact mode they are hidden (the visibility rule every step shares).
+const auxiliaryWindows = new Map();
+
+// --- HUD-2 reader state (ticket 1413) ---
+let readerEnabled = false;          // the user turned reading on
+let readerTimer = null;             // capture/confirm round timer
+let readerUnloaded = true;          // true while the reader is not running
+let readerRoundInFlight = false;    // one round at a time
+let readerDelayMs = 0;              // backoff from the supervisor
+let readerSourceId = null;          // source id of the game window (or the Wayland portal sentinel)
+let rememberedWindow = null;        // issue #16: persisted pick { name, id, rememberedAt } (match key only)
+let readerFullscreenNotice = null;  // policy notice shown while fullscreen-blocked
+let readerCaptureNotice = null;     // Wayland screen-share permission/retry notice
+let waylandPromptBlocked = false;   // true after cancel/failure so Wayland portal never loops
+let waylandShortcutClient = null;
+let shortcutPortalBound = false;
+let shortcutPortalTrigger = "";
+let shortcutX11Registered = false;
+let shortcutX11InUse = false;
+let shortcutHelperError = "";
+let fallOffRefreshTimer = null;
+// Tray icon for this instance (kept referenced so it is not garbage collected).
+let trayIcon = null;
+let gameInFrontFlag = false;        // the game window is the frontmost window
+let gameHiddenFlag = false;         // the game window is minimized/withdrawn
+let gameFullscreenFlag = false;     // the game window reports exclusive fullscreen
+let readerCaptureState = capturePolicy.CaptureState.Idle;
+let supervisor = createReaderSupervisor({
+  confirm: confirmRules,
+  policy: new confirmRules.ReadPolicy(),
+  backoff: capturePolicy,
+});
+let lastGameRect = null;
+let lastTags = [];
+// HUD-6: the last pushed enriched tags (the report flow re-reads them).
+let lastEnrichedTags = [];
+
+function rendererPath(file) {
+  return path.join(__dirname, "..", "renderer", file);
+}
+
+function attachLocalInteractShortcut(win) {
+  if (!win || win.isDestroyed() || !win.webContents) return;
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input && input.type === "keyDown" && input.control && input.shift && !input.alt
+        && String(input.key || "").toLowerCase() === "s") {
+      event.preventDefault();
+      hotkeyToggleHudMode(Date.now());
+    }
+  });
+}
+
+function overlayStatusPayload() {
+  return {
+    gameFound: Boolean(gameFound),
+    detectedVia: gameDetectedVia || "",
+    overlayVisible: Boolean(overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()),
+    mode: hudMode,
+    keepOverlayVisible: Boolean(keepOverlayVisible),
+    isWayland: Boolean(IS_WAYLAND),
+    platform: process.platform,
+    version: String((pkg && pkg.version) || "0.1.2"),
+    shortcutStatus: waylandGlobalShortcut.formatShortcutStatus({
+      portalBound: shortcutPortalBound,
+      portalTrigger: shortcutPortalTrigger,
+      x11Registered: shortcutX11Registered,
+      x11InUse: shortcutX11InUse,
+      isWayland: IS_WAYLAND,
+      helperError: shortcutHelperError,
+    }),
+  };
+}
+
+function pushOverlayStatus() {
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send("hud:overlay-status", overlayStatusPayload());
+  }
+}
+
+function primaryDisplayArea() {
+  const primary = typeof screen !== "undefined" && screen ? screen.getPrimaryDisplay() : null;
+  if (primary && primary.bounds) return primary.bounds;
+  if (primary && primary.workArea) return primary.workArea;
+  return { x: 0, y: 0, width: 1280, height: 720 };
+}
+
+function createControlWindow() {
+  if (controlWindow && !controlWindow.isDestroyed()) return controlWindow;
+  controlWindow = new BrowserWindow({
+    width: 960,
+    height: 700,
+    title: "SENTRY-HUD",
+    backgroundColor: "#0b1420",
+    autoHideMenuBar: true,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      // HUD-3: the settings preload carries the reader-state bridge AND the
+      // contacts widget settings surface (see src/preload/settings-preload.js).
+      preload: path.join(__dirname, "..", "preload", "settings-preload.js"),
+    },
+  });
+  attachLocalInteractShortcut(controlWindow);
+  controlWindow.loadFile(rendererPath("settings.html"));
+  controlWindow.webContents.once("did-finish-load", () => {
+    pushReaderState();
+    pushOverlayStatus();
+    pushObservedPlayersToControl();
+  });
+  controlWindow.on("closed", () => { controlWindow = null; });
+  return controlWindow;
+}
+
+// Tray "Show control window" (and a tray click): bring this instance's
+// control window back, recreating it if the user closed it.
+function showControlWindowFromTray() {
+  try {
+    const win = createControlWindow();
+    if (!win || win.isDestroyed()) return;
+    if (typeof win.isMinimized === "function" && win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  } catch (err) {
+    console.error("tray: could not show the control window", err && err.message);
+  }
+}
+
+// One tray icon per running HUD instance, labelled with this instance's
+// version. Best effort: a tray failure never stops the app from starting.
+function setupTrayIcon() {
+  if (trayIcon) return trayIcon;
+  let version = "";
+  try { version = String(app.getVersion() || ""); } catch { /* fall back to package.json */ }
+  if (!version) version = String((pkg && pkg.version) || "");
+  const res = hudTray.createHudTray({
+    Tray,
+    Menu,
+    nativeImage,
+    version,
+    pid: process.pid,
+    platform: process.platform,
+    showControlWindow: showControlWindowFromTray,
+    quit: () => app.quit(),
+    log: (msg) => console.log(msg),
+  });
+  if (res && res.ok) trayIcon = res.tray;
+  return trayIcon;
+}
+
+function createOverlayWindow() {
+  if (overlayWindow && !overlayWindow.isDestroyed()) return overlayWindow;
+  const primary = screen.getPrimaryDisplay();
+  const area = primary && primary.workArea ? primary.workArea : { x: 0, y: 0, width: 1280, height: 720 };
+  overlayWindow = new BrowserWindow({
+    x: area.x,
+    y: area.y,
+    width: area.width,
+    height: area.height,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    show: false,
+    focusable: false,
+    hasShadow: false,
+    alwaysOnTop: true,
+    title: OVERLAY_WINDOW_TITLE,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, "..", "preload", "overlay-preload.js"),
+    },
+  });
+  overlayWindow.setMenuBarVisibility(false);
+  try { overlayWindow.setAlwaysOnTop(true, "screen-saver"); } catch { /* platform optional */ }
+  try { overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* platform optional */ }
+  attachLocalInteractShortcut(overlayWindow);
+  overlayWindow.loadFile(rendererPath("overlay.html"));
+  overlayWindow.webContents.once("did-finish-load", () => {
+    applyMode(hudMode);
+    broadcastWidgetSettings();
+    pushContactListsToOverlay();
+    refreshContactLists().catch(() => { /* best effort on startup */ });
+    pushLookupAccount();
+    // HUD-13: never show the overlay from this startup path. The overlay
+    // stays hidden until the follow poll finds the game (or the persisted
+    // keep-visible / interact-mode option says otherwise). Showing here
+    // made the overlay flash at launch before the first game check and,
+    // with a stale keep-visible flag, showed it with no game running.
+    pushOverlayStatus();
+  });
+  overlayWindow.on("closed", () => { overlayWindow = null; });
+  return overlayWindow;
+}
+
+// GitHub issue #14: take keyboard focus for the overlay window on behalf of
+// its page. The in-page field focus alone is not enough when interact mode
+// was entered from the control window: some compositors (KDE Plasma Wayland
+// among them) keep keyboard focus with the window that was clicked, so the
+// control window keeps the keystrokes and typing never reaches the overlay.
+// Re-activating the overlay window after a short delay takes the keyboard
+// away from the control window and lets the in-page field receive typing.
+// The request is only honoured in interact mode (play mode stays
+// click-through and never takes the keyboard).
+function takeOverlayKeyboardNow() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  if (hudMode !== MODE_INTERACT) return;
+  try {
+    if (typeof overlayWindow.show === "function") overlayWindow.show();
+    if (typeof overlayWindow.focus === "function") overlayWindow.focus();
+    // Re-assert focusability: the window was created focusable:false and
+    // some paths (older compositors, the did-finish-load startup path) may
+    // not have re-applied it. Interact mode always takes the mouse anyway.
+    if (typeof overlayWindow.setFocusable === "function") overlayWindow.setFocusable(true);
+  } catch { /* platform optional */ }
+}
+
+function scheduleOverlayKeyboardFocus(delayMs) {
+  const delay = Number.isFinite(Number(delayMs)) ? Number(delayMs) : 250;
+  if (typeof setTimeout !== "function") { takeOverlayKeyboardNow(); return; }
+  setTimeout(() => { takeOverlayKeyboardNow(); }, delay);
+}
+
+function applyMode(mode) {
+  hudMode = normalizeMode(mode);
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    const isInteract = hudMode === MODE_INTERACT;
+    if (typeof overlayWindow.setFocusable === "function") {
+      try { overlayWindow.setFocusable(isInteract); } catch { /* platform optional */ }
+    }
+    overlayWindow.setIgnoreMouseEvents(overlayIgnoreMouseOptions(hudMode).ignore, { forward: true });
+    overlayWindow.webContents.send("hud:mode", hudMode);
+    if (isInteract) {
+      const rect = typeof lastGameRect !== "undefined" ? lastGameRect : null;
+      const target = (typeof overlayBoundsForGameRect === "function" ? overlayBoundsForGameRect(rect) : null)
+        || (typeof primaryDisplayArea === "function" ? primaryDisplayArea() : null);
+      if (target && typeof overlayWindow.setBounds === "function") {
+        try { overlayWindow.setBounds(target); } catch { /* platform optional */ }
+      }
+      if (typeof overlayWindow.isVisible === "function" && !overlayWindow.isVisible()) {
+        if (typeof overlayWindow.show === "function") overlayWindow.show();
+      }
+      if (typeof overlayWindow.focus === "function") {
+        try { overlayWindow.focus(); } catch { /* platform optional */ }
+      }
+    } else if (overlayVisibility.overlayShouldShow({
+      gameDetected: gameOnScreenFlag,
+      interact: false,
+      keepVisible: keepOverlayVisible,
+    })) {
+      // Play mode with a real game window on screen (not a bare process) or
+      // keep-visible on: show if hidden.
+      if (typeof overlayWindow.isVisible === "function" && !overlayWindow.isVisible()) {
+        if (typeof overlayWindow.showInactive === "function") {
+          try { overlayWindow.showInactive(); } catch { /* platform optional */ }
+        } else if (typeof overlayWindow.show === "function") {
+          try { overlayWindow.show(); } catch { /* platform optional */ }
+        }
+      }
+    } else if (typeof overlayWindow.isVisible === "function" && overlayWindow.isVisible()) {
+      if (typeof overlayWindow.hide === "function") {
+        try { overlayWindow.hide(); } catch { /* platform optional */ }
+      }
+    }
+  }
+  if (typeof controlWindow !== "undefined" && controlWindow && !controlWindow.isDestroyed() && controlWindow.webContents) {
+    controlWindow.webContents.send("hud:mode", hudMode);
+  }
+  if (typeof pushOverlayStatus === "function") pushOverlayStatus();
+}
+
+// --- HUD-4: interact mode (ticket 1415) ---
+//
+// Interact mode (the HUD equivalent of SENTRY Overlay's config mode) is the
+// only mode where the overlay takes the mouse and shows the interact-mode
+// visuals. Outside it the overlay is always click-through and only the
+// contacts widgets are drawn. The mode flips through this single entry
+// point (hotkey, Esc and Done all land here); the hotkey dedupe keeps a
+// keypress seen by two backends from toggling twice.
+
+let lastHotkeyTriggerAt = null;
+
+// The single entry point: set the mode, apply it to the overlay window and
+// re-apply the auxiliary-window visibility rule. Returns the new mode.
+function setHudMode(mode) {
+  applyMode(mode);
+  syncAuxiliaryWindows();
+  return hudMode;
+}
+
+// Toggle interact mode from a hotkey trigger. Triggers inside the dedupe
+// window of the last accepted one are ignored (two hotkey backends can see
+// one keypress). Returns true when the toggle was applied.
+function hotkeyToggleHudMode(now) {
+  const decision = shouldAcceptHotkeyTrigger({
+    now: Number.isFinite(Number(now)) ? Number(now) : Date.now(),
+    prevAt: lastHotkeyTriggerAt,
+  });
+  if (!decision.accept) return false;
+  lastHotkeyTriggerAt = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  setHudMode(hudMode === MODE_INTERACT ? MODE_PLAY : MODE_INTERACT);
+  return true;
+}
+
+// The visibility rule shared by every later step: lookup/report windows
+// (registered in auxiliaryWindows) are visible only in interact mode.
+// Pure decision, exported for the tests; applyAuxiliaryVisibility drives
+// the registered windows.
+function auxiliaryWindowVisibility(mode) {
+  return lookupWindowsVisible(mode);
+}
+
+function applyAuxiliaryVisibility(visible) {
+  for (const win of auxiliaryWindows.values()) {
+    if (!win || win.isDestroyed()) continue;
+    if (visible) win.show();
+    else win.hide();
+  }
+}
+
+function syncAuxiliaryWindows() {
+  applyAuxiliaryVisibility(auxiliaryWindowVisibility(hudMode));
+}
+
+// --- game-window following (X11: wmctrl, as SENTRY Overlay does on Linux) ---
+
+function runTool(tool, args) {
+  return new Promise((resolve) => {
+    execFile(tool, args, { timeout: 5000 }, (err, stdout) => {
+      if (err) return resolve(null);
+      resolve(String(stdout || ""));
+    });
+  });
+}
+
+function listWindows() {
+  return runTool("wmctrl", ["-l", "-G", "-x"]);
+}
+
+// Parse one wmctrl line: id desktop x y w h WM_CLASS title (state column
+// appears for some window managers; scan from the end for the title).
+function parseWmctrlLine(line) {
+  const tokens = String(line || "").trim().split(/\s+/);
+  if (tokens.length < 7) return null;
+  const nums = tokens.slice(2, 6).map((t) => Number(t));
+  const hasGeometry = nums.every((n) => Number.isFinite(n));
+  // wmctrl -l -G -x column layout varies by window manager: some builds
+  // append a state column before the title (id desktop x y w h state class
+  // title), others omit it (id desktop x y w h class title). Detect it:
+  // tokens[6] is the state only when it is not the WM class.
+  const last = tokens[tokens.length - 1];
+  const stateCandidate = tokens[6] || "";
+  const hasStateColumn = hasGeometry && stateCandidate !== "" && stateCandidate !== last && !/\s/.test(stateCandidate) && tokens.length > 8;
+  if (hasGeometry) {
+    const st = hasStateColumn ? stateCandidate : "";
+    return {
+      id: tokens[0],
+      x: nums[0],
+      y: nums[1],
+      width: nums[2],
+      height: nums[3],
+      state: st,
+      // HUD-13: a minimized/withdrawn window is not on screen.
+      hidden: /^(iconic|withdrawn)$/i.test(st),
+      windowClass: hasStateColumn ? (tokens[7] || "") : (tokens[6] || ""),
+      title: tokens.slice(hasStateColumn ? 8 : 7).join(" "),
+    };
+  }
+  // Hidden/minimized rows report dashed geometry: id desktop - - - - - class title.
+  return {
+    id: tokens[0],
+    x: NaN,
+    y: NaN,
+    width: NaN,
+    height: NaN,
+    state: "",
+    // HUD-13: dashed geometry is a hidden/minimized window.
+    hidden: true,
+    windowClass: hasStateColumn ? (tokens[7] || "") : (tokens[6] || ""),
+    title: tokens.slice(hasStateColumn ? 8 : 7).join(" "),
+  };
+}
+
+// Window properties for the found game window: exclusive-fullscreen verdict
+// and hidden/minimized state. xprop _NET_WM_STATE contains _NET_WM_STATE_FULLSCREEN
+// for exclusive fullscreen; xprop WM_STATE Withdrawn/Iconic means hidden.
+// Returns { fullscreen, hidden } booleans; a missing tool or property is
+// false (never guess).
+function readGameWindowProps(row) {
+  const id = row && row.id ? String(row.id) : "";
+  if (!id) return Promise.resolve({ fullscreen: false, hidden: false });
+  return Promise.all([
+    runTool("xprop", ["-id", id, "_NET_WM_STATE"]),
+    runTool("xprop", ["-id", id, "WM_STATE"]),
+  ]).then(([wmState, wmState2]) => {
+    const fullscreen = Boolean(wmState && /_NET_WM_STATE_FULLSCREEN/.test(String(wmState)));
+    let hidden = false;
+    if (wmState2 && /(Withdrawn|Iconic)/.test(String(wmState2))) hidden = true;
+    if (capturePolicy.windowHiddenFromWmctrl(row)) hidden = true;
+    return { fullscreen, hidden };
+  });
+}
+
+function findStarCitizenInProc() {
+  if (process.platform !== "linux") return false;
+  try {
+    const pids = fs.readdirSync("/proc");
+    for (const entry of pids) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const raw = fs.readFileSync("/proc/" + entry + "/cmdline", "utf8");
+        if (isStarCitizenProcessCmdline(raw)) return true;
+      } catch { /* process exited or unreadable */ }
+    }
+  } catch { /* /proc unavailable */ }
+  return false;
+}
+
+// SENTRY-HUD-Source#19: whether the Star Citizen PROCESS itself is still
+// running. On Linux this is the /proc cmdline scan findGameWindow already
+// uses; on Windows it is the tasklist image-name check. This is a process
+// check, NOT a capture listing: it never calls getSources and never opens a
+// capture, so it cannot reopen the ScreenCast portal prompt (issue #9).
+// A null/unknown answer (the tool is unavailable, or a non-empty tasklist
+// output could not be parsed) must never be read as "fully exited": only a
+// definitive negative clears a gone proof.
+let lastProcessExitCheckAt = 0;
+// SENTRY-HUD-Source#19 test seam: an injected process check (tests never
+// read /proc or run tasklist). Production leaves it null and uses the real
+// check below.
+let gameProcessExitChecker = null;
+
+function checkGameProcessExited() {
+  if (gameProcessExitChecker) {
+    try {
+      return Promise.resolve(Boolean(gameProcessExitChecker()));
+    } catch { return Promise.resolve(false); }
+  }
+  // Throttle: a full-exit proof only matters across game sessions, so a
+  // few seconds between checks is plenty and keeps the cost off the hot
+  // poll path (the scan runs only while a gone proof exists).
+  const now = Date.now();
+  if (now - lastProcessExitCheckAt < 3000) return Promise.resolve(false);
+  lastProcessExitCheckAt = now;
+  if (process.platform === "win32") {
+    return runTool("tasklist", ["/FI", "IMAGENAME eq StarCitizen.exe", "/NH"]).then((out) => {
+      if (out == null) return false; // the tool failed: unknown, not exited
+      const text = String(out);
+      if (/no tasks are running/i.test(text)) return true;
+      const listed = /StarCitizen\.exe/i.test(text);
+      if (!listed && text.trim() === "") return true; // empty listing, definitively
+      return false; // listed, or the output shape changed: never guess
+    });
+  }
+  // Linux (and every other platform): the /proc cmdline scan.
+  return Promise.resolve(!findStarCitizenInProc());
+}
+
+function findGameWindow() {
+  return listWindows().then((out) => {
+    if (out != null) {
+      const rows = out.split(/\r?\n/).map(parseWmctrlLine).filter(Boolean);
+      lastRows = rows;
+      const match = rows.find((row) => isStarCitizenWindow({
+        windowClass: row.windowClass,
+        title: row.title,
+      }));
+      if (match) {
+        match.via = "wmctrl";
+        return match;
+      }
+    } else {
+      lastRows = [];
+    }
+    // Wayland / no-wmctrl fallback on Linux: if StarCitizen.exe is running in
+    // /proc, attach the overlay to the primary display bounds.
+    if (findStarCitizenInProc()) {
+      const area = primaryDisplayArea();
+      return {
+        id: "wayland-proc",
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: area.height,
+        state: "",
+        windowClass: "StarCitizen.exe",
+        title: "Star Citizen",
+        via: IS_WAYLAND ? "proc-wayland" : "proc",
+      };
+    }
+    return null;
+  });
+}
+
+// Frontmost verdict from the desktop stack order. The stacking order comes
+// from xprop _NET_CLIENT_LIST_STACKING (the window manager's real stacking
+// order, bottom-to-top per EWMH, reversed by the parser so the result is
+// frontmost first); when xprop is unavailable the wmctrl list order is the
+// best-effort fallback. The SENTRY-HUD overlay window itself is ignored: it
+// sits over the game window by design and must never make the game look
+// "not in front". An unproven stack is never "in front".
+function listXpropStackOrder() {
+  return runTool("xprop", ["-root", "_NET_CLIENT_LIST_STACKING"]).then((out) => {
+    if (out == null) return null;
+    const ids = parseXpropStackOrder(out);
+    return ids.length > 0 ? ids : null;
+  });
+}
+
+// Window ids to ignore in the frontmost check: our own overlay window, found
+// by its title among the last wmctrl rows.
+function overlayIgnoreIds() {
+  const ids = [];
+  for (const row of lastRows || []) {
+    const title = String((row && row.title) || "");
+    if (row && row.id && title === OVERLAY_WINDOW_TITLE) ids.push(String(row.id));
+  }
+  return ids;
+}
+
+function readGameFrontness() {
+  if (!lastGameRow || !lastGameRow.id) return Promise.resolve(false);
+  if (lastGameRow.via === "proc-wayland" || lastGameRow.via === "proc") {
+    return Promise.resolve(true);
+  }
+  const ignoreIds = overlayIgnoreIds();
+  return listXpropStackOrder().then((stack) => {
+    const order = Array.isArray(stack) && stack.length > 0
+      ? stack
+      : (lastRows || []).map((row) => (row && row.id ? String(row.id) : "")).filter((id) => id !== "");
+    if (order.length === 0) return Boolean(IS_WAYLAND);
+    return gameWindowIsFrontmost(order, lastGameRow.id, ignoreIds);
+  });
+}
+
+// Update the in-front / hidden / fullscreen facts from the last poll and
+// re-decide the reader state. Called from syncOverlay after the facts move.
+function refreshReaderFactsAndSync() {
+  readGameFrontness().then((inFront) => {
+    gameInFrontFlag = Boolean(inFront);
+    gameHiddenFlag = Boolean(lastGameRow && capturePolicy.windowHiddenFromWmctrl(lastGameRow));
+    if (!gameInFrontFlag) {
+      // Not provably in front: never judge fullscreen from a stale guess.
+      gameFullscreenFlag = false;
+    } else if (lastGameRow) {
+      return readGameWindowProps(lastGameRow).then((props) => {
+        gameFullscreenFlag = Boolean(props.fullscreen);
+        gameHiddenFlag = gameHiddenFlag || Boolean(props.hidden);
+      });
+    }
+    return undefined;
+  }).then(() => {
+    if (!readerEnabled) return;
+    applyReaderDecision();
+  }).catch(() => { /* never crash the follow poll */ });
+}
+
+let lastGameRow = null;
+
+function syncOverlay() {
+  findGameWindow().then((row) => {
+    gameFound = Boolean(row);
+    gameDetectedVia = row && row.via ? String(row.via) : "";
+    // HUD-13 review correction 4: remember the real on-screen verdict. A
+    // real matched window counts unless it reports hidden. A process-only
+    // row (Wayland) is judged by evidence that needs NO capture listing and
+    // NO prompt: an ended track or a failed grab (captureStreamGone) proves
+    // the window is gone; a kept-alive stream that was opened and has not
+    // ended (captureStreamLive) or a fresh grab stamp proves it is there.
+    // With no signal either way (reader off, never approved, cancelled
+    // prompt) the row counts as on screen - the HUD must not hide a running
+    // game it cannot prove otherwise (documented trade-off; a leftover
+    // process with no window cannot be told apart on Wayland without a
+    // capture). The follow poll NEVER probes, NEVER calls getSources and
+    // NEVER opens a capture of its own - no repeating ScreenCast prompt
+    // (issue #9).
+    gameOnScreenFlag = Boolean(row) && overlayVisibility.gameRowIsOnScreen(row, {
+      provenGone: captureStreamGone,
+      streamLive: captureStreamLive,
+      liveFrame: gameWindowLiveAt,
+    });
+    applyOverlayVisibility(row, gameOnScreenFlag);
+    // SENTRY-HUD-Source#19: clear a gone proof the moment the Star Citizen
+    // process itself has FULLY exited, so the next launch is not stuck
+    // hidden until a fresh approved capture. A leftover process with no game
+    // window does NOT clear it (the reader-off path must not show the
+    // overlay again then). The check is a process check only: no getSources,
+    // no capture listing, no new prompt (issue #9). It runs only while a
+    // gone proof exists.
+    if (captureStreamGone && !row) {
+      checkGameProcessExited().then((exited) => {
+        if (!exited) return;
+        if (!captureStreamGone) return; // re-checked state moved on
+        captureStreamGone = false;
+        gameProcessExitedSinceGone = true;
+        captureStreamLive = false;
+        gameWindowLiveAt = 0;
+        // Re-apply the shared rule now with the cleared proof: with no row
+        // the overlay stays hidden (nothing detected), but a later launch
+        // that finds a process-only row is judged by fresh evidence instead
+        // of the stale gone proof.
+        applyOverlayVisibility(lastGameRow, false);
+      }).catch(() => { /* never crash the follow poll */ });
+    }
+  });
+}
+
+// Apply the shared visibility rule to the overlay window for one poll row.
+// Split out of syncOverlay so the capture-ended path can re-apply the rule
+// immediately (HUD-13 review correction 3).
+function applyOverlayVisibility(row, gameOnScreenFlag) {
+  lastGameRow = row;
+  lastGameRect = row
+    ? { x: row.x, y: row.y, width: row.width, height: row.height }
+    : null;
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  const state = row
+    ? { attached: true, bounds: { x: row.x, y: row.y, width: row.width, height: row.height } }
+    : { attached: false };
+  // HUD-13: the shared pure visibility rule. A real window that reports
+  // hidden (minimized/withdrawn) is not game running, and a process-only
+  // row counts only with a fresh window-liveness grab - the overlay stays
+  // hidden unless interact mode or the keep-visible option is on.
+  const gameOnScreen = gameOnScreenFlag;
+  const shouldShow = overlayVisibility.overlayShouldShow({
+    gameDetected: gameOnScreen,
+    interact: hudMode === MODE_INTERACT,
+    keepVisible: keepOverlayVisible,
+  });
+  if (shouldShow) {
+    const bounds = (gameOnScreen && overlayVisible(state))
+      ? overlayBoundsForGameRect(state.bounds)
+      : primaryDisplayArea();
+    if (bounds) overlayWindow.setBounds(bounds);
+    if (!overlayWindow.isVisible()) {
+      if (hudMode === MODE_INTERACT || typeof overlayWindow.showInactive !== "function") {
+        overlayWindow.show();
+      } else {
+        overlayWindow.showInactive();
+      }
+    }
+  } else if (overlayWindow.isVisible()) {
+    overlayWindow.hide();
+  }
+  pushOverlayStatus();
+  refreshReaderFactsAndSync();
+}
+
+function startFollowing() {
+  if (followTimer) return;
+  followTimer = setInterval(syncOverlay, FOLLOW_POLL_MS);
+  syncOverlay();
+}
+
+// --- HUD-3: contacts widgets (public citizen lookups, ticket 1414) ---
+//
+// Confirmed reader names are looked up publicly (GET /api/v1/citizens/
+// {handle}, no sign-in) through the pacing/caching client; the answers
+// become tag info lines and a lookup state, pushed to the overlay with the
+// tags. Placeholder records show a short "Looking up..." line until the
+// re-check timer fires. Lookups never run while the reader is off.
+
+let widgetSettings = contactsSettings.fromSettings(null);
+// HUD-8: the filtered contact lists book (saved lists + the selected list).
+let listsBook = contactLists.fromSettings(null);
+let settingsStore = null;
+// HUD-4 correction: the widget positions the player arranged in interact
+// mode (dragged contacts widgets). Persisted through the settings store;
+// applied on top of the pushed payload/tag positions before each render.
+let widgetPositionBook = {};
+const lookupClients = new Map(); // lookup client per reader session (reset on reader off)
+
+// HUD-3: load the persisted contacts widget settings at startup (a missing
+// or garbage file falls back to defaults; never crashes the app).
+function initSettingsStore() {
+  try {
+    settingsStore = createSettingsStore({ userDataPath: app.getPath("userData") });
+    const loaded = settingsStore.load();
+    widgetSettings = contactsSettings.fromSettings(loaded);
+    widgetPositionBook = widgetPositions.fromSettings(loaded);
+    listsBook = contactLists.fromSettings(loaded);
+    // HUD-13: restore the persisted keep-visible choice (it used to be
+    // in-memory only and came back unchecked every launch).
+    keepOverlayVisible = overlayVisibility.normalizeKeepOverlayVisible(loaded[overlayVisibility.KEEP_VISIBLE_KEY]);
+    // Issue #16: the remembered window pick survives HUD and game
+    // relaunches (the portal still decides whether it is granted).
+    rememberedWindow = windowMemory.normalizeRemembered(loaded.rememberedWindow);
+  } catch {
+    settingsStore = null;
+    widgetSettings = contactsSettings.fromSettings(null);
+    widgetPositionBook = widgetPositions.fromSettings(null);
+    listsBook = contactLists.fromSettings(null);
+    keepOverlayVisible = false;
+    rememberedWindow = null;
+  }
+  return widgetSettings;
+}
+
+function citizenLookupClient() {
+  let client = lookupClients.get("main");
+  if (!client) {
+    client = citizenLookupModule.createCitizenLookup({
+      version: pkg.version,
+      // Stored-data-only by default: basic public lookups must not trigger
+      // live RSI checks (ticket 1414). The stored-data-only option is the
+      // documented DB/cache-only query parameter on GET /api/v1/citizens/
+      // {handle}; the request keeps the public API's own parameter name.
+      fetch: (url, init) => fetch(url, init),
+      storedOnly: true,
+    });
+    lookupClients.set("main", client);
+  }
+  return client;
+}
+
+function widgetSettingsPayload() {
+  return {
+    enabled: widgetSettings.enabled,
+    fields: widgetSettings.fields.slice(),
+    layout: widgetSettings.layout,
+    anchor: widgetSettings.anchor,
+    gapPx: widgetSettings.gapPx,
+    // HUD-4 correction: the arranged positions ride with the settings so
+    // the overlay renderer can re-apply them on every repaint.
+    positions: { ...widgetPositionBook },
+  };
+}
+
+// HUD-4 correction: the positions book alone (what the overlay window gets
+// right after a drag, and what the tests inspect).
+function widgetPositionsPayload() {
+  return { ...widgetPositionBook };
+}
+
+function pushWidgetSettingsToOverlay() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  overlayWindow.webContents.send("hud:widget-settings", widgetSettingsPayload());
+}
+
+// --- HUD-8: filtered contact lists (ticket 1419) ---
+//
+// Saved filtered lists (org, reputation, conduct, playstyle, handle) are
+// built from the locally saved contacts book: each saved citizen contact
+// is looked up publicly (the same paced citizen client the tags use), and
+// when a reputation-using filter needs it, its public reputation view is
+// fetched too. Rows are evaluated through contact-lists.js (the ported
+// Overlay view model), and the shown lists are pushed to the overlay over
+// hud:contact-lists. Reputation, conduct and playstyle filters show an
+// explicit "Reputation not available yet" state when the public reputation
+// view does not answer - other filters keep working.
+
+// The row book: one row per saved citizen contact, rebuilt on refresh.
+let contactRows = [];
+let contactRowsState = "idle"; // idle | ready | building | error
+let contactRowsTimer = null;
+const LIST_PUSH_CAP = 24;
+
+// Does any saved list use a reputation field? Only then are the public
+// reputation views fetched (the basic lists never depend on reputation).
+function listsNeedReputation(lists) {
+  const needs = (g) => {
+    if (!g || typeof g !== "object") return false;
+    if (Array.isArray(g.items)) return g.items.some(needs);
+    return g.f === "rep" || g.f === "conduct" || g.f === "playstyle";
+  };
+  return (Array.isArray(lists) ? lists : []).some((v) => v && needs(v.filters));
+}
+
+// Rebuild the row book from the contacts book (citizen contacts only; org
+// contacts are not player rows). Never throws; a failure keeps the last
+// good rows and marks the state.
+async function rebuildContactRows() {
+  if (!settingsStore) return { state: "error", rows: contactRows };
+  const contacts = settingsStore.loadContacts().filter((c) => c.type === "citizen");
+  if (!contacts.length) {
+    contactRows = [];
+    contactRowsState = "ready";
+    return { state: "ready", rows: contactRows };
+  }
+  const wantRep = listsNeedReputation(listsBook.lists);
+  const client = citizenLookupClient();
+  const rows = [];
+  let failures = 0;
+  // One lookup at a time so the client's pacing floor stays honest.
+  for (const c of contacts) {
+    let rec = null;
+    try {
+      const res = await client.lookup(c.id);
+      if (res && res.state === "ready") rec = res.record;
+    } catch { rec = null; }
+    if (!rec) { failures += 1; continue; }
+    let view = null;
+    if (wantRep) {
+      try {
+        const rep = await reputationReportsClient().publicView("citizen", c.id);
+        if (rep && rep.state === "ok") view = rep.view;
+      } catch { view = null; }
+    }
+    const row = contactLists.rowFromCitizen(c.id, rec, view);
+    if (row) rows.push(row);
+  }
+  contactRows = rows;
+  contactRowsState = failures && !rows.length ? "error" : "ready";
+  return { state: contactRowsState, rows: contactRows };
+}
+
+// Evaluate every list against the row book and shape the payload for the
+// overlay: one entry per list with show === true, plus the selected list
+// when it is shown nowhere else. Reputation, conduct and playstyle filters
+// carry an explicit "reputation not available yet" state when the public
+// reputation view does not answer for ANY row while the list uses those
+// fields - the other filters keep working and the list still shows what it
+// can. Never throws.
+function mergedRowsForList(list, nowMs) {
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const fallOffMin = Number((list && list.fallOffMinutes) || (listsBook && listsBook.defaultFallOffMinutes) || 10);
+  const maxAgeMs = fallOffMin * 60 * 1000;
+  const byId = new Map();
+  for (const r of contactRows) {
+    if (r && r.id) byId.set(String(r.handle || r.id).toLowerCase(), r);
+  }
+  const obsRows = typeof observedBook !== "undefined" && observedBook && typeof observedBook.allRows === "function"
+    ? observedBook.allRows()
+    : [];
+  for (const r of obsRows) {
+    if (!r || !r.handle) continue;
+    const seen = Number(r.lastSeenAt || 0);
+    if (seen > 0 && (now - seen) > maxAgeMs) continue;
+    const key = String(r.handle).toLowerCase();
+    if (!byId.has(key)) {
+      byId.set(key, {
+        id: "obs:" + key,
+        kind: "Player",
+        handle: r.handle,
+        org: r.org || "",
+        rep: r.rep,
+        conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
+        playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+        repAvailable: Boolean(r.repAvailable),
+      });
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function contactListsPayload() {
+  const now = Date.now();
+  const out = [];
+  const seen = new Set();
+  let anyRep = contactRows.some((r) => r.repAvailable);
+  for (const v of listsBook.lists) {
+    if (!v || seen.has(v.id)) continue;
+    seen.add(v.id);
+    const selected = listsBook.selected === v.id;
+    if (!v.show && !selected) continue;
+    const pool = mergedRowsForList(v, now);
+    if (pool.some((r) => r.repAvailable)) anyRep = true;
+    const lists = contactLists.withRowLists(listsBook.lists, pool);
+    const repUnavailable = !anyRep && listsNeedReputation([v]);
+    const selectedRows = contactLists.selectIn(v, pool, lists);
+    const rows = selectedRows.slice(0, Math.min(LIST_PUSH_CAP, v.limit || 8))
+      .map((r) => ({
+        id: r.id,
+        name: r.handle,
+        org: r.org,
+        rep: r.rep,
+        conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
+        playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+      }));
+    out.push({
+      id: v.id,
+      name: v.name,
+      selected,
+      repUnavailable: Boolean(repUnavailable),
+      fallOffMinutes: Number(v.fallOffMinutes) || Number(listsBook.defaultFallOffMinutes) || 10,
+      fields: v.fields.slice(),
+      rows,
+      total: selectedRows.length,
+    });
+  }
+  return {
+    state: contactRowsState,
+    repAvailable: anyRep,
+    overlayLayout: listsBook.overlayLayout === "combined" ? "combined" : "per-list",
+    defaultFallOffMinutes: Number(listsBook.defaultFallOffMinutes) || 10,
+    lists: out,
+    message: contactRowsState === "error" ? "The contact lookups did not answer. Try again." : "",
+  };
+}
+
+function pushObservedPlayersToControl() {
+  if (!controlWindow || controlWindow.isDestroyed()) return;
+  controlWindow.webContents.send("hud:observed-players", observedBook.buildTabbedPayload(listsBook, contactLists));
+}
+
+function pushContactListsToOverlay() {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send("hud:contact-lists", contactListsPayload());
+  }
+  pushObservedPlayersToControl();
+}
+
+// Rebuild the rows and push (the one entry point the IPC handlers use).
+async function refreshContactLists() {
+  await rebuildContactRows();
+  pushContactListsToOverlay();
+  return contactListsPayload();
+}
+
+// Build the tag payload for the overlay: reader tags enriched with the
+// public lookup state + info lines. Tags whose lookup is not ready yet keep
+// their position and get a "Looking up..." line (placeholder state) or
+// nothing extra (not_found / error keep the raw detected name).
+async function enrichTagsForOverlay(tags) {
+  const base = (Array.isArray(tags) ? tags : []).map((t) => ({
+    id: t.id, display: t.display, x: t.x, y: t.y, state: "ready", lines: [],
+    // HUD-6: the confirmed handle for the public reputation view (optional
+    // widget display). Set when the lookup resolved to a citizen record.
+    repHandle: "",
+  }));
+  if (!widgetSettings.enabled) return base;
+  const client = citizenLookupClient();
+  const out = [];
+  // Lookups run one at a time so the client's pacing floor (about one
+  // request per second) is honest even with several tags in one round.
+  // The citizen record is kept per tag so the reputation pass below can
+  // rebuild the info lines with the repView attached.
+  const records = new Map();
+  for (const tag of base) {
+    if (!tag.display) { out.push(tag); continue; }
+    let res;
+    try {
+      res = await client.lookup(tag.display);
+    } catch {
+      res = { handle: tag.display, state: "error", record: null };
+    }
+    if (!res || typeof res !== "object") { out.push(tag); continue; }
+    if (res.state === "ready") {
+      tag.display = citizenFieldsDisplayName(res.record, tag.display);
+      tag.repHandle = String((res.record && res.record.profile && res.record.profile.handle) || tag.display);
+      tag.lines = citizenInfoLines(res.record, widgetSettings.fields);
+      tag.state = "ready";
+      records.set(tag.id, res.record);
+    } else if (res.state === "looking") {
+      tag.state = "looking";
+      tag.lines = [{ text: "Looking up...", tone: "neutral" }];
+    } else {
+      tag.state = res.state === "not_found" ? "not_found" : "error";
+    }
+    out.push(tag);
+  }
+  // Record confirmed observed players in the session book so the tabbed
+  // Observed Players readout stays live even if name-tag widgets are toggled.
+  if (typeof observedBook !== "undefined" && observedBook) {
+    observedBook.recordObserved(out);
+  }
+  // HUD-6: attach the public reputation view when the user picked the
+  // reputation/tags fields OR when any saved filter list uses reputation.
+  const wantRep = widgetSettings.fields.indexOf("reputation") !== -1
+    || widgetSettings.fields.indexOf("tags") !== -1
+    || listsNeedReputation(listsBook.lists);
+  if (wantRep) {
+    for (const tag of out) {
+      if (!tag.repHandle) continue;
+      let view = null;
+      try {
+        const res = await reputationReportsClient().publicView("citizen", tag.repHandle);
+        if (res && res.state === "ok" && res.view) view = res.view;
+      } catch { /* a reputation failure never blocks a tag */ }
+      if (view) {
+        tag.repView = view;
+        tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view);
+      }
+    }
+  }
+  if (typeof observedBook !== "undefined" && observedBook) {
+    for (const tag of out) {
+      const rec = records.get(tag.id) || null;
+      const row = rec ? contactLists.rowFromCitizen(tag.repHandle || tag.display, rec, tag.repView || null) : null;
+      observedBook.updateEnrichment(tag.repHandle || tag.display, row, tag.state);
+    }
+    pushObservedPlayersToControl();
+  }
+  return out;
+}
+
+// Small pure helpers so the enrichment is unit-testable without Electron.
+function citizenFieldsDisplayName(record, fallback) {
+  const mod = require("../renderer/citizen-fields.js");
+  const name = mod.displayName(record, fallback);
+  return name || fallback;
+}
+
+function citizenInfoLines(record, fields, repView) {
+  const mod = require("../renderer/citizen-fields.js");
+  return mod.infoLines({ record, fields: Array.isArray(fields) ? fields : [], repView: repView || null });
+}
+
+// --- HUD-2: reader on/off + capture rounds (ticket 1413) ---
+//
+// The reader pipeline is driven from the follow poll's facts (gameFound,
+// lastGameRect) plus the capture policy: when reading is off, capture stops
+// and the reader is unloaded; when the game window is gone, reading pauses;
+// exclusive fullscreen gets the policy notice instead of a silent failure.
+// Window capture prefers the Star Citizen window source and never captures
+// the whole desktop. The confirmed tags go to the overlay window over the
+// hud:tags channel through the narrow preload bridge.
+
+function pushTagsToOverlay(tags) {
+  lastTags = Array.isArray(tags) ? tags : [];
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  overlayWindow.webContents.send("hud:tags", { tags: lastTags });
+}
+
+// HUD-3: push the enriched payload (lookups resolved or pending). The raw
+// confirmed tags stay in lastTags so a failed enrichment never loses them.
+function pushEnrichedTagsToOverlay(tags) {
+  enrichTagsForOverlay(tags).then((enriched) => {
+    pushTagsToOverlay(enriched);
+  }, () => {
+    pushTagsToOverlay(tags);
+  });
+}
+
+// Push the reader state (including the exclusive-fullscreen notice) to the
+// control window so its status panel can show it. Never throws.
+function pushReaderState() {
+  if (typeof controlWindow === "undefined" || !controlWindow || controlWindow.isDestroyed()) return;
+  controlWindow.webContents.send("hud:reader-state", {
+    readerEnabled,
+    readerUnloaded,
+    delayMs: readerDelayMs,
+    state: readerCaptureState,
+    notice: readerFullscreenNotice || (typeof readerCaptureNotice !== "undefined" ? readerCaptureNotice : null),
+    canRetryCapture: typeof waylandPromptBlocked !== "undefined" ? Boolean(waylandPromptBlocked) : false,
+  });
+}
+
+function unloadReader() {
+  readerUnloaded = true;
+  readerSourceId = null;
+  if (typeof stopCaptureStream === "function") stopCaptureStream();
+  stopIrisReaderInstance();
+  supervisor.reset();
+  // HUD-3: a reader reset drops the lookup cache too (names gone means the
+  // lookups are stale; the next session starts fresh).
+  for (const client of lookupClients.values()) client.reset();
+  pushTagsToOverlay([]);
+}
+
+// Stop the loaded IRIS wasm instance (if any). Guarded with typeof so vm
+// slices of the reader block run without the capture block's declarations.
+function stopIrisReaderInstance() {
+  if (typeof captureDeps === "undefined" || !captureDeps) return;
+  const reader = captureDeps.irisReader;
+  if (reader && typeof reader.stop === "function") {
+    try { reader.stop(); } catch (err) { /* already stopped */ }
+  }
+}
+
+// One capture/confirm round. frameBytes: raw RGB24 of the game window | null
+// when no frame could be captured. Pure-ish so unit tests can drive it with
+// synthetic frames (module.exports._test below).
+function readerRound(frameBytes, reply, frame) {
+  const result = supervisor.round(frameBytes, reply, frame);
+  readerDelayMs = result.delayMs;
+  if (result.tags.length) {
+    // HUD-3: enrich confirmed names with public lookups before drawing.
+    pushEnrichedTagsToOverlay(result.tags);
+  } else {
+    pushTagsToOverlay(result.tags);
+  }
+  return result;
+}
+
+// --- real window capture (HUD-2 correction) ---
+//
+// One capture round: list desktop-capturer sources, pick the Star Citizen
+// window source (never the whole desktop; the policy rejects screen: rows),
+// grab that window's frame, read it with the IRIS reader when the wasm
+// artifact is built, and feed the supervisor.
+//
+// The frame grab runs in a hidden capture-host window: getUserMedia and
+// OffscreenCanvas are RENDERER APIs, so the main process asks the capture
+// host (a real renderer with a DOM) for the frame and receives a
+// JSON-stringified { width, height, data(base64 RGB24) }. The Electron
+// surface (desktopCapturer), the frame-grab function and the reader factory
+// are injected (captureDeps), so unit tests drive this with synthetic
+// sources and frames; the production defaultGrabSourceFrame below is the
+// real main-process path and is exercised by its own test.
+
+let captureHostWindow = null;
+let captureHostReady = null;
+
+// Create (or reuse) the hidden capture-host window and resolve once its
+// page has loaded. The window is never shown.
+function ensureCaptureHostReady() {
+  if (captureHostWindow && !captureHostWindow.isDestroyed()) {
+    return captureHostReady
+      ? captureHostReady.then(() => (captureHostWindow && !captureHostWindow.isDestroyed() ? captureHostWindow : null))
+      : Promise.resolve(captureHostWindow);
+  }
+  captureHostWindow = new BrowserWindow({
+    width: 640,
+    height: 360,
+    show: false,
+    skipTaskbar: true,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      // HUD-13 review correction 3: one-way "capture stream ended" signal
+      // from the page (see capture-host-preload.js). No other surface.
+      preload: path.join(__dirname, "..", "preload", "capture-host-preload.js"),
+    },
+  });
+  // HUD-13 review correction 3/4: when the kept-alive capture stream ends
+  // (the user stopped sharing, or the window went away), the capture host
+  // reports it once. Treat the game window as gone: the process-only
+  // detection row stops counting as on screen (the overlay hides unless
+  // interact mode or the persisted keep-visible option is on). The follow
+  // poll itself never probes and never opens a capture (no repeating
+  // ScreenCast prompt, issue #9). The report must come from the capture-host
+  // window itself (event.sender), never from another window.
+  ipcMain.on("hud:capture-stream-ended", (event, sourceId) => {
+    const senderWebContents = event && event.sender ? event.sender : null;
+    if (senderWebContents
+      && (!captureHostWindow || captureHostWindow.isDestroyed()
+        || senderWebContents.id !== captureHostWindow.webContents.id)) {
+      return; // only the capture-host window may report the stream ended
+    }
+    const id = typeof sourceId === "string" ? sourceId : "";
+    if (!id) return;
+    if (readerSourceId && readerSourceId !== id) return; // a newer capture owns the stream
+    captureStreamGone = true;
+    captureStreamLive = false;
+    gameWindowLiveAt = 0;
+    // SENTRY-HUD-Source#19: the ended track is a gone proof again from the
+    // current capture epoch; the full-exit check may clear it later.
+    gameProcessExitedSinceGone = false;
+    // The capture track ending is the strongest "game window gone" signal
+    // (the user stopped sharing, or the window went away): re-apply the
+    // visibility rule now instead of waiting for the next poll.
+    applyOverlayVisibility(lastGameRow, Boolean(lastGameRow)
+      && overlayVisibility.gameRowIsOnScreen(lastGameRow, {
+        provenGone: true,
+        streamLive: false,
+        liveFrame: gameWindowLiveAt,
+      }));
+  });
+
+  captureHostReady = new Promise((resolve) => {
+    captureHostWindow.webContents.once("did-finish-load", () => resolve());
+  });
+  captureHostWindow.loadFile(rendererPath("capture-host.html"));
+  captureHostWindow.on("closed", () => {
+    captureHostWindow = null;
+    captureHostReady = null;
+  });
+  return captureHostReady.then(() => (captureHostWindow && !captureHostWindow.isDestroyed() ? captureHostWindow : null));
+}
+
+// Default frame grab for production: ask the capture-host window to run
+// getUserMedia on the game window source id, draw the video to an
+// OffscreenCanvas and return RGB24 bytes as base64; decode them here.
+// Returns { bytes, width, height } or null (pause path, never a throw).
+async function defaultGrabSourceFrame(opts) {
+  const o = opts && typeof opts === "object" ? opts : {};
+  const sourceId = String(o.sourceId || "");
+  if (!sourceId) return null;
+  try {
+    const win = await ensureCaptureHostReady();
+    if (!win) return null;
+    const keepAlive = o.keepAlive !== false;
+    const raw = await win.webContents.executeJavaScript(
+      "window.__sentryGrabFrame(" + JSON.stringify(sourceId) + "," + JSON.stringify({ keepAlive, binary: true }) + ")", true);
+    if (!raw) return null;
+    if (typeof raw === "object" && raw.bytes) {
+      const width = Number(raw.width);
+      const height = Number(raw.height);
+      if (!Number.isFinite(width) || width <= 0) return null;
+      if (!Number.isFinite(height) || height <= 0) return null;
+      const bytes = raw.bytes instanceof Uint8Array
+        ? raw.bytes
+        : new Uint8Array(raw.bytes.buffer || raw.bytes);
+      if (bytes.length !== width * height * 3) return null;
+      return { bytes, width, height, label: String(raw.label || "") };
+    }
+    if (typeof raw !== "string" || raw === "") return null;
+    const parsed = JSON.parse(raw);
+    const width = Number(parsed && parsed.width);
+    const height = Number(parsed && parsed.height);
+    const b64 = String((parsed && parsed.data) || "");
+    if (!Number.isFinite(width) || width <= 0) return null;
+    if (!Number.isFinite(height) || height <= 0) return null;
+    if (!b64) return null;
+    const bytes = new Uint8Array(Buffer.from(b64, "base64"));
+    if (bytes.length !== width * height * 3) return null;
+    return { bytes, width, height, label: String(parsed.label || "") };
+  } catch (err) {
+    return null;
+  }
+}
+
+const IRIS_WASM_PATH = path.join(__dirname, "..", "renderer", "iris-reader", "iris.wasm");
+const IRIS_WASM_UNPACKED_PATH = IRIS_WASM_PATH.replace("app.asar", "app.asar.unpacked");
+
+// The ported IRIS reader module (src/renderer/iris-reader/). Kept behind a
+// variable so a unit test can stub the module without touching require.
+const requireIrisReaderModule = () => require("../renderer/iris-reader/iris-reader.js");
+
+// Load the ported IRIS reader the FIRST time a frame is needed: the wasm
+// artifact is a build product (native/iris-wasm/build.sh, git-ignored), so
+// until it exists reading stays on the pause path. Returns the reader
+// adapter or null; never throws. The adapter is assigned to
+// captureDeps.irisReader so the round driver and the unload path share it.
+function ensureIrisReader() {
+  if (captureDeps.irisReader) return captureDeps.irisReader;
+  let wasmFile = IRIS_WASM_PATH;
+  let hasWasm = false;
+  try { hasWasm = fs.existsSync(IRIS_WASM_PATH); } catch (err) { hasWasm = false; }
+  if (!hasWasm && IRIS_WASM_UNPACKED_PATH !== IRIS_WASM_PATH) {
+    try {
+      if (fs.existsSync(IRIS_WASM_UNPACKED_PATH)) {
+        hasWasm = true;
+        wasmFile = IRIS_WASM_UNPACKED_PATH;
+      }
+    } catch (err) { hasWasm = false; }
+  }
+  if (!hasWasm) return null;
+  // Prefer a dedicated Node worker_threads Worker so full-frame WASM
+  // inference never blocks the Electron main process / control window.
+  // Unit-test VM sandboxes without require() fall back cleanly to the
+  // in-process IrisReader module below.
+  if (typeof require === "function") {
+    try {
+      const { Worker } = require("worker_threads");
+      const workerScript = path.join(__dirname, "iris-worker-thread.js");
+      if (typeof Worker === "function" && fs.existsSync(workerScript)) {
+        let worker = null;
+        let isLoaded = false;
+        let nextMsgId = 1;
+        const pending = new Map();
+        const rejectAll = (reason) => {
+          for (const entry of pending.values()) entry.reject(reason);
+          pending.clear();
+        };
+        const ensureWorker = () => {
+          if (worker) return worker;
+          worker = new Worker(workerScript);
+          worker.on("message", (msg) => {
+            if (!msg || typeof msg !== "object") return;
+            const entry = pending.get(msg.id);
+            if (!entry) return;
+            pending.delete(msg.id);
+            if (msg.ok) entry.resolve(msg.reply);
+            else entry.reject(new Error(msg.error || "iris-worker-thread error"));
+          });
+          worker.on("error", (err) => {
+            isLoaded = false;
+            worker = null;
+            rejectAll(err);
+          });
+          worker.on("exit", () => {
+            isLoaded = false;
+            worker = null;
+            rejectAll(new Error("iris-worker-thread exited"));
+          });
+          return worker;
+        };
+        const callWorker = (payload, transferList) => new Promise((resolve, reject) => {
+          const w = ensureWorker();
+          const id = nextMsgId++;
+          pending.set(id, { resolve, reject });
+          try {
+            w.postMessage(Object.assign({ id }, payload), transferList || []);
+          } catch (err) {
+            pending.delete(id);
+            reject(err);
+          }
+        });
+        captureDeps.irisReader = {
+          get loaded() { return isLoaded; },
+          async load() {
+            if (isLoaded) return;
+            await callWorker({ type: "load", wasmPath: wasmFile });
+            isLoaded = true;
+          },
+          async detectAndRead(bytes, width, height) {
+            if (!isLoaded) throw new Error("iris-reader: not loaded");
+            const copy = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+              ? bytes.slice()
+              : bytes.slice();
+            return callWorker(
+              { type: "readFrame", buffer: copy.buffer, width, height, windowHeight: height },
+              [copy.buffer]
+            );
+          },
+          stop() {
+            isLoaded = false;
+            if (worker) {
+              const w = worker;
+              worker = null;
+              rejectAll(new Error("iris-worker-thread stopped"));
+              try { w.terminate(); } catch { /* already stopped */ }
+            }
+          },
+        };
+        return captureDeps.irisReader;
+      }
+    } catch { /* fall back to in-process reader below */ }
+  }
+  let mod = null;
+  try { mod = requireIrisReaderModule(); } catch (err) { return null; }
+  const Ctor = mod && mod.IrisReader;
+  if (typeof Ctor !== "function") return null;
+  let instance = null;
+  try { instance = new Ctor(); } catch (err) { return null; }
+  captureDeps.irisReader = {
+    get loaded() { return Boolean(instance && instance.running); },
+    async load() {
+      if (instance && !instance.running) {
+        const bytes = fs.readFileSync(wasmFile);
+        await instance.start(bytes);
+      }
+    },
+    async detectAndRead(bytes, width, height) {
+      if (!instance) throw new Error("iris-reader: not loaded");
+      return instance.readFrame(bytes, width, height, height);
+    },
+    stop() {
+      if (instance) {
+        try { instance.stop(); } catch (err) { /* already stopped */ }
+      }
+    },
+  };
+  return captureDeps.irisReader;
+}
+
+// Injected-capture deps. Tests replace desktopCapturer / grabSourceFrame /
+// irisReader; production wires the real Electron surface at startup.
+const captureDeps = {
+  desktopCapturer: typeof desktopCapturer !== "undefined" ? desktopCapturer : null,
+  grabSourceFrame: defaultGrabSourceFrame,
+  irisReader: null, // lazily loaded by ensureIrisReader when iris.wasm exists
+};
+
+function stopCaptureStream() {
+  readerSourceId = null;
+  captureStreamLive = false;
+  // HUD-13 review correction 5: stopping the stream does NOT clear the gone
+  // proof. Only a fresh successful grab or a new approved stream (the
+  // successful-grab path in readerCaptureRound) proves the window is back.
+  // Clearing it here would let a leftover process with no game window show
+  // the overlay again when the reader is turned off (the process-only row
+  // would fall back to counting with no evidence).
+  if (captureHostWindow && !captureHostWindow.isDestroyed() && captureHostWindow.webContents) {
+    try {
+      captureHostWindow.webContents.executeJavaScript(
+        "window.__sentryStopCapture && window.__sentryStopCapture();" +
+        // Issue #16: an explicit stop/retry re-arms the chooser: the denial
+        // memory must not block the next explicit approval attempt.
+        "window.__sentryClearDenial && window.__sentryClearDenial();", true
+      ).catch(() => {});
+    } catch { /* best effort */ }
+  }
+}
+
+let lastCapturedFingerprint = "";
+
+// Issue #16: remember the approved window pick (the match key only) and
+// keep it for the next launch. The desktop's own saved screen-share
+// permission decides whether the pick is granted without a chooser; a
+// refused or missing permission falls back to the chooser and re-remembers.
+function rememberWindowPick(source) {
+  const pick = windowMemory.normalizeRememberedWindow({
+    name: source && source.name,
+    id: source && source.id,
+    rememberedAt: typeof Date.now === "function" ? Date.now() : 0,
+  });
+  if (!pick) return;
+  rememberedWindow = pick;
+  if (settingsStore && typeof settingsStore.saveRememberedWindow === "function") {
+    try { settingsStore.saveRememberedWindow(pick); } catch { /* memory-only fallback */ }
+  }
+}
+
+// Issue #16: ask once - match the remembered pick against the source list
+// the round already fetched. Only sources returned by the CURRENT listing
+// are ever returned, so a remembered whole-desktop (screen:) id can never
+// match and whole-desktop capture stays impossible. Returns the source row
+// or null.
+function restoreRememberedWindow(sources) {
+  if (!rememberedWindow) return null;
+  return windowMemory.findMatchedSource(sources, rememberedWindow);
+}
+
+// Issue #16 (v2): the Wayland portal sentinel source id. It is NOT a real
+// window: on Wayland the HUD never enumerates desktop-capturer sources
+// (every getSources call is a NEW portal share dialog that Chromium cannot
+// reuse for the stream - the double prompt). The capture host recognizes
+// this sentinel and asks the portal via getDisplayMedia instead: one share
+// dialog, one approved session, and the frame is grabbed from that same
+// session.
+const WAYLAND_PORTAL_SOURCE_ID = "window:portal:0";
+
+// Issue #16 (v2): stop Chromium from opening its own picker for the
+// getDisplayMedia request (that would be a second dialog). It returns the
+// portal placeholder; the portal itself chooses the window in the single
+// share dialog, and the stream that follows is the one just approved
+// (same pattern as the SENTRY Overlay Wayland reader; electron/electron#30652).
+// The capture host is a sandboxed renderer: it needs the media / display-capture
+// permissions granted before getDisplayMedia can run at all, so those are set
+// first (exactly like the overlay's installDisplayMediaHandler).
+// Wayland only; a failure leaves the default behavior in place.
+function installWaylandDisplayMediaHandler() {
+  if (!IS_WAYLAND) return;
+  try {
+    const ses = session.defaultSession;
+    if (!ses) return;
+    // Grant the media / display-capture permissions the capture host needs
+    // to run getDisplayMedia (proven requirement from the sister overlay
+    // reader); everything else stays at the default.
+    if (typeof ses.setPermissionCheckHandler === "function") {
+      ses.setPermissionCheckHandler((_wc, permission) => (
+        permission === "media" || permission === "display-capture" || permission === "mediaKeySystem"
+      ));
+    }
+    if (typeof ses.setPermissionRequestHandler === "function") {
+      ses.setPermissionRequestHandler((_wc, permission, callback) => {
+        callback(permission === "media" || permission === "display-capture" || permission === "mediaKeySystem");
+      });
+    }
+    if (typeof ses.setDisplayMediaRequestHandler === "function") {
+      ses.setDisplayMediaRequestHandler(
+        (request, callback) => {
+          try {
+            callback({ video: { id: WAYLAND_PORTAL_SOURCE_ID, name: "Window picked in share dialog" } });
+          } catch { /* best effort */ }
+        },
+        { useSystemPicker: false },
+      );
+    }
+  } catch { /* best effort */ }
+}
+
+async function readerCaptureRound() {
+  const isWayland = typeof IS_WAYLAND !== "undefined" && Boolean(IS_WAYLAND);
+  let frame = null;
+
+  // Reuse the already-acquired source/stream so Wayland does not open a new
+  // ScreenCast portal dialog on every poll round.
+  if (readerSourceId) {
+    if (captureStreamGone) {
+      // HUD-13 review correction 4: the kept-alive stream is gone (its track
+      // ended, or a grab through it failed). The game window is gone: clear
+      // the liveness signal and the cached source so the process-only row
+      // does not count. Reopening a capture needs a fresh approval, which is
+      // a one-shot reader choice (never a poll loop).
+      gameWindowLiveAt = 0;
+      readerSourceId = null;
+      readerRound(null, null, null);
+      return;
+    }
+    frame = await captureLib.grabGameWindowFrame({
+      sourceId: readerSourceId,
+      grabSourceFrame: captureDeps.grabSourceFrame,
+    });
+    if (!frame) {
+      // A grab through the kept-alive stream failed this round. The track
+      // may still be live (a transient grab failure proves nothing), so the
+      // stream flags stay; only the liveness stamp is cleared. The reader's
+      // own one-shot chooser (which respects waylandPromptBlocked and never
+      // loops the prompt after a cancel) decides what happens next round.
+      gameWindowLiveAt = 0;
+      readerSourceId = null;
+    }
+  }
+
+  if (!frame) {
+    if (isWayland && typeof waylandPromptBlocked !== "undefined" && waylandPromptBlocked) {
+      readerRound(null, null, null);
+      return;
+    }
+    if (isWayland) {
+      // Issue #16 (v2): ONE approval covers the capture. On Wayland every
+      // desktopCapturer.getSources call is a NEW portal session (a new
+      // share dialog) that Chromium cannot reuse for the stream - listing
+      // first is the first of the two dialogs behind the double prompt.
+      // The capture host asks the portal via getDisplayMedia instead: that
+      // share dialog is the single approval, and the frame is grabbed from
+      // that same approved session (never a second screen-cast). Where the
+      // portal supports saved screen-share permissions it grants this
+      // without a dialog; a lost or refused permission asks exactly once,
+      // and the guard below stops any loop after a cancel. The sentinel is
+      // not a real window: the portal picks, the HUD only grabs (the
+      // capture host rejects whole-desktop picks, so that invariant holds
+      // here too).
+      readerSourceId = WAYLAND_PORTAL_SOURCE_ID;
+      frame = await captureLib.grabGameWindowFrame({
+        sourceId: readerSourceId,
+        grabSourceFrame: captureDeps.grabSourceFrame,
+      });
+      if (!frame) {
+        readerSourceId = null;
+        if (typeof waylandPromptBlocked !== "undefined") waylandPromptBlocked = true;
+        // A refused or declined pick means the saved permission is gone:
+        // drop the remembered window so the next explicit retry asks again
+        // instead of silently trusting a permission the desktop no longer
+        // grants.
+        if (rememberedWindow) {
+          rememberedWindow = null;
+          if (settingsStore && typeof settingsStore.clearRememberedWindow === "function") {
+            try { settingsStore.clearRememberedWindow(); } catch { /* ignore */ }
+          }
+        }
+        readerCaptureNotice = "Wayland screen-share was declined or the selected window could not be captured. Click Retry capture (or toggle the reader off and on) to pick the Star Citizen window.";
+        if (typeof pushReaderState === "function") pushReaderState();
+        readerRound(null, null, null);
+        return;
+      }
+      // Remember the approved pick for the next launch (the picked
+      // window's name when the grab reported it); the desktop's saved
+      // permission does the actual grant on relaunch where it supports
+      // that.
+      rememberWindowPick({
+        name: frame.label || (rememberedWindow && rememberedWindow.name) || "star citizen",
+        id: WAYLAND_PORTAL_SOURCE_ID,
+        rememberedAt: typeof Date.now === "function" ? Date.now() : 0,
+      });
+      if (typeof readerCaptureNotice !== "undefined" && readerCaptureNotice) {
+        readerCaptureNotice = null;
+        if (typeof pushReaderState === "function") pushReaderState();
+      }
+    } else {
+      // Issue #16 (X11/Windows, no portal): ask once. ONE source listing
+      // per round; the remembered pick is matched against it first and the
+      // policy fallback reuses the same list (screen: rows never pass).
+      const sources = await captureLib.listCaptureSources({ desktopCapturer: captureDeps.desktopCapturer });
+      let source = restoreRememberedWindow(sources);
+      if (!source) {
+        source = capturePolicy.pickGameSource(sources, { allowWaylandPortalWindow: false });
+      }
+      if (!source) {
+        readerRound(null, null, null);
+        return;
+      }
+      readerSourceId = String(source.id || "");
+      rememberWindowPick(source);
+      frame = await captureLib.grabGameWindowFrame({
+        sourceId: readerSourceId,
+        grabSourceFrame: captureDeps.grabSourceFrame,
+      });
+      if (!frame) {
+        readerSourceId = null;
+      } else if (typeof readerCaptureNotice !== "undefined" && readerCaptureNotice) {
+        readerCaptureNotice = null;
+        if (typeof pushReaderState === "function") pushReaderState();
+      }
+    }
+  }
+
+  let reply = null;
+  if (frame) {
+    // HUD-13 review correction 4: a successful grab of the game window source
+    // through the reader's kept-alive capture is the positive on-screen
+    // signal on Wayland - a window being captured right now is mapped. The
+    // kept-alive stream is now live: the poll reads captureStreamLive (no
+    // getSources, no prompt) so the overlay stays shown during normal play
+    // even with the reader off or between slow backoff rounds. A fresh
+    // approved capture also clears any earlier "gone" proof.
+    gameWindowLiveAt = Date.now();
+    captureStreamLive = true;
+    captureStreamGone = false;
+    gameProcessExitedSinceGone = false; // the window is proven back
+    const fp = typeof readerSupervisor !== "undefined" && typeof readerSupervisor.frameFingerprint === "function"
+      ? readerSupervisor.frameFingerprint(frame.bytes, frame.width, frame.height)
+      : "";
+    const unchanged = Boolean(fp) && fp === lastCapturedFingerprint;
+    if (!unchanged) {
+      if (fp) lastCapturedFingerprint = fp;
+      const reader = ensureIrisReader();
+      if (reader && typeof reader.load === "function" && typeof reader.detectAndRead === "function") {
+        try {
+          if (!reader.loaded) await reader.load();
+          reply = await reader.detectAndRead(frame.bytes, frame.width, frame.height);
+        } catch (err) {
+          reply = null;
+        }
+      }
+    }
+  } else {
+    lastCapturedFingerprint = "";
+    // No frame this round: the window is not provably on screen. Clear the
+    // liveness signal so a process-only row stops counting as on screen.
+    gameWindowLiveAt = 0;
+  }
+
+  readerRound(frame ? frame.bytes : null, reply, frame ? { width: frame.width, height: frame.height } : null);
+}
+
+function scheduleNextReaderRound() {
+  if (!readerEnabled || readerTimer) return;
+  const delay = Math.max(READER_POLL_MS, Number(readerDelayMs) || READER_POLL_MS);
+  const schedule = typeof setTimeout === "function" ? setTimeout : setInterval;
+  readerTimer = schedule(() => {
+    if (typeof setTimeout !== "function" && readerTimer) { clearInterval(readerTimer); }
+    readerTimer = null;
+    if (!readerEnabled || readerRoundInFlight) return;
+    readerRoundInFlight = true;
+    Promise.resolve()
+      .then(() => readerCaptureRound())
+      .catch(() => {
+        // A capture failure (source vanished mid-grab, driver error) is the
+        // pause path: no frame this round, the supervisor backs off.
+        readerRound(null, null, null);
+      })
+      .then(() => {
+        readerRoundInFlight = false;
+        if (readerEnabled && readerCaptureState === capturePolicy.CaptureState.Capturing) {
+          scheduleNextReaderRound();
+        }
+      });
+  }, delay);
+}
+
+function startReaderRounds() {
+  if (readerTimer || readerRoundInFlight || !readerEnabled) return;
+  scheduleNextReaderRound();
+}
+
+function stopReaderRounds() {
+  if (readerTimer) {
+    if (typeof clearTimeout === "function") clearTimeout(readerTimer);
+    else if (typeof clearInterval === "function") clearInterval(readerTimer);
+    readerTimer = null;
+  }
+  lastCapturedFingerprint = "";
+  gameWindowLiveAt = 0;
+  captureStreamLive = false;
+  // HUD-13 review correction 5: stopping reader rounds does NOT clear the
+  // gone proof either (see stopCaptureStream). A new approved capture is the
+  // only proof that the window came back.
+  stopCaptureStream();
+}
+
+// Decide and apply the reader/capture state from the current facts.
+function syncReaderState(facts) {
+  const decision = capturePolicy.decideCaptureState(facts);
+  readerCaptureState = decision.state;
+  readerFullscreenNotice = decision.state === capturePolicy.CaptureState.FullscreenBlocked
+    ? String(decision.notice || "")
+    : null;
+  if (decision.state === capturePolicy.CaptureState.Idle) {
+    stopReaderRounds();
+    unloadReader();
+  } else if (decision.state === capturePolicy.CaptureState.Capturing) {
+    if (readerUnloaded) {
+      // The wasm reader loads on the first capturing round; this host has no
+      // Rust toolchain, so the load is attempted lazily and a load failure
+      // keeps the pipeline in the waiting state (never a crash).
+      readerUnloaded = false;
+    }
+    startReaderRounds();
+  } else {
+    // Waiting / fullscreen-blocked / error: pause reading.
+    stopReaderRounds();
+    if (!readerUnloaded) unloadReader();
+  }
+  pushReaderState();
+  return decision;
+}
+
+// Current facts -> policy decision -> apply. Shared by the reader IPC and
+// the follow poll so both drive the same state machine.
+function applyReaderDecision() {
+  return syncReaderState({
+    readerEnabled,
+    gameFound,
+    gameInFront: gameInFrontFlag,
+    gameHidden: gameHiddenFlag,
+    exclusiveFullscreen: gameFullscreenFlag,
+    windowCaptureAvailable: true,
+  });
+}
+
+ipcMain.handle("reader:set-enabled", (_event, enabled) => {
+  readerEnabled = Boolean(enabled);
+  waylandPromptBlocked = false;
+  readerCaptureNotice = null;
+  if (!readerEnabled) stopCaptureStream();
+  const decision = applyReaderDecision();
+  return { readerEnabled, state: decision.state, notice: decision.notice || readerCaptureNotice };
+});
+
+ipcMain.handle("reader:retry-capture", () => {
+  waylandPromptBlocked = false;
+  readerCaptureNotice = null;
+  stopCaptureStream();
+  const decision = applyReaderDecision();
+  if (readerEnabled && decision.state === capturePolicy.CaptureState.Capturing && !readerRoundInFlight) {
+    readerRoundInFlight = true;
+    Promise.resolve()
+      .then(() => readerCaptureRound())
+      .catch(() => readerRound(null, null, null))
+      .then(() => { readerRoundInFlight = false; });
+  }
+  return { readerEnabled, state: decision.state, notice: decision.notice || readerCaptureNotice };
+});
+
+ipcMain.handle("reader:state", () => ({
+  readerEnabled,
+  readerUnloaded,
+  delayMs: readerDelayMs,
+  state: readerCaptureState,
+  notice: readerFullscreenNotice || readerCaptureNotice || null,
+  canRetryCapture: Boolean(waylandPromptBlocked),
+  tags: lastTags.slice(),
+}));
+
+// --- HUD-3 IPC: contacts widget settings (field picker, placement) ---
+
+ipcMain.handle("widget-settings:get", () => widgetSettingsPayload());
+
+ipcMain.handle("widget-settings:set", (_event, patchIn) => {
+  const p = patchIn && typeof patchIn === "object" ? patchIn : {};
+  const next = { ...widgetSettings };
+  if (typeof p.enabled === "boolean") next.enabled = p.enabled;
+  if (Array.isArray(p.fields)) next.fields = contactsSettings.normalizeFields(p.fields);
+  if (p.layout === "inline" || p.layout === "stacked") next.layout = p.layout;
+  if (typeof p.anchor === "string" && contactsSettings.ANCHORS.indexOf(p.anchor) !== -1) next.anchor = p.anchor;
+  if (Number.isFinite(Number(p.gapPx))) {
+    next.gapPx = Math.min(contactsSettings.GAP_MAX, Math.max(contactsSettings.GAP_MIN, Math.trunc(Number(p.gapPx))));
+  }
+  widgetSettings = contactsSettings.normalizeContactsWidgets(next);
+  // Persist (a failed write never blocks the live change).
+  if (settingsStore) {
+    try { settingsStore.patch(p); } catch { /* live change still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  // Re-enrich the current tags so field changes apply immediately (live
+  // preview rule); with the reader idle there is nothing to repaint.
+  if (lastTags.length) pushEnrichedTagsToOverlay(lastTags);
+  return widgetSettingsPayload();
+});
+
+// HUD-8: field picker reset to defaults.
+ipcMain.handle("widget-settings:reset", () => {
+  widgetSettings = contactsSettings.normalizeContactsWidgets(null);
+  widgetPositionBook = widgetPositions.fromSettings(null);
+  if (settingsStore) {
+    try { settingsStore.resetContactsWidgets(); } catch { /* live reset still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  if (lastTags.length) pushEnrichedTagsToOverlay(lastTags);
+  return widgetSettingsPayload();
+});
+
+// HUD-4 correction: one dragged widget position. The overlay renderer
+// reports a drag (interact mode only - outside it the window is
+// click-through, so no drag event can reach the renderer) with the new
+// fraction position { id, x, y }. The main process validates, stores and
+// persists it (a failed write never loses the live position), then pushes
+// the updated settings back so every repaint uses the new position. Junk
+// is refused (nothing stored, the book unchanged).
+ipcMain.handle("hud:widget-move", (_event, entryIn) => {
+  const entry = widgetPositions.normalizePositionEntry(entryIn);
+  if (!entry) return { ok: false, positions: widgetPositionsPayload() };
+  widgetPositionBook[entry.id] = { x: entry.x, y: entry.y };
+  if (settingsStore) {
+    try { settingsStore.setPosition(entry.id, entry.x, entry.y); } catch { /* live move still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  return { ok: true, positions: widgetPositionsPayload() };
+});
+
+// HUD-3: the field picker catalog (the fields the public citizen lookup
+// really returns). Static, but served through IPC so the control window
+// never hard-codes the list.
+ipcMain.handle("widget-field-catalog", () => ({
+  fields: contactsSettings.FIELD_FIELDS.map((f) => ({ id: f.id, label: f.label })),
+}));
+
+// --- HUD-8: filtered contact lists (ticket 1419) ---
+//
+// The control window edits the saved lists through this surface; the rows
+// are built in the main process from the contacts book and pushed to the
+// overlay over hud:contact-lists. The renderer never does network.
+
+ipcMain.handle("contact-lists:get", () => contactListsPayload());
+
+// The full saved book (every list, shown or not, with its filter rules and
+// cross-view rule) for the control-window editor. The overlay payload
+// (contact-lists:get) is the display shape; this is the editing shape.
+ipcMain.handle("contact-lists:book", () => ({
+  lists: listsBook.lists.map((v) => ({ ...v, fields: v.fields.slice() })),
+  selected: listsBook.selected,
+  overlayLayout: listsBook.overlayLayout || "per-list",
+  defaultFallOffMinutes: Number(listsBook.defaultFallOffMinutes) || contactLists.DEFAULT_FALL_OFF_MINUTES,
+}));
+
+// Catalog for the rule editor: the row fields + their operators and the
+// default values (the same labels the Overlay's contact views use).
+ipcMain.handle("contact-lists:catalog", () => ({
+  props: Object.keys(contactLists.PROPS).map((f) => ({
+    f,
+    label: contactLists.PROPS[f][0],
+    kind: contactLists.PROPS[f][1],
+    ops: Object.keys(contactLists.testOps(f)).map((op) => ({ op, label: contactLists.testOps(f)[op] })),
+  })),
+  fallOffSteps: contactLists.FALL_OFF_STEPS_MINUTES.slice(),
+  overlayLayouts: contactLists.OVERLAY_LIST_LAYOUTS.slice(),
+}));
+
+// Replace the whole book (one list at a time is the caller's job; the
+// normalizer rejects an invalid set as a unit). Persists, rebuilds the
+// rows and pushes the payload.
+ipcMain.handle("contact-lists:set", async (_event, bookIn) => {
+  const book = contactLists.normalizeContactLists(bookIn);
+  listsBook = book;
+  if (settingsStore) {
+    try { settingsStore.saveLists(book); } catch { /* live change still applies */ }
+  }
+  await refreshContactLists();
+  return contactListsPayload();
+});
+
+// Rebuild the row book from the contacts book and push (manual refresh +
+// after a contacts change).
+ipcMain.handle("contact-lists:refresh", async () => refreshContactLists());
+
+// Push the current payload without rebuilding (the overlay reload path).
+ipcMain.handle("contact-lists:payload", () => contactListsPayload());
+
+// --- HUD-5: optional sign-in (ticket 1416) ---
+//
+// One account at a time: signed out / NAVCOM-ID session / SENTRY-API key.
+// The credential (session token or API key) lives in the main process only,
+// encrypted with the operating system's secure storage (safeStorage) when
+// available; without it the session is memory-only and nothing secret is
+// written to disk. Renderer payloads never carry the credential - only
+// { method, signedIn, handle }.
+
+const ACCOUNT_API_BASE = navcomSignin.API_BASE_ALLOWLIST[0];
+let authSessionCtl = null;
+let activeSignIn = null; // { kind, cancel() } while a sign-in flow runs
+
+function authAccountPayload() {
+  return authSessionCtl ? authSessionCtl.account() : { method: authSession.METHOD_NONE, signedIn: false, handle: "" };
+}
+
+function broadcastAccount() {
+  const payload = authAccountPayload();
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send("hud:account", payload);
+  }
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send("hud:account", payload);
+    overlayWindow.webContents.send("hud:lookup-account", payload);
+  }
+}
+
+// While a NAVCOM-ID device-code sign-in runs, the control window shows the
+// user code and the verification address (like SENTRY Overlay does). Only
+// those two display values are sent - never the poll token, the pickup or
+// the session token. An empty payload clears the row when the flow ends,
+// is cancelled or fails.
+function broadcastDeviceSignIn(info) {
+  const payload = info && typeof info === "object" ? info : {};
+  const out = {
+    userCode: typeof payload.userCode === "string" ? payload.userCode : "",
+    verificationDisplay: typeof payload.verificationDisplay === "string" ? payload.verificationDisplay : "",
+  };
+  if (controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send("hud:device-signin", out);
+  }
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send("hud:device-signin", out);
+  }
+}
+
+// Persist the current account book (method/handle + safeStorage ciphertext
+// only). The plain credential is never written.
+function persistAccount() {
+  if (!settingsStore || !authSessionCtl) return;
+  try {
+    settingsStore.saveAuth(authSessionCtl.persist());
+  } catch { /* a failed write never blocks the live state */ }
+}
+
+// Restore the account at startup: decrypt the stored ciphertext with
+// safeStorage (memory-only when unavailable or garbage -> signed out).
+function restoreAccount() {
+  const deps = { safeStorage: safeStorage && typeof safeStorage.isEncryptionAvailable === "function" ? safeStorage : null };
+  authSessionCtl = authSession.createAuthSession(deps);
+  let book = null;
+  if (settingsStore) {
+    try { book = settingsStore.loadAuth(); } catch { book = null; }
+  }
+  authSessionCtl.restore(book);
+  if (!authSessionCtl.isSignedIn() && book && typeof book === "object") {
+    // A stored book that could not be decrypted (or had no secure storage)
+    // is stale: clear it so the file never keeps an unusable entry.
+    try { settingsStore.clearAuth(); } catch { /* ignore */ }
+  }
+  return authAccountPayload();
+}
+
+// Open the NAVCOM verification address in the system browser (the same
+// handoff rule SENTRY Overlay uses: the API is never loaded in-window).
+function openVerification(url) {
+  const safe = navcomSignin.safeVerificationUrl(url);
+  if (!safe) return;
+  shell.openExternal(safe).catch(() => { /* the code path still works */ });
+}
+
+// The NAVCOM-ID device-code flow: start (with quiet retries), show the
+// code + verification address, open the browser, poll until approved,
+// redeem the one-time pickup for the session token. Never logs a secret.
+function startNavcomSignIn() {
+  if (activeSignIn) return Promise.resolve({ ok: false, error: "sign-in already running", account: authAccountPayload() });
+  return new Promise((resolve) => {
+    let settled = false;
+    let poller = null;
+    let cancelled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      try { if (poller) poller.stop(); } catch { /* already stopped */ }
+      poller = null;
+      activeSignIn = null;
+      broadcastDeviceSignIn(null); // the code + address disappear with the flow
+      resolve(payload);
+    };
+    activeSignIn = {
+      kind: "navcom",
+      cancel: () => {
+        cancelled = true;
+        try { if (poller) poller.stop(); } catch { /* already stopped */ }
+        finish({ ok: false, cancelled: true, account: authAccountPayload() });
+      },
+    };
+    broadcastAccount();
+    (async () => {
+      let started = await navcomSignin.startDeviceLoginWithRetry(ACCOUNT_API_BASE, fetch, {
+        stopped: () => cancelled,
+      });
+      if (cancelled || !started || started.error) {
+        const err = started && started.error ? started.error : "unavailable";
+        finish({ ok: false, error: err === "cancelled" ? "cancelled" : navcomSignin.deviceStatusText(err), account: authAccountPayload() });
+        return;
+      }
+      broadcastDeviceSignIn({
+        userCode: started.userCode,
+        verificationDisplay: started.verificationDisplay,
+      });
+      openVerification(started.verificationUriComplete || started.verificationUri);
+      const mine = navcomSignin.createDevicePoller({
+        apiBase: ACCOUNT_API_BASE,
+        poll: started.poll,
+        interval: started.interval,
+        expiresIn: started.expiresIn,
+        fetchImpl: fetch,
+      });
+      poller = mine;
+      const result = await mine.start();
+      if (cancelled || settled || poller !== mine) return;
+      if (result.state !== "ok") {
+        finish({ ok: false, error: navcomSignin.deviceStatusText(result.state), account: authAccountPayload() });
+        return;
+      }
+      const redeemed = await navcomSignin.redeemPickup(ACCOUNT_API_BASE, result.pickup, { fetchImpl: fetch });
+      if (cancelled || settled) return;
+      if (!redeemed.ok) {
+        finish({ ok: false, error: "Sign-in could not be completed. Try again.", account: authAccountPayload() });
+        return;
+      }
+      const res = authSessionCtl.signInNavcom(redeemed.token, redeemed.handle);
+      persistAccount();
+      broadcastAccount();
+      finish({ ok: res.ok, error: res.ok ? "" : "missing token", account: authAccountPayload() });
+    })().catch(() => {
+      if (!settled) finish({ ok: false, error: "Sign-in could not be completed. Try again.", account: authAccountPayload() });
+    });
+  });
+}
+
+// The SENTRY-API key path: check the key once against /api/v1/auth/me;
+// a 200 confirms it and the key becomes the active credential.
+function startApiKeySignIn(key) {
+  if (activeSignIn) return Promise.resolve({ ok: false, error: "sign-in already running", account: authAccountPayload() });
+  if (!authSession.isApiKeyShape(key)) {
+    return Promise.resolve({ ok: false, error: "invalid key format", account: authAccountPayload() });
+  }
+  activeSignIn = { kind: "api-key", cancel: () => {} };
+  return navcomSignin.checkApiKey(ACCOUNT_API_BASE, key, { fetchImpl: fetch })
+    .then((result) => {
+      activeSignIn = null;
+      if (!result.ok) {
+        return { ok: false, error: result.error === "unavailable" ? "Key check unavailable. Try again." : "That key was not accepted.", account: authAccountPayload() };
+      }
+      const res = authSessionCtl.signInApiKey(key);
+      if (res.ok && result.handle) authSessionCtl.setHandle(result.handle);
+      persistAccount();
+      broadcastAccount();
+      return { ok: res.ok, error: res.ok ? "" : (res.error || "key rejected"), account: authAccountPayload() };
+    })
+    .catch(() => {
+      activeSignIn = null;
+      return { ok: false, error: "Key check unavailable. Try again.", account: authAccountPayload() };
+    });
+}
+
+ipcMain.handle("account:status", () => authAccountPayload());
+
+ipcMain.handle("account:signin-navcom", () => startNavcomSignIn());
+
+ipcMain.handle("account:signin-api-key", (_event, key) => startApiKeySignIn(key));
+
+ipcMain.handle("account:cancel-signin", () => {
+  if (activeSignIn && typeof activeSignIn.cancel === "function") activeSignIn.cancel();
+  return { ok: true, account: authAccountPayload() };
+});
+
+ipcMain.handle("account:signout", () => {
+  if (activeSignIn && typeof activeSignIn.cancel === "function") {
+    try { activeSignIn.cancel(); } catch { /* never block the sign-out */ }
+  }
+  if (authSessionCtl) authSessionCtl.signOut();
+  persistAccount();
+  broadcastAccount();
+  pendingReportTarget = null;
+  return { ok: true, account: authAccountPayload() };
+});
+
+// --- HUD-6: public reputation reports (ticket 1417) ---
+//
+// In interact mode a contact's name tag / contacts widget offers "Add
+// reputation report": a rep value (0..100 or tags-only), conduct tags and
+// playstyle tags from the contract's catalog. Submitting needs a NAVCOM-ID
+// session (the draft contract refuses API keys with 403); a signed-out
+// player is prompted to sign in. The report window is a lookup/report
+// window in the step-4 sense: registered in auxiliaryWindows, invisible
+// outside interact mode. When the public_reputation flag is off (every
+// reputation route answers 404) the report actions are disabled with a
+// short message - basic public citizen lookups never depend on this.
+
+let reputationClient = null;
+let reportWindow = null;
+
+function reputationReportsClient() {
+  if (!reputationClient) {
+    reputationClient = reputationReportsModule.createReputationReports({
+      version: pkg.version,
+      fetch: (url, init) => fetch(url, init),
+    });
+  }
+  return reputationClient;
+}
+
+// The report window: a small auxiliary window (step-4 rule: visible only
+// in interact mode). Created on first use; hidden (not destroyed) when the
+// user closes it, so a reopen keeps the same window.
+function createReportWindow() {
+  if (reportWindow && !reportWindow.isDestroyed()) return reportWindow;
+  reportWindow = new BrowserWindow({
+    width: 420,
+    height: 560,
+    title: "SENTRY-HUD Reputation report",
+    backgroundColor: "#0b1420",
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, "..", "preload", "report-preload.js"),
+    },
+  });
+  reportWindow.setMenuBarVisibility(false);
+  reportWindow.loadFile(rendererPath("report.html"));
+  reportWindow.webContents.once("did-finish-load", () => {
+    if (auxiliaryWindowVisibility(hudMode)) reportWindow.show();
+    pushReportCatalog();
+    pushReportAccount();
+  });
+  reportWindow.on("closed", () => { reportWindow = null; });
+  // Register as an auxiliary window: the step-4 visibility rule hides it
+  // outside interact mode automatically.
+  auxiliaryWindows.set("report", reportWindow);
+  return reportWindow;
+}
+
+function pushReportCatalog() {
+  if (!reportWindow || reportWindow.isDestroyed()) return;
+  reputationReportsClient().catalog().then((res) => {
+    if (!reportWindow || reportWindow.isDestroyed()) return;
+    reportWindow.webContents.send("hud:report-catalog", {
+      tags: res.tags,
+      available: reputationReportsClient().isAvailable(),
+      reason: reputationReportsClient().unavailableReason(),
+    });
+  }, () => { /* a catalog failure never blocks the window */ });
+}
+
+function pushReportAccount() {
+  if (!reportWindow || reportWindow.isDestroyed()) return;
+  reportWindow.webContents.send("hud:report-account", authAccountPayload());
+}
+
+// The report target carried by the overlay's pending request: { type, id,
+// display }. Set by rep:open-report, cleared after a submit or cancel.
+let pendingReportTarget = null;
+
+// Open the report window for one target { type, id, display }. Shared by
+// the overlay's rep:open-report IPC and the HUD-7 lookup window's
+// lookup:report action (HUD-7, ticket 1418). Returns { ok, target|error }.
+function repOpenReportHandler(_event, targetIn) {
+  const t = targetIn && typeof targetIn === "object" ? targetIn : {};
+  const type = t.type === "org" ? "org" : t.type === "citizen" ? "citizen" : "";
+  const id = String(t.id == null ? "" : t.id).trim();
+  if (!type || !id) return { ok: false, error: "invalid target" };
+  pendingReportTarget = {
+    type,
+    id,
+    display: String(t.display == null ? "" : t.display).slice(0, 48),
+  };
+  const win = createReportWindow();
+  // Only show when interact mode is active (the step-4 rule); syncAuxiliary
+  // Windows shows it again when interact mode is entered.
+  if (auxiliaryWindowVisibility(hudMode)) win.show();
+  pushReportCatalog();
+  pushReportAccount();
+  return { ok: true, target: pendingReportTarget };
+}
+
+ipcMain.handle("rep:open-report", (_event, targetIn) => repOpenReportHandler(_event, targetIn));
+
+ipcMain.handle("rep:submit", async (_event, formIn) => {
+  const f = formIn && typeof formIn === "object" ? formIn : {};
+  if (!pendingReportTarget) {
+    return { ok: false, error: "no report target", account: authAccountPayload() };
+  }
+  // Submission needs a NAVCOM-ID session (the draft contract refuses API
+  // keys). A signed-out player is prompted to sign in; an API-key account
+  // gets the contract's refusal message back from the client.
+  const cred = authSessionCtl ? authSessionCtl.credential() : "";
+  const method = authSessionCtl ? authSessionCtl.account().method : authSession.METHOD_NONE;
+  if (!cred || method !== authSession.METHOD_NAVCOM) {
+    return {
+      ok: false,
+      error: "sign-in",
+      message: "Sign in with NAVCOM-ID to submit a reputation report.",
+      account: authAccountPayload(),
+    };
+  }
+  const res = await reputationReportsClient().submit({
+    token: cred,
+    targetType: pendingReportTarget.type,
+    targetId: pendingReportTarget.id,
+    score: f.score,
+    tagIds: Array.isArray(f.tagIds) ? f.tagIds : [],
+    anonymous: f.anonymous === true,
+  });
+  if (reportWindow && !reportWindow.isDestroyed()) {
+    reportWindow.webContents.send("hud:report-result", { ok: res.ok, state: res.state, message: res.message || "" });
+  }
+  if (res.ok) pendingReportTarget = null;
+  return { ok: res.ok, error: res.ok ? "" : res.state, message: res.message || "", account: authAccountPayload() };
+});
+
+ipcMain.handle("rep:cancel", () => {
+  pendingReportTarget = null;
+  if (reportWindow && !reportWindow.isDestroyed()) reportWindow.hide();
+  return { ok: true };
+});
+
+// --- HUD-7: citizen and org lookup windows in interact mode (ticket 1418) ---
+//
+// In interact mode the player can look up citizens and orgs on SENTRY-API
+// on the fly: a search (the documented public GET /api/v1/search route)
+// or a direct citizen/org answer (GET /api/v1/citizens/{handle} and
+// GET /api/v1/orgs/{sid}, the documented public lookups). Everything is
+// public: a signed-in player sees no extra data (the signed-in extras the
+// Overlay shows come from signed-in-only routes this window never calls).
+// The lookup window is a step-4 auxiliary window: registered in
+// auxiliaryWindows, invisible outside interact mode, hidden immediately
+// when interact mode ends (syncAuxiliaryWindows drives it). From a citizen
+// answer the window offers "Add to contacts" (a local save, no server
+// write) and, for signed-in players, the step-6 reputation report.
+
+let lookupWindow = null;
+let orgLookupClient = null;
+let publicSearchClient = null;
+const lookupModel = require("../renderer/lookup-model.js");
+
+function orgLookupClientInstance() {
+  if (!orgLookupClient) {
+    orgLookupClient = orgLookupModule.createOrgLookup({
+      version: pkg.version,
+      fetch: (url, init) => fetch(url, init),
+    });
+  }
+  return orgLookupClient;
+}
+
+function publicSearchClientInstance() {
+  if (!publicSearchClient) {
+    publicSearchClient = publicSearchModule.createPublicSearch({
+      version: pkg.version,
+      fetch: (url, init) => fetch(url, init),
+    });
+  }
+  return publicSearchClient;
+}
+
+// The lookup window: a small auxiliary window (step-4 rule: visible only
+// in interact mode). Created on first use; hidden (not destroyed) when the
+// user closes it, so a reopen keeps the same window.
+function createLookupWindow() {
+  if (lookupWindow && !lookupWindow.isDestroyed()) return lookupWindow;
+  lookupWindow = new BrowserWindow({
+    width: 460,
+    height: 620,
+    title: "SENTRY-HUD Lookup",
+    backgroundColor: "#0b1420",
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, "..", "preload", "lookup-preload.js"),
+    },
+  });
+  lookupWindow.setMenuBarVisibility(false);
+  lookupWindow.loadFile(rendererPath("lookup.html"));
+  lookupWindow.webContents.once("did-finish-load", () => {
+    if (auxiliaryWindowVisibility(hudMode)) lookupWindow.show();
+    pushLookupAccount();
+  });
+  lookupWindow.on("closed", () => { lookupWindow = null; });
+  // Register as an auxiliary window: the step-4 visibility rule hides it
+  // outside interact mode automatically.
+  auxiliaryWindows.set("lookup", lookupWindow);
+  return lookupWindow;
+}
+
+function pushLookupAccount() {
+  const payload = authAccountPayload();
+  if (lookupWindow && !lookupWindow.isDestroyed()) {
+    lookupWindow.webContents.send("hud:lookup-account", payload);
+  }
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send("hud:lookup-account", payload);
+  }
+}
+
+function pushLookupResult(payload) {
+  if (!lookupWindow || lookupWindow.isDestroyed()) return;
+  lookupWindow.webContents.send("hud:lookup-result", payload);
+}
+
+// Shape one citizen answer for the window: rows from the widget field
+// model's fields (the same picks the name tags use), plus the report
+// target. Never throws.
+function shapeCitizenAnswer(handle, record) {
+  const rec = record && typeof record === "object" ? record : null;
+  const fields = widgetSettings && Array.isArray(widgetSettings.fields) ? widgetSettings.fields : [];
+  let rows = [];
+  try {
+    rows = lookupModel.citizenRows(rec, fields);
+  } catch {
+    rows = [];
+  }
+  const displayName = citizenFieldsDisplayName(rec, handle);
+  const target = lookupModel.reportTarget(rec, "citizen") || { type: "citizen", id: handle, display: displayName || handle };
+  return {
+    kind: "citizen",
+    rows,
+    target: { type: "citizen", id: target.id, display: target.display || displayName || handle },
+  };
+}
+
+function shapeOrgAnswer(sid, record) {
+  const rec = record && typeof record === "object" ? record : null;
+  let rows = [];
+  try {
+    rows = lookupModel.orgRows(rec);
+  } catch {
+    rows = [];
+  }
+  const name = String((rec && rec.profile && rec.profile.name) || (rec && rec.name) || sid);
+  return {
+    kind: "org",
+    rows,
+    target: { type: "org", id: sid, display: name.slice(0, 48) },
+  };
+}
+
+ipcMain.handle("lookup:search", async (_event, reqIn) => {
+  const r = reqIn && typeof reqIn === "object" ? reqIn : {};
+  const query = String(r.query == null ? "" : r.query).trim();
+  const type = r.type === "citizen" || r.type === "organization" ? r.type : "";
+  if (query.length < 2) {
+    return { state: "short", results: [], message: "Type at least two characters to search." };
+  }
+  let res;
+  try {
+    res = await publicSearchClientInstance().search(query, { type });
+  } catch {
+    return { state: "error", results: [], message: "The search service did not answer. Try again." };
+  }
+  if (!res || typeof res !== "object") {
+    return { state: "error", results: [], message: "The search service did not answer. Try again." };
+  }
+  if (res.state === "ready") {
+    return { state: "results", query, results: Array.isArray(res.results) ? res.results : [] };
+  }
+  if (res.state === "not_found") {
+    return { state: "results", query, results: [], message: "No public results for that search." };
+  }
+  return { state: "error", results: [], message: "The search service did not answer. Try again." };
+});
+
+ipcMain.handle("lookup:resolve", async (_event, reqIn) => {
+  const r = reqIn && typeof reqIn === "object" ? reqIn : {};
+  const query = String(r.query == null ? "" : r.query).trim();
+  const kind = r.kind === "org" ? "org" : r.kind === "citizen" ? "citizen" : "";
+  if (!query) return { state: "error", message: "Enter a citizen handle or an org SID first." };
+  // A hinted kind goes straight to its route; with no hint the citizen
+  // route is tried first and a 404 falls back to the org route (a handle
+  // and an SID never collide in the public API).
+  async function tryCitizen() {
+    let res;
+    try {
+      res = await citizenLookupClient().lookup(query);
+    } catch {
+      return null;
+    }
+    if (!res || typeof res !== "object") return null;
+    if (res.state === "ready") {
+      return { state: "ok", ...shapeCitizenAnswer(query, res.record) };
+    }
+    if (res.state === "looking") {
+      return { state: "not_found", message: "That citizen is still being looked up. Try again in a few seconds." };
+    }
+    if (res.state === "error") {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    return { state: "miss" };
+  }
+  async function tryOrg() {
+    let res;
+    try {
+      res = await orgLookupClientInstance().lookup(query);
+    } catch {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    if (!res || typeof res !== "object") {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    if (res.state === "ready") {
+      return { state: "ok", ...shapeOrgAnswer(query, res.record) };
+    }
+    if (res.state === "looking") {
+      return { state: "not_found", message: "That organization is still being looked up. Try again in a few seconds." };
+    }
+    if (res.state === "error") {
+      return { state: "error", message: "The lookup service did not answer. Try again." };
+    }
+    return { state: "miss" };
+  }
+  if (kind === "citizen") {
+    const res = await tryCitizen();
+    if (!res) return { state: "error", message: "The lookup service did not answer. Try again." };
+    if (res.state === "miss") return { state: "not_found", message: "No public data found for that entry." };
+    return res;
+  }
+  if (kind === "org") {
+    return await tryOrg();
+  }
+  const citizenRes = await tryCitizen();
+  if (citizenRes && citizenRes.state === "ok") return citizenRes;
+  if (citizenRes && citizenRes.state === "error") {
+    // A transient citizen failure: still try the org route before giving up.
+    const orgRes = await tryOrg();
+    if (orgRes && orgRes.state === "ok") return orgRes;
+    return { state: "error", message: "The lookup service did not answer. Try again." };
+  }
+  const orgRes = await tryOrg();
+  if (orgRes && orgRes.state === "ok") return orgRes;
+  if (orgRes && orgRes.state === "error") return orgRes;
+  return { state: "not_found", message: "No public data found for that entry." };
+});
+
+ipcMain.handle("lookup:add-contact", (_event, targetIn) => {
+  const t = targetIn && typeof targetIn === "object" ? targetIn : {};
+  if (!settingsStore) {
+    return { ok: false, message: "Contacts cannot be saved right now." };
+  }
+  const res = settingsStore.addContact({
+    type: t.type === "org" ? "org" : "citizen",
+    id: String(t.id == null ? "" : t.id).trim(),
+    name: String(t.display == null ? "" : t.display).trim().slice(0, 96),
+    addedAt: Date.now(),
+  });
+  if (res && res.ok && t.type !== "org") {
+    refreshContactLists().catch(() => {});
+  }
+  return { ok: Boolean(res && res.ok), message: (res && res.message) || "" };
+});
+
+ipcMain.handle("lookup:report", (_event, targetIn) => {
+  const t = targetIn && typeof targetIn === "object" ? targetIn : {};
+  const type = t.type === "org" ? "org" : t.type === "citizen" ? "citizen" : "";
+  const id = String(t.id == null ? "" : t.id).trim();
+  if (!type || !id) return { ok: false, message: "Look up a citizen first." };
+  // The report action routes through the step-6 entry point (the report
+  // window is the same auxiliary window; its own visibility rule applies).
+  return repOpenReportHandler(null, { type, id, display: String(t.display == null ? "" : t.display).slice(0, 48) });
+});
+
+ipcMain.handle("lookup:close", () => {
+  if (lookupWindow && !lookupWindow.isDestroyed()) lookupWindow.hide();
+  return { ok: true };
+});
+
+// HUD-7: the overlay's interact-mode action opens the lookup window.
+ipcMain.handle("lookup:open", () => {
+  const win = createLookupWindow();
+  if (auxiliaryWindowVisibility(hudMode)) win.show();
+  pushLookupAccount();
+  return { ok: true };
+});
+
+// HUD-4: Esc and Done on the overlay leave interact mode through the main
+// process (the overlay renderer never flips the window's mouse state itself).
+ipcMain.handle("hud:exit-interact", () => {
+  setHudMode(MODE_PLAY);
+  return { mode: hudMode };
+});
+
+// HUD-4: the control window can enter/leave interact mode without the
+// hotkey (the Mode section toggle). "toggle" flips the current mode; any
+// other value is normalized to play/interact through the single entry
+// point.
+ipcMain.handle("hud:set-mode", (_event, modeIn) => {
+  const m = String(modeIn);
+  if (m === "toggle") {
+    setHudMode(hudMode === MODE_INTERACT ? MODE_PLAY : MODE_INTERACT);
+  } else {
+    setHudMode(m === MODE_INTERACT ? MODE_INTERACT : MODE_PLAY);
+  }
+  return { mode: hudMode };
+});
+
+ipcMain.handle("hud:overlay-status", () => overlayStatusPayload());
+
+// GitHub issue #14: the overlay renderer asks for keyboard focus when its
+// lookup field is ready (the panel opens, or any pointerdown on the page).
+// The main process takes keyboard focus for the overlay window only in
+// interact mode; play mode stays click-through and never takes the keyboard.
+ipcMain.handle("hud:overlay-keyboard", () => {
+  if (hudMode !== MODE_INTERACT) return { ok: false, reason: "not-interact" };
+  scheduleOverlayKeyboardFocus(250);
+  return { ok: true };
+});
+
+ipcMain.handle("hud:set-keep-visible", (_event, enabled) => {
+  keepOverlayVisible = Boolean(enabled);
+  // HUD-13: persist the choice so it survives restarts (it used to be
+  // in-memory only and came back unchecked every launch).
+  if (settingsStore && typeof settingsStore.setKeepOverlayVisible === "function") {
+    try {
+      settingsStore.setKeepOverlayVisible(keepOverlayVisible);
+    } catch { /* best effort: the session still applies the choice */ }
+  }
+  syncOverlay();
+  return overlayStatusPayload();
+});
+
+ipcMain.handle("observed-players:get", () => observedBook.buildTabbedPayload(listsBook, contactLists));
+
+ipcMain.handle("observed-players:clear", () => {
+  observedBook.clear();
+  pushObservedPlayersToControl();
+  return observedBook.buildTabbedPayload(listsBook, contactLists);
+});
+
+ipcMain.handle("observed-players:refresh", async () => {
+  const rows = observedBook.allRows();
+  const wantRep = listsNeedReputation(listsBook.lists);
+  const client = citizenLookupClient();
+  for (const r of rows) {
+    let rec = null;
+    try {
+      const res = await client.lookup(r.handle);
+      if (res && res.state === "ready") rec = res.record;
+    } catch { rec = null; }
+    let view = null;
+    if (rec && wantRep) {
+      try {
+        const rep = await reputationReportsClient().publicView("citizen", r.handle);
+        if (rep && rep.state === "ok") view = rep.view;
+      } catch { view = null; }
+    }
+    const enriched = rec ? contactLists.rowFromCitizen(r.handle, rec, view) : null;
+    observedBook.updateEnrichment(r.handle, enriched, rec ? "ready" : r.lookupState);
+  }
+  pushObservedPlayersToControl();
+  return observedBook.buildTabbedPayload(listsBook, contactLists);
+});
+
+ipcMain.handle("updates:check", () => updateChecker.checkForUpdates(pkg.version, { fetchImpl: fetch }));
+
+ipcMain.handle("updates:open-release", (_event, urlIn) => {
+  const safe = updateChecker.safeReleaseUrl(urlIn);
+  if (!safe) return { ok: false };
+  try { shell.openExternal(safe); return { ok: true }; } catch { return { ok: false }; }
+});
+
+// Prevent duplicate SENTRY-HUD instances from fighting over global shortcuts or capture.
+const hasSingleInstanceLock = typeof app.requestSingleInstanceLock === "function"
+  ? app.requestSingleInstanceLock()
+  : true;
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else if (typeof app.on === "function") {
+  app.on("second-instance", () => {
+    if (controlWindow && !controlWindow.isDestroyed()) {
+      if (controlWindow.isMinimized()) controlWindow.restore();
+      controlWindow.show();
+      controlWindow.focus();
+    }
+  });
+}
+
+app.whenReady().then(() => {
+  if (!hasSingleInstanceLock) return;
+  initSettingsStore();
+  restoreAccount();
+  // Issue #16 (v2): one approval covers the capture - the display-media
+  // handler must be installed before any capture host runs getDisplayMedia.
+  installWaylandDisplayMediaHandler();
+  // If a restored session has no handle yet, check /api/v1/auth/me in the
+  // background so the Account tab shows who is signed in.
+  if (authSessionCtl) {
+    const acc = typeof authSessionCtl.account === "function" ? authSessionCtl.account() : null;
+    const hdr = typeof authSessionCtl.authHeader === "function" ? String(authSessionCtl.authHeader() || "") : "";
+    const tok = hdr.startsWith("Bearer ") ? hdr.slice(7).trim() : "";
+    if (acc && acc.signedIn && !acc.handle && tok) {
+      navcomSignin.checkApiKey(ACCOUNT_API_BASE, tok, { fetchImpl: fetch })
+        .then((res) => {
+          if (res && res.ok && res.handle) {
+            authSessionCtl.setHandle(res.handle);
+            persistAccount();
+            broadcastAccount();
+          }
+        })
+        .catch(() => { /* best effort */ });
+    }
+  }
+  createControlWindow();
+  createOverlayWindow();
+  setupTrayIcon();
+  startFollowing();
+  // Start with the name reader enabled so live reading begins automatically
+  // as soon as Star Citizen is detected; the user can toggle it off anytime.
+  readerEnabled = true;
+  applyReaderDecision();
+  // HUD-4: the interact-mode hotkey (the combo SENTRY Overlay uses). On
+  // Linux this is an X11 grab: on a Wayland session the desktop may not
+  // deliver the combo (the control window shows the hint).
+  try {
+    const ok = globalShortcut.register(HUD_INTERACT_HOTKEY, () => hotkeyToggleHudMode(Date.now()));
+    shortcutX11Registered = Boolean(ok);
+    shortcutX11InUse = !ok;
+    if (!ok) console.error("interact-mode hotkey already in use");
+  } catch (err) {
+    shortcutX11Registered = false;
+    console.error("interact-mode hotkey failed", err && err.message);
+  }
+  if (IS_WAYLAND) {
+    waylandShortcutClient = waylandGlobalShortcut.createWaylandGlobalShortcutClient({
+      shortcutId: "interact-mode",
+      preferredTrigger: "CTRL+SHIFT+s",
+      description: "Toggle SENTRY HUD interact mode",
+      onActivate: () => hotkeyToggleHudMode(Date.now()),
+      onStatus: (st) => {
+        shortcutPortalBound = Boolean(st && st.ok);
+        shortcutPortalTrigger = st && st.trigger ? String(st.trigger) : "";
+        shortcutHelperError = st && !st.ok && st.error ? String(st.error) : "";
+        pushOverlayStatus();
+      },
+    });
+    waylandShortcutClient.start();
+  }
+  pushOverlayStatus();
+  // Periodically refresh observed-player / filter-list readouts so names fall off on schedule.
+  if (!fallOffRefreshTimer) {
+    fallOffRefreshTimer = setInterval(() => {
+      if (observedBook.allRows().length > 0) {
+        pushContactListsToOverlay();
+      }
+    }, 15000);
+  }
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createControlWindow();
+  });
+});
+
+app.on("will-quit", () => {
+  hudTray.destroyHudTray(trayIcon);
+  trayIcon = null;
+  try { globalShortcut.unregisterAll(); } catch { /* never crash the quit */ }
+  if (waylandShortcutClient) {
+    try { waylandShortcutClient.stop(); } catch { /* best effort */ }
+    waylandShortcutClient = null;
+  }
+  if (fallOffRefreshTimer) {
+    clearInterval(fallOffRefreshTimer);
+    fallOffRefreshTimer = null;
+  }
+  stopCaptureStream();
+});
+
+// HUD-3: the overlay window needs the current widget settings as soon as it
+// loads (the main process broadcasts on every settings change; this covers
+// the first paint after a window reload).
+function broadcastWidgetSettings() {
+  pushWidgetSettingsToOverlay();
+}
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+
+// Exposed for unit tests only (vm-slicing drives the pure helpers; these
+// handles let a desktop smoke harness inspect state without Electron APIs).
+module.exports = {
+  _test: {
+    parseWmctrlLine,
+    applyMode,
+    getHudMode: () => hudMode,
+    // HUD-4 interact-mode seams (pure-ish; no Electron needed by callers).
+    setHudMode,
+    hotkeyToggleHudMode,
+    auxiliaryWindowVisibility,
+    applyAuxiliaryVisibility,
+    syncAuxiliaryWindows,
+    registerAuxiliaryWindow: (key, win) => {
+      if (key) auxiliaryWindows.set(String(key), win);
+    },
+    unregisterAuxiliaryWindow: (key) => {
+      auxiliaryWindows.delete(String(key));
+    },
+    // HUD-2 test seams (pure-ish; no Electron needed by the callers).
+    readerRound,
+    syncReaderState,
+    readerCaptureRound,
+    readGameFrontness,
+    defaultGrabSourceFrame,
+    ensureIrisReader,
+    pushReaderState,
+    capturePolicy,
+    createReaderSupervisor,
+    captureLib,
+    setCaptureDeps: (patch) => {
+      if (patch && typeof patch === "object") Object.assign(captureDeps, patch);
+    },
+    getState: () => ({
+      readerEnabled,
+      readerUnloaded,
+      readerSourceId,
+      readerFullscreenNotice,
+      readerCaptureState,
+      gameFound,
+      gameInFront: gameInFrontFlag,
+      gameHidden: gameHiddenFlag,
+      gameFullscreen: gameFullscreenFlag,
+    }),
+    // HUD-13 test seams (visibility + liveness of the process-only row).
+    syncOverlay,
+    findGameWindow,
+    overlayVisibility,
+    getGameWindowLiveAt: () => gameWindowLiveAt,
+    getGameOnScreenFlag: () => gameOnScreenFlag,
+    // SENTRY-HUD-Source#19 test seams: the process-exit check behind the
+    // restart clear (injectable so tests never touch /proc or tasklist).
+    checkGameProcessExited,
+    setGameProcessExitChecker: (fn) => {
+      gameProcessExitChecker = typeof fn === "function" ? fn : null;
+    },
+    getGameProcessExitedSinceGone: () => gameProcessExitedSinceGone,
+    setCaptureStreamEnded: (ended) => {
+      captureStreamGone = Boolean(ended);
+      if (captureStreamGone) captureStreamLive = false;
+    },
+    // HUD-13 review correction 5: the test seam mirrors production - a live
+    // stream never clears a gone proof. The gone proof is only cleared by a
+    // fresh successful grab (or a new approved stream, which is the same
+    // proof); the ended report sets it.
+    setCaptureStreamLive: (live) => {
+      captureStreamLive = Boolean(live);
+    },
+    // HUD-3 test seams.
+    citizenLookupModule,
+    contactsSettings,
+    widgetPositions,
+    createSettingsStore,
+    enrichTagsForOverlay,
+    citizenFieldsDisplayName,
+    citizenInfoLines,
+    widgetSettingsPayload,
+    widgetPositionsPayload,
+    getWidgetSettings: () => widgetSettings,
+    getWidgetPositionBook: () => widgetPositionBook,
+    initSettingsStore,
+    // HUD-5 test seams (account sign-in).
+    authSession,
+    navcomSignin,
+    authAccountPayload,
+    broadcastAccount,
+    persistAccount,
+    restoreAccount,
+    startNavcomSignIn,
+    startApiKeySignIn,
+    setAuthSession: (ctl) => { authSessionCtl = ctl; },
+    hasActiveSignIn: () => Boolean(activeSignIn),
+    // HUD-6 test seams (public reputation reports).
+    reputationReportsModule,
+    reputationReportsClient,
+    createReportWindow,
+    pushReportCatalog,
+    pushReportAccount,
+    setReportWindow: (win) => { reportWindow = win; },
+    getReportWindow: () => reportWindow,
+    getPendingReportTarget: () => pendingReportTarget,
+    setPendingReportTarget: (t) => { pendingReportTarget = t; },
+    resetReputationClient: () => { if (reputationClient) reputationClient.reset(); },
+    // Tray icon seams.
+    hudTray,
+    setupTrayIcon,
+    showControlWindowFromTray,
+    getTrayIcon: () => trayIcon,
+  },
+};
