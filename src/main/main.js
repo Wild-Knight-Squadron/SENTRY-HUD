@@ -82,10 +82,18 @@ let followTimer = null;
 let gameFound = false;
 let gameDetectedVia = "";
 // HUD-13 review correction: the last poll's "game window is really on screen"
-// verdict (a real matched window, not hidden). A process-only /proc row
-// (Wayland) leaves this false: a StarCitizen.exe process can exist while the
-// game window is not on screen, and that alone must never show the overlay.
+// verdict (a real matched window not hidden, or a process-only row backed by
+// a live capture of the game window source). A StarCitizen.exe process with
+// no capture frames (booting, shutting down, leftover process) leaves this
+// false, so the overlay stays hidden for it unless interact mode or the
+// persisted keep-visible option is on.
 let gameOnScreenFlag = false;
+// HUD-13 review correction 2: the capture-round liveness signal. True while
+// the last capture round actually grabbed a frame of the game window source
+// (a window being captured right now is mapped and on screen - the positive
+// Wayland signal the window list cannot provide). Cleared when the grab
+// fails, the source vanishes or capture stops.
+let gameWindowLiveFlag = false;
 let keepOverlayVisible = false;
 let lastRows = [];
 const IS_WAYLAND = process.platform === "linux"
@@ -593,9 +601,11 @@ function syncOverlay() {
     gameFound = Boolean(row);
     gameDetectedVia = row && row.via ? String(row.via) : "";
     // HUD-13 review correction: remember the real on-screen verdict. A
-    // process-only /proc row (Wayland) is NOT on screen: the game window
-    // could be booting, shutting down or minimized.
-    gameOnScreenFlag = Boolean(row) && overlayVisibility.gameRowIsOnScreen(row);
+    // real matched window counts unless it reports hidden; a process-only
+    // row (Wayland) counts only when the capture liveness signal backs it
+    // (a leftover/booting/shutdown process produces no capture frames).
+    if (!row) gameWindowLiveFlag = false;
+    gameOnScreenFlag = Boolean(row) && overlayVisibility.gameRowIsOnScreen(row, gameWindowLiveFlag);
     lastGameRow = row;
     lastGameRect = row
       ? { x: row.x, y: row.y, width: row.width, height: row.height }
@@ -604,10 +614,10 @@ function syncOverlay() {
     const state = row
       ? { attached: true, bounds: { x: row.x, y: row.y, width: row.width, height: row.height } }
       : { attached: false };
-    // HUD-13: the shared pure visibility rule. A process-only detection row
-    // never counts as game running, and a real window that reports hidden
-    // (minimized/withdrawn) does not either - the overlay stays hidden
-    // unless interact mode or the keep-visible option is on.
+    // HUD-13: the shared pure visibility rule. A real window that reports
+    // hidden (minimized/withdrawn) is not game running, and a process-only
+    // row counts only with the capture liveness signal - the overlay stays
+    // hidden unless interact mode or the keep-visible option is on.
     const gameOnScreen = gameOnScreenFlag;
     const shouldShow = overlayVisibility.overlayShouldShow({
       gameDetected: gameOnScreen,
@@ -1356,6 +1366,10 @@ async function readerCaptureRound() {
 
   let reply = null;
   if (frame) {
+    // HUD-13 review correction 2: a successful grab of the game window source
+    // is the positive on-screen signal on Wayland - a window being captured
+    // right now is mapped. Feed the shared visibility rule.
+    gameWindowLiveFlag = true;
     const fp = typeof readerSupervisor !== "undefined" && typeof readerSupervisor.frameFingerprint === "function"
       ? readerSupervisor.frameFingerprint(frame.bytes, frame.width, frame.height)
       : "";
@@ -1374,6 +1388,9 @@ async function readerCaptureRound() {
     }
   } else {
     lastCapturedFingerprint = "";
+    // No frame this round: the window is not provably on screen. Clear the
+    // liveness signal so a process-only row stops counting as on screen.
+    gameWindowLiveFlag = false;
   }
   readerRound(frame ? frame.bytes : null, reply, frame ? { width: frame.width, height: frame.height } : null);
 }
