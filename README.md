@@ -29,6 +29,8 @@ The steps below use 0.1.3 as the example. If you downloaded a newer version, use
 
 ### Windows
 
+SENTRY HUD hasn't been tested on Windows yet, so the Windows build and these steps may not work as described.
+
 1. Download the `.zip` file and `SHA256SUMS`.
 2. Right-click the zip and choose **Extract All**.
 3. Open the extracted folder and run `SENTRY HUD.exe`.
