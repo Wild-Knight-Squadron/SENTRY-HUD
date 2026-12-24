@@ -74,7 +74,8 @@ function replyToOverlayTags(reply, frameWidth, frameHeight) {
 // Small supervisor state object the main process drives. Keeps:
 // - the last frame fingerprint + unchanged-round count (backoff),
 // - the confirmation state map (confirm.js PlateState per tag key),
-// - the confirmed names to push to the overlay module.
+// - the confirmed names to push to the overlay module (kept in the output
+//   on every round while the plate is still being seen, issue #17).
 // Pure logic; capture and reader calls are injected.
 function createReaderSupervisor(deps) {
   const d = deps && typeof deps === "object" ? deps : {};
@@ -138,14 +139,29 @@ function createReaderSupervisor(deps) {
         }))
         .filter((t) => t.handle && !isContactCode(t.handle) && Number.isFinite(t.x) && Number.isFinite(t.y));
       const results = confirm.confirmFromTags(ocrTags, states, policy, nowMs);
+      // HUD fix (issue #17): a name stays in the overlay output on EVERY
+      // round it is still being seen. "confirmed" is the round the plate
+      // becomes confirmed; "confirmed-seen" is every later read of that
+      // plate. Before the fix only the transition round was pushed, so the
+      // overlay showed each name for exactly one round and cleared it the
+      // next (which also kept Observed Players empty).
+      const keepName = (r) => r && (r.event === "confirmed" || r.event === "confirmed-seen") && r.output && r.output.name;
+      const seenIds = new Set();
       confirmed = results
-        .filter((r) => r && r.event === "confirmed" && r.output && r.output.name)
+        .filter(keepName)
         .map((r) => ({
           id: String(r.output.name).toLowerCase(),
           display: String(r.output.name),
           x: r.output.box ? r.output.box.x : r.tag.x,
           y: r.output.box ? r.output.box.y : r.tag.y,
-        }));
+        }))
+        .filter((t) => {
+          // The overlay keys tags by id; two plates of the same name must
+          // not duplicate a tag (keep the first, i.e. nearest, one).
+          if (seenIds.has(t.id)) return false;
+          seenIds.add(t.id);
+          return true;
+        });
       tags = confirmed;
     }
     return { delayMs: backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000, tags };
