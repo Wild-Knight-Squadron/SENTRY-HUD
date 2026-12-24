@@ -3,39 +3,59 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-- GitHub issue: SENTRY-HUD-Source#1 ([HUD-9] SENTRY-HUD packaging path:
-  Windows zip and Linux AppImage development builds, plus accepted HUD-4
-  merge)
-- Branch: overlay-dev/hud-9-packaging
-- Base: overlay-dev/t1415-hud-4-interact-mode at 14947b6 (the accepted
-  HUD-4 head). Step 1 rebuilt the verified content port (HUD-5..HUD-8 on
-  top of the HUD-8 base eabd942) as a tree on 14947b6 so the accepted
-  HUD-4 head is a real ancestor (`git merge-base --is-ancestor 14947b6
-  HEAD` passes; git merge itself is not runnable in this environment).
-- Head SHA: see git log (checkpoint commits follow each step).
-- Status: DONE pending review (steps 1-4 complete; AppImage launch
-  blocked on this host, needs a machine with libnss3 + FUSE + a display)
-- Last completed step: Step 4 - the Linux AppImage built with the final
-  config (npm run pack:linux -> dist/sentry-hud-0.1.0-linux-x64.AppImage,
-  114378099 bytes, sha256 d2a4bc82469a2d3e79eb72d32e7d3207bbc22879897b493c4f7f821adfcdb315).
-  The after-pack license check passed in the real build; the asar carries
-  src + packages (UI code + OFL fonts) + package.json, iris.wasm is
-  unpacked, the Rust toolchain output is not shipped.
-- Next step: none on this host. NAVCOM-Manager reviews and opens the
-  draft PR; the packaged-app launch check and the Windows zip build need
-  a machine with libnss3, FUSE (or --appimage-extract) and a display,
-  and Windows for the zip. Both are reported plainly in the hand-back.
-- Tests run and results: `node scripts/run-unit-tests.js` -> 21 passed,
-  0 failed (all HUD-1..HUD-8 tests + the new HUD-9 packaging test;
-  ancestry check `git merge-base --is-ancestor 14947b6 HEAD` passes).
-- Open questions: none.
-- UNVERIFIED: the packaged Linux app launch (this host has no libnss3,
-  no FUSE and no display; the binary stops at the dynamic linker), the
-  Windows build and launch (this host is Linux-only), real in-game
-  overlay, live public reputation endpoints (tests use mocked clients).
-- Commit state: step 1 committed; checkpoint pushed with it.
+- GitHub issue: SENTRY-HUD-Source#17 ([HUD] Name reader never keeps player
+  names: moving plates never confirm, confirmed names cleared next round,
+  v0.1.3)
+- Branch: overlay-dev/p40-hud-17-name-retain
+- Base: origin/overlay-dev/hud-0.1.3-reader-tray at 4f8de50 (the v0.1.3
+  development line; main holds only a README).
+- Head SHA: 736c0b4 (correction: unchanged frames keep confirmed names,
+  on top of 82fe3f0, the original two-defect fix).
+- Status: DONE pending review (both reported defects fixed at 82fe3f0;
+  the review gap - an unchanged frame clearing confirmed names - fixed
+  at 736c0b4; GitHub issue set to in-review, note posted).
+- Last completed step: the correction run - reader-supervisor.js keeps the
+  last confirmed names on rounds whose frame fingerprint is unchanged
+  (the reader is skipped on identical frames; the picture has not changed,
+  so every plate seen is still on screen). A changed frame that no longer
+  shows a plate still clears it; backoff unchanged.
+- Next step: none on this host. NAVCOM reviews and runs the live checks.
+- Tests run and results: `node scripts/run-unit-tests.js` -> 25 passed,
+  1 failed, 26 files. The 1 failure (test_hud12_reader_plates_and_perf.js,
+  blank frame) is the pre-existing local iris.wasm-artifact failure: it
+  fails identically on the base with the changes stashed; reader/WASM
+  untouched. The new regression section (test_hud17 section 7) was proven
+  red without the fix.
+- Open questions: none. The ship-name reads (BLIZZ0RD / MCCOOLIUS) noted
+  in the review are separate from this issue, per the review itself.
+- UNVERIFIED: real in-game overlay on a live Wayland session (names
+  holding through a still scene), Windows.
+- Commit state: 736c0b4 committed and pushed.
 
 ## Work log
+
+### 2026-12-24 - issue #17 correction: unchanged frames keep names
+
+- Review gap (2026-12-24 07:31 UTC review comment): when a captured frame
+  is identical to the previous frame the reader is skipped, and the
+  supervisor round returned an empty tag list, so the overlay cleared the
+  confirmed names until the picture changed again (names blink off in a
+  mostly still scene; Observed Players also stayed empty).
+- Fix: src/main/reader-supervisor.js round() returns the last confirmed
+  names (confirmed.slice()) on unchanged rounds instead of []. The picture
+  has not changed, so every plate seen on the last changed round is still
+  on screen. A changed frame recomputes the output, so a plate that left
+  the screen still clears (no stale names). Backoff/pause on unchanged
+  frames unchanged.
+- Regression: scripts/test_hud17_nameplate_retention.js section 7 -
+  confirm on changed frames, then the same frame bytes with the reader
+  skipped (reply null): the name stays on every unchanged round, survives
+  the picture changing again, and a changed frame without the plate still
+  clears it. Proven red with the fix stashed.
+- CHANGELOG.md: the unchanged-frame behaviour folded into the existing
+  issue #17 bullet.
+- Suite: 25 passed / 1 failed (the pre-existing test_hud12 local
+  iris.wasm-artifact failure, reproduced on the base). 0 new failures.
 
 ### 2026-12-23 - HUD-9 step 4: Linux AppImage build (GitHub issue 1)
 
