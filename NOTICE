@@ -1,0 +1,39 @@
+SENTRY-HUD Notices
+
+Product and Copyright
+SENTRY-HUD — Lightweight companion heads-up display for Star Citizen player lookups.
+Copyright (C) 2026 Wild Knight Squadron and contributors.
+
+License
+This project is licensed under the GNU General Public License v3.0 only (GPL-3.0-only).
+The full license text is in the LICENSE file.
+Source and releases live at https://github.com/Wild-Knight-Squadron/SENTRY-HUD.
+
+Attribution
+SENTRY-HUD builds on ideas and code patterns from these projects:
+
+- SENTRY Overlay — Wild Knight Squadron — https://github.com/Wild-Knight-Squadron/SENTRY-Overlay — GPL-3.0-only.
+  The overlay window behavior, name-tag look and interaction model are modeled on SENTRY Overlay.
+
+- IRIS — Niteb1rd — https://github.com/Niteb1rd/IRIS — GPL-3.0.
+  SENTRY-HUD reads player names from the Star Citizen game window with the IRIS
+  name-reading models (finder-R9f and reader-B2-x1, unmodified copies). The
+  Rust port of the IRIS finder and reader compiled to WebAssembly, and its
+  JavaScript glue, come from SENTRY Overlay; origin repo, commit and path are
+  recorded in docs/SHARED-FILES.md. Model SHA-256 hashes (matching SENTRY
+  Overlay's NOTICE and native/iris-wasm/models/MODELS.md):
+    finder-R9f.bin          128931 bytes  4a98e3259070e326601f52d010c02846f4e5b6168b67e3aa79e5929ac41b4a1a
+    finder-R9f-calib.json      702 bytes  f939fbd037b5cb5e753b0126bd7ad067d8a6641fb1c02e67dd74f9b303123bfe
+    reader-B2-x1.bin        6981852 bytes 12b2309210ec3037ac8e83626f85f3cbe6acf83ffd8c894b63705c6e892af616
+    reader-B2-x1-calib.json    618 bytes  1ff7479fab2eddedafa9af4ee7f476450c1253585210cd76f9ae6592dc1ac28d
+  IRIS is an independent project; its author is not affiliated with
+  or endorsing SENTRY/NAVCOM.
+
+Third-party notices
+Placeholder: per-component license texts and notices will be added here as the
+series adds third-party code. See THIRD-PARTY-NOTICES.md.
+
+CIG Disclaimer
+SENTRY-HUD is an unofficial fan project and is not affiliated with Cloud Imperium Games
+or Roberts Space Industries. Star Citizen and Roberts Space Industries are trademarks of
+their owners.

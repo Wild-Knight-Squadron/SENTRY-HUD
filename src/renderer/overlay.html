@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'">
+  <title>SENTRY-HUD Overlay</title>
+  <link rel="stylesheet" href="overlay.css">
+  <link rel="stylesheet" href="../../packages/sentry-overlay-ui/sentry-overlay-ui.css">
+</head>
+<body data-mode="play">
+  <!-- The drop-in overlay module draws into #hud-stage. It receives a
+       documented data contract (see packages/sentry-overlay-ui/) and never
+       calls reader or lookup code. HUD-3: the main process sends the tag
+       payload (hud:tags) plus the placement/field settings (hud:widget-
+       settings); overlay.js merges them before each render.
+       HUD-4 (ticket 1415): the mode arrives over hud:mode. Interact-mode
+       chrome (grid, "Interact mode" badge, Done button) is shown only in
+       interact mode; the main process owns click-through and the mode. -->
+  <div id="hud-grid" class="overlay-grid" hidden></div>
+  <div id="hud-mode-badge" class="overlay-mode-badge" hidden>Interact mode</div>
+  <button type="button" id="hud-done" class="overlay-done" hidden>Done</button>
+  <!-- HUD-5 (ticket 1416): the account status chip. Read-only: it shows
+       the renderer-safe account state (signed out / NAVCOM-ID / API key)
+       from the hud:account channel. The sign-in actions stay in the
+       control window. Shown in interact mode only. -->
+  <div id="hud-account" class="overlay-account" hidden></div>
+  <!-- HUD-6 (ticket 1417): the "Add reputation report" action, shown in
+       interact mode for the last confirmed contact tag. It opens the
+       report window (a step-4 auxiliary window, invisible outside interact
+       mode) through the main process. -->
+  <button type="button" id="hud-rep-open" class="overlay-rep-open" hidden>Add reputation report</button>
+  <!-- HUD-7 (ticket 1418): the "Look up citizen / org" action, shown in
+       interact mode only. It opens the lookup window (a step-4 auxiliary
+       window, invisible outside interact mode) through the main process. -->
+  <button type="button" id="hud-lookup-open" class="overlay-lookup-open" hidden>Look up citizen / org</button>
+  <!-- HUD-8 (ticket 1419): the filtered contact lists panel. The lists
+       (saved filtered lists of player contacts: org, reputation, conduct,
+       playstyle, handle) are arranged in interact mode and stay visible
+       but dimmed and click-through in play mode. The payload arrives over
+       hud:contact-lists from the main process; the renderer never does
+       network. -->
+  <!-- In-overlay citizen/org lookup panel (interact mode only; hides when leaving
+       interact mode and returns automatically when re-entering if still open). -->
+  <section id="hud-lookup-panel" class="overlay-lookup-panel" aria-label="Citizen or organization lookup" hidden>
+    <div class="overlay-lookup-head">
+      <h2>Look up citizen / org</h2>
+      <button type="button" id="lk-close" class="overlay-lookup-close">Close</button>
+    </div>
+    <p class="overlay-lookup-hint">Enter a citizen handle or org SID, or search public SENTRY data. No sign-in needed.</p>
+    <div class="overlay-lookup-row">
+      <input type="text" id="lk-query" maxlength="96" placeholder="Citizen handle or org SID" autocomplete="off" spellcheck="false">
+      <button type="button" id="lk-look-up">Look up</button>
+      <button type="button" id="lk-search">Search</button>
+    </div>
+    <p class="notice" id="lk-status" role="status" hidden></p>
+    <section id="lk-results-section" hidden>
+      <h3>Results</h3>
+      <div id="lk-results" class="result-list"></div>
+    </section>
+    <section id="lk-answer-section" hidden>
+      <h3 id="lk-answer-title">Answer</h3>
+      <div id="lk-rows" class="row-list"></div>
+      <div class="overlay-lookup-row">
+        <button type="button" id="lk-add-contact">Add to contacts</button>
+        <button type="button" id="lk-report" hidden>Add reputation report</button>
+      </div>
+      <p class="overlay-lookup-contact-help" id="lk-contact-help"></p>
+    </section>
+    <p class="notice" id="lk-message" role="status" hidden></p>
+  </section>
+  <div id="hud-lists" class="overlay-lists" aria-label="Filtered contact lists"></div>
+  <div id="hud-stage"></div>
+  <script src="../../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
+  <script src="citizen-fields.js"></script>
+  <script src="auth-state.js"></script>
+  <script src="lookup-model.js"></script>
+  <script src="lookup.js"></script>
+  <script src="overlay.js"></script>
+</body>
+</html>

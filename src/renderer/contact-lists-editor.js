@@ -1,0 +1,519 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/*
+ * SENTRY-HUD: filtered contact lists editor (HUD-8, ticket 1419).
+ *
+ * Classic script for the control window: create, change, delete and save
+ * the filtered contact lists (org, reputation, conduct, playstyle reports
+ * and handle) plus the cross-view rule that includes or excludes players
+ * on one other list or on all other lists. Every change goes through the
+ * narrow sentryHudLists bridge (invoke channels only); the main process
+ * persists the book, rebuilds the rows and pushes them to the overlay.
+ *
+ * The rule catalog (fields + operators + the cross-view targets) comes
+ * from the main process (contact-lists:catalog), so the editor never
+ * hard-codes the filter surface. The cross-view rule is cycle-safe by
+ * construction: it is evaluated against the OTHER lists' base memberships
+ * in the main process, so a list may reference another list (or all other
+ * lists) without the references ever recursing.
+ *
+ * Synthetic fixtures only in tests; the editor itself does no network.
+ */
+"use strict";
+
+(function () {
+  const api = window.sentryHudLists || null;
+  if (!api) return;
+
+  const $ = (id) => document.getElementById(id);
+  const section = $("lists-editor");
+  if (!section) return;
+  const bookEl = $("lists-book");
+  const addBtn = $("lists-add");
+  const saveBtn = $("lists-save");
+  const refreshBtn = $("lists-refresh");
+  const errorEl = $("lists-error");
+
+  let catalog = { props: [] };
+  let book = { lists: [], selected: "" };
+  let selectedId = "";
+  let pendingError = null;
+
+  function showError(msg) {
+    pendingError = msg || null;
+    if (!errorEl) return;
+    if (pendingError) {
+      errorEl.textContent = pendingError;
+      errorEl.hidden = false;
+    } else {
+      errorEl.hidden = true;
+    }
+  }
+
+  function propById(id) {
+    return catalog.props.find((p) => p && p.f === id) || null;
+  }
+
+  function labelForProp(id) {
+    const p = propById(id);
+    return p ? p.label : id;
+  }
+
+  function otherLists(exceptId) {
+    return book.lists.filter((v) => v && v.id !== exceptId);
+  }
+
+  function makeId() {
+    // A fresh, normalizer-valid id (lowercase, [a-z0-9_-], <=64).
+    let n = 1;
+    while (book.lists.some((v) => v && v.id === "list-" + n)) n += 1;
+    return "list-" + n;
+  }
+
+  const FALL_OFF_STEPS = [1, 2, 5, 10, 15, 30, 45, 60];
+
+  function fallOffLabel(mins) {
+    if (mins === 1) return "1 minute";
+    if (mins === 60) return "1 hour (60 min)";
+    return String(mins) + " minutes";
+  }
+
+  function makeFallOffSelect(className, currentValue, onChange) {
+    const sel = document.createElement("select");
+    sel.className = className;
+    const steps = Array.isArray(catalog.fallOffSteps) && catalog.fallOffSteps.length
+      ? catalog.fallOffSteps
+      : FALL_OFF_STEPS;
+    const cur = Number(currentValue) || 10;
+    const allSteps = steps.indexOf(cur) === -1 ? steps.concat([cur]).sort((a, b) => a - b) : steps;
+    for (const mins of allSteps) {
+      const opt = document.createElement("option");
+      opt.value = String(mins);
+      opt.textContent = fallOffLabel(mins);
+      sel.appendChild(opt);
+    }
+    sel.value = String(cur);
+    sel.addEventListener("change", () => onChange(Number(sel.value) || 10));
+    return sel;
+  }
+
+  function blankList() {
+    return {
+      id: makeId(),
+      name: "New list",
+      filters: { join: "any", items: [{ f: "handle", op: "contains", value: "" }] },
+      fields: ["org", "rep"],
+      show: true,
+      limit: 8,
+      sort: "handle",
+      dir: "asc",
+      crossView: { mode: "off", target: "" },
+      fallOffMinutes: Number(book.defaultFallOffMinutes) || 10,
+    };
+  }
+
+  function selectList(id) {
+    selectedId = id;
+    render();
+  }
+
+  function addList() {
+    const v = blankList();
+    book.lists.push(v);
+    selectedId = v.id;
+    render();
+  }
+
+  function removeList(id) {
+    book.lists = book.lists.filter((v) => v && v.id !== id);
+    if (book.selected === id) book.selected = "";
+    if (selectedId === id) selectedId = book.lists.length ? book.lists[0].id : "";
+    render();
+  }
+
+  // --- the selected list's editor form ---
+
+  function fieldRow(rule, group, onChange) {
+    const wrap = document.createElement("div");
+    wrap.className = "cl-rule";
+
+    const fieldSel = document.createElement("select");
+    fieldSel.className = "cl-field";
+    for (const p of catalog.props) {
+      const opt = document.createElement("option");
+      opt.value = p.f;
+      opt.textContent = p.label;
+      fieldSel.appendChild(opt);
+    }
+    fieldSel.value = rule.f;
+    fieldSel.addEventListener("change", () => {
+      rule.f = fieldSel.value;
+      // Reset the operator + value to the new field's first operator.
+      const p = propById(rule.f);
+      if (p && p.ops.length) {
+        rule.op = p.ops[0].op;
+        rule.value = p.op === "num" ? "50" : "";
+      }
+      onChange();
+      render();
+    });
+    wrap.appendChild(fieldSel);
+
+    const opSel = document.createElement("select");
+    opSel.className = "cl-op";
+    const p = propById(rule.f);
+    const ops = p && Array.isArray(p.ops) ? p.ops : [];
+    for (const o of ops) {
+      const opt = document.createElement("option");
+      opt.value = o.op;
+      opt.textContent = o.label;
+      opSel.appendChild(opt);
+    }
+    opSel.value = rule.op;
+    opSel.addEventListener("change", () => { rule.op = opSel.value; onChange(); });
+    wrap.appendChild(opSel);
+
+    const needsValue = !["known", "unknown"].includes(rule.op);
+    if (needsValue) {
+      const val = document.createElement("input");
+      val.type = "text";
+      val.className = "cl-value";
+      val.value = String(rule.value == null ? "" : rule.value);
+      val.addEventListener("input", () => { rule.value = val.value; onChange(); });
+      wrap.appendChild(val);
+    }
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "cl-remove";
+    del.textContent = "Remove";
+    del.addEventListener("click", () => {
+      group.items = group.items.filter((r) => r !== rule);
+      onChange();
+      render();
+    });
+    wrap.appendChild(del);
+    return wrap;
+  }
+
+  function groupEditor(group, depth) {
+    const wrap = document.createElement("div");
+    wrap.className = "cl-group";
+
+    const joinSel = document.createElement("select");
+    joinSel.className = "cl-join";
+    for (const j of ["all", "any"]) {
+      const opt = document.createElement("option");
+      opt.value = j;
+      opt.textContent = j === "all" ? "Match all" : "Match any";
+      joinSel.appendChild(opt);
+    }
+    joinSel.value = group.join;
+    joinSel.addEventListener("change", () => { group.join = joinSel.value; render(); });
+    wrap.appendChild(joinSel);
+
+    for (const item of group.items) {
+      if (item && Array.isArray(item.items)) {
+        wrap.appendChild(groupEditor(item, depth + 1));
+      } else {
+        wrap.appendChild(fieldRow(item, group, () => { /* value edits update in place */ }));
+      }
+    }
+
+    if (depth < 4) {
+      const addRule = document.createElement("button");
+      addRule.type = "button";
+      addRule.className = "cl-add-rule";
+      addRule.textContent = "Add rule";
+      addRule.addEventListener("click", () => {
+        const p = catalog.props[0];
+        const f = p ? p.f : "handle";
+        const op = p && p.ops.length ? p.ops[0].op : "contains";
+        group.items.push({ f, op, value: f === "rep" ? "50" : "" });
+        render();
+      });
+      wrap.appendChild(addRule);
+    }
+    return wrap;
+  }
+
+  function crossViewEditor(list) {
+    const wrap = document.createElement("div");
+    wrap.className = "cl-cross";
+
+    const label = document.createElement("span");
+    label.className = "cl-label";
+    label.textContent = "Players";
+    wrap.appendChild(label);
+
+    const modeSel = document.createElement("select");
+    modeSel.className = "cl-cross-mode";
+    for (const m of [["off", "any"], ["in", "on"], ["notIn", "NOT on"]]) {
+      const opt = document.createElement("option");
+      opt.value = m[0];
+      opt.textContent = m[1];
+      modeSel.appendChild(opt);
+    }
+    modeSel.value = list.crossView && list.crossView.mode ? list.crossView.mode : "off";
+    modeSel.addEventListener("change", () => {
+      list.crossView = list.crossView || { mode: "off", target: "" };
+      list.crossView.mode = modeSel.value;
+      render();
+    });
+    wrap.appendChild(modeSel);
+
+    const targetSel = document.createElement("select");
+    targetSel.className = "cl-cross-target";
+    const allOpt = document.createElement("option");
+    allOpt.value = "*";
+    allOpt.textContent = "all other lists";
+    targetSel.appendChild(allOpt);
+    for (const o of otherLists(list.id)) {
+      const opt = document.createElement("option");
+      opt.value = o.id;
+      opt.textContent = o.name || o.id;
+      targetSel.appendChild(opt);
+    }
+    targetSel.value = list.crossView && list.crossView.target ? list.crossView.target : "*";
+    targetSel.disabled = modeSel.value === "off";
+    targetSel.addEventListener("change", () => {
+      list.crossView = list.crossView || { mode: "off", target: "" };
+      list.crossView.target = targetSel.value;
+    });
+    wrap.appendChild(targetSel);
+
+    const note = document.createElement("span");
+    note.className = "cl-note";
+    note.textContent = modeSel.value === "off"
+      ? ""
+      : "compared against the other lists' own rules (cycle-safe)";
+    wrap.appendChild(note);
+    return wrap;
+  }
+
+  function selectedList() {
+    return book.lists.find((v) => v && v.id === selectedId) || null;
+  }
+
+  function formEditor(list) {
+    const wrap = document.createElement("div");
+    wrap.className = "cl-form";
+
+    // Name
+    const nameRow = document.createElement("div");
+    nameRow.className = "cl-row";
+    const nameLabel = document.createElement("span");
+    nameLabel.className = "cl-label";
+    nameLabel.textContent = "Name";
+    nameRow.appendChild(nameLabel);
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "cl-name";
+    nameInput.value = String(list.name == null ? "" : list.name);
+    nameInput.addEventListener("input", () => { list.name = nameInput.value; });
+    nameRow.appendChild(nameInput);
+    wrap.appendChild(nameRow);
+
+    // Show in overlay
+    const showRow = document.createElement("label");
+    showRow.className = "cl-row";
+    const showBox = document.createElement("input");
+    showBox.type = "checkbox";
+    showBox.checked = list.show === true;
+    showBox.addEventListener("change", () => { list.show = showBox.checked; render(); });
+    showRow.appendChild(showBox);
+    const showText = document.createElement("span");
+    showText.textContent = " Show this list in the overlay";
+    showRow.appendChild(showText);
+    wrap.appendChild(showRow);
+
+    // Per-list observed-name fall-off time
+    const fallOffRow = document.createElement("div");
+    fallOffRow.className = "cl-row";
+    const fallOffLabelEl = document.createElement("span");
+    fallOffLabelEl.className = "cl-label";
+    fallOffLabelEl.textContent = "Observed name fall-off";
+    fallOffRow.appendChild(fallOffLabelEl);
+    fallOffRow.appendChild(makeFallOffSelect(
+      "cl-falloff",
+      list.fallOffMinutes || book.defaultFallOffMinutes || 10,
+      (mins) => { list.fallOffMinutes = mins; }
+    ));
+    wrap.appendChild(fallOffRow);
+
+    // Filters
+    const fHead = document.createElement("h3");
+    fHead.textContent = "Filters";
+    wrap.appendChild(fHead);
+    wrap.appendChild(groupEditor(list.filters, 0));
+
+    // Cross-view rule
+    const cHead = document.createElement("h3");
+    cHead.textContent = "Include / exclude by other lists";
+    wrap.appendChild(cHead);
+    wrap.appendChild(crossViewEditor(list));
+
+    // Fields shown on each row
+    const fieldsHead = document.createElement("h3");
+    fieldsHead.textContent = "Shown on each row";
+    wrap.appendChild(fieldsHead);
+    const fieldList = document.createElement("ul");
+    fieldList.className = "cl-fields";
+    for (const f of catalog.props) {
+      const li = document.createElement("li");
+      li.className = "cl-field-item";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = Array.isArray(list.fields) && list.fields.indexOf(f.f) !== -1;
+      box.addEventListener("change", () => {
+        const next = Array.isArray(list.fields) ? list.fields.slice() : [];
+        const i = next.indexOf(f.f);
+        if (box.checked && i === -1) next.push(f.f);
+        if (!box.checked && i !== -1) next.splice(i, 1);
+        list.fields = next;
+      });
+      li.appendChild(box);
+      const lab = document.createElement("span");
+      lab.textContent = f.label;
+      li.appendChild(lab);
+      fieldList.appendChild(li);
+    }
+    wrap.appendChild(fieldList);
+
+    return wrap;
+  }
+
+  function render() {
+    if (!bookEl) return;
+    bookEl.innerHTML = "";
+
+    // Global overlay layout & default fall-off controls for all filter lists.
+    const globalBar = document.createElement("div");
+    globalBar.className = "cl-global-options";
+
+    const layoutRow = document.createElement("div");
+    layoutRow.className = "cl-row";
+    const layoutLab = document.createElement("span");
+    layoutLab.className = "cl-label";
+    layoutLab.textContent = "Overlay widget mode";
+    layoutRow.appendChild(layoutLab);
+    const layoutSel = document.createElement("select");
+    layoutSel.className = "cl-overlay-layout";
+    const optPer = document.createElement("option");
+    optPer.value = "per-list";
+    optPer.textContent = "One widget per filter list";
+    layoutSel.appendChild(optPer);
+    const optComb = document.createElement("option");
+    optComb.value = "combined";
+    optComb.textContent = "One combined widget (all filter lists)";
+    layoutSel.appendChild(optComb);
+    layoutSel.value = book.overlayLayout === "combined" ? "combined" : "per-list";
+    layoutSel.addEventListener("change", () => {
+      book.overlayLayout = layoutSel.value === "combined" ? "combined" : "per-list";
+    });
+    layoutRow.appendChild(layoutSel);
+    globalBar.appendChild(layoutRow);
+
+    const defFallRow = document.createElement("div");
+    defFallRow.className = "cl-row";
+    const defFallLab = document.createElement("span");
+    defFallLab.className = "cl-label";
+    defFallLab.textContent = "Default fall-off (new lists)";
+    defFallRow.appendChild(defFallLab);
+    defFallRow.appendChild(makeFallOffSelect(
+      "cl-default-falloff",
+      book.defaultFallOffMinutes || 10,
+      (mins) => { book.defaultFallOffMinutes = mins; }
+    ));
+    globalBar.appendChild(defFallRow);
+    bookEl.appendChild(globalBar);
+
+    // The list picker (one row per saved list).
+    if (!book.lists.length) {
+      const empty = document.createElement("p");
+      empty.className = "cl-empty";
+      empty.textContent = "No saved lists yet. Add one to start.";
+      bookEl.appendChild(empty);
+    }
+    for (const v of book.lists) {
+      if (!v) continue;
+      const row = document.createElement("div");
+      row.className = "cl-item" + (v.id === selectedId ? " cl-item-selected" : "");
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "cl-pick";
+      pick.textContent = String(v.name == null ? v.id : v.name);
+      pick.addEventListener("click", () => selectList(v.id));
+      row.appendChild(pick);
+      const shown = document.createElement("span");
+      shown.className = "cl-shown";
+      shown.textContent = v.show === true ? "shown" : "hidden";
+      row.appendChild(shown);
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "cl-remove";
+      del.textContent = "Delete";
+      del.addEventListener("click", () => removeList(v.id));
+      row.appendChild(del);
+      bookEl.appendChild(row);
+    }
+
+    // The selected list's form.
+    const list = selectedList();
+    if (list) {
+      const formWrap = document.createElement("div");
+      formWrap.className = "cl-form-wrap";
+      formWrap.appendChild(formEditor(list));
+      bookEl.appendChild(formWrap);
+    }
+  }
+
+  function applyBook() {
+    // Send the whole book; the main process normalizes it (an invalid set
+    // is rejected as a unit), persists it, rebuilds the rows and pushes.
+    api.set(book).then((payload) => {
+      if (!payload || typeof payload !== "object") throw new Error("bad payload");
+      showError(null);
+      // Re-read the normalized book from the payload so the editor shows
+      // exactly what was saved (ids, names, cross-view targets).
+      // The payload carries the overlay shape; the book shape lives in the
+      // main process, so keep the local book and just clear the error.
+      render();
+    }, (err) => {
+      showError("Could not save the lists: " + String((err && err.message) || err));
+    });
+  }
+
+  function init() {
+    Promise.all([
+      api.book ? api.book() : Promise.resolve({ lists: [], selected: "" }),
+      api.catalog ? api.catalog() : Promise.resolve({ props: [] }),
+    ]).then(([savedBook, cat]) => {
+      catalog = cat && Array.isArray(cat.props) ? cat : { props: [] };
+      // Load the full saved book (every list, with its filter rules and
+      // cross-view rule) for editing. The overlay payload (contact-lists:
+      // get) is the display shape and is never used to rebuild the book.
+      book = savedBook && Array.isArray(savedBook.lists)
+        ? {
+            lists: savedBook.lists.map((v) => ({ ...v })),
+            selected: String(savedBook.selected || ""),
+            overlayLayout: savedBook.overlayLayout === "combined" ? "combined" : "per-list",
+            defaultFallOffMinutes: Number(savedBook.defaultFallOffMinutes) || 10,
+          }
+        : { lists: [], selected: "", overlayLayout: "per-list", defaultFallOffMinutes: 10 };
+      selectedId = book.lists.length ? book.lists[0].id : "";
+      render();
+    }, (err) => {
+      showError("Could not load the lists: " + String((err && err.message) || err));
+    });
+
+    if (addBtn) addBtn.addEventListener("click", addList);
+    if (saveBtn) saveBtn.addEventListener("click", applyBook);
+    if (refreshBtn) refreshBtn.addEventListener("click", () => {
+      api.refresh().then(() => showError(null), (err) => {
+        showError("Could not refresh the lists: " + String((err && err.message) || err));
+      });
+    });
+  }
+
+  init();
+})();

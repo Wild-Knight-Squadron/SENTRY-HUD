@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/*
+ * Control/settings window script for SENTRY-HUD.
+ *
+ * Manages:
+ * - Top-level tabbed options navigation
+ * - Overlay status, interact-mode toggle, and Wayland fallback notice
+ * - Name reader enable/disable toggle and status/notice display
+ * - Tabbed Observed Players readout following saved filter lists
+ * - Account sign-in section (NAVCOM-ID and SENTRY-API key)
+ * - GitHub Releases update checker
+ */
+"use strict";
+
+(function () {
+  let statusEl = null;
+  let noticeEl = null;
+  let readerToggleEl = null;
+  let currentReaderEnabled = false;
+  let activeObservedTabId = "all";
+  let lastObservedPayload = null;
+  let latestUpdateUrl = "";
+
+  function initTabs() {
+    if (typeof document.querySelectorAll !== "function") return;
+    const buttons = Array.from(document.querySelectorAll(".tab-btn[data-tab]"));
+    const panels = Array.from(document.querySelectorAll(".tab-panel[data-tab-panel]"));
+    if (!buttons.length || !panels.length) return;
+
+    function activate(tabId) {
+      for (const b of buttons) {
+        const active = b.getAttribute("data-tab") === tabId;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+      }
+      for (const p of panels) {
+        p.hidden = p.getAttribute("data-tab-panel") !== tabId;
+      }
+    }
+
+    for (const b of buttons) {
+      b.addEventListener("click", () => {
+        const id = b.getAttribute("data-tab");
+        if (id) activate(id);
+      });
+    }
+  }
+
+  function applyModeDisplay(mode) {
+    const isInteract = String(mode || "") === "interact";
+    const badge = document.getElementById("header-mode-badge");
+    const modeBtn = document.getElementById("mode-toggle");
+    if (badge) {
+      badge.textContent = isInteract ? "Interact mode" : "Play mode";
+      if (badge.classList && typeof badge.classList.toggle === "function") {
+        badge.classList.toggle("badge-interact", isInteract);
+      }
+    }
+    if (modeBtn) {
+      modeBtn.textContent = isInteract ? "Exit interact mode" : "Enter interact mode";
+    }
+  }
+
+  function applyOverlayStatus(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    const statusLine = document.getElementById("overlay-status-text");
+    const waylandNote = document.getElementById("wayland-note");
+    const keepCheck = document.getElementById("overlay-keep-visible");
+    const verBadge = document.getElementById("header-version-badge");
+    if (verBadge && p.version) verBadge.textContent = "v" + String(p.version);
+    if (waylandNote) {
+      if (p.shortcutStatus && p.shortcutStatus.detail) {
+        waylandNote.textContent = p.shortcutStatus.detail;
+        waylandNote.hidden = !p.isWayland && p.shortcutStatus.active;
+      } else {
+        waylandNote.hidden = !p.isWayland;
+      }
+    }
+    if (keepCheck) keepCheck.checked = Boolean(p.keepOverlayVisible);
+    if (p.mode) applyModeDisplay(p.mode);
+    if (statusLine) {
+      let gameTxt = "Star Citizen not detected.";
+      if (p.gameFound) {
+        gameTxt = p.detectedVia === "proc-wayland"
+          ? "Star Citizen detected (Wayland display attach)."
+          : "Star Citizen window detected.";
+      }
+      const visTxt = p.overlayVisible ? "Overlay visible." : "Overlay hidden.";
+      statusLine.textContent = gameTxt + " " + visTxt;
+    }
+  }
+
+  function formatTime(ts) {
+    if (!Number.isFinite(Number(ts)) || Number(ts) <= 0) return "";
+    try {
+      return new Date(Number(ts)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    } catch {
+      return "";
+    }
+  }
+
+  function renderObservedPlayers(payload) {
+    lastObservedPayload = payload && typeof payload === "object" ? payload : { totalObserved: 0, tabs: [] };
+    const tabsEl = document.getElementById("observed-tabs");
+    const bodyEl = document.getElementById("observed-body");
+    const noteEl = document.getElementById("observed-note");
+    const badgeEl = document.getElementById("observed-count-badge");
+    const tabs = Array.isArray(lastObservedPayload.tabs) ? lastObservedPayload.tabs : [];
+    const total = Number(lastObservedPayload.totalObserved) || 0;
+
+    if (badgeEl) badgeEl.textContent = String(total);
+    if (!tabsEl || !bodyEl) return;
+
+    if (!tabs.some((t) => t.id === activeObservedTabId)) {
+      activeObservedTabId = tabs.length ? tabs[0].id : "all";
+    }
+
+    tabsEl.textContent = "";
+    for (const tab of tabs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "subtab-btn" + (tab.id === activeObservedTabId ? " is-active" : "");
+      btn.textContent = tab.name + " (" + String(tab.total || 0) + ")";
+      btn.addEventListener("click", () => {
+        activeObservedTabId = tab.id;
+        renderObservedPlayers(lastObservedPayload);
+      });
+      tabsEl.appendChild(btn);
+    }
+
+    const activeTab = tabs.find((t) => t.id === activeObservedTabId) || tabs[0] || null;
+    if (noteEl) {
+      if (activeTab && activeTab.repUnavailable) {
+        noteEl.textContent = "Reputation data is not available yet for observed players; other filters still apply.";
+        noteEl.hidden = false;
+      } else {
+        noteEl.textContent = "";
+        noteEl.hidden = true;
+      }
+    }
+
+    bodyEl.textContent = "";
+    if (!activeTab || !Array.isArray(activeTab.rows) || activeTab.rows.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "observed-empty";
+      empty.textContent = total === 0
+        ? "No player names observed yet. Start Star Citizen with the name reader enabled to populate this readout."
+        : "No observed players match this filter list yet.";
+      bodyEl.appendChild(empty);
+      return;
+    }
+
+    const table = document.createElement("table");
+    table.className = "observed-table";
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    for (const col of ["Player", "Org", "Rep", "Tags", "Last Seen"]) {
+      const th = document.createElement("th");
+      th.textContent = col;
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const row of activeTab.rows) {
+      const tr = document.createElement("tr");
+
+      const tdHandle = document.createElement("td");
+      tdHandle.textContent = row.handle || row.id || "";
+      tr.appendChild(tdHandle);
+
+      const tdOrg = document.createElement("td");
+      tdOrg.textContent = row.org || (row.lookupState === "looking" ? "Looking up..." : "-");
+      tr.appendChild(tdOrg);
+
+      const tdRep = document.createElement("td");
+      tdRep.textContent = row.rep !== null && row.rep !== undefined && Number.isFinite(Number(row.rep))
+        ? String(row.rep)
+        : "-";
+      tr.appendChild(tdRep);
+
+      const tdTags = document.createElement("td");
+      const allTags = []
+        .concat(Array.isArray(row.conduct) ? row.conduct : [])
+        .concat(Array.isArray(row.playstyle) ? row.playstyle : []);
+      if (allTags.length) {
+        for (const t of allTags) {
+          const span = document.createElement("span");
+          span.className = "observed-tag";
+          span.textContent = String(t);
+          tdTags.appendChild(span);
+        }
+      } else {
+        tdTags.textContent = "-";
+      }
+      tr.appendChild(tdTags);
+
+      const tdSeen = document.createElement("td");
+      tdSeen.textContent = formatTime(row.lastSeenAt) || "-";
+      tr.appendChild(tdSeen);
+
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    bodyEl.appendChild(table);
+  }
+
+  function wireObserved() {
+    const bridge = window.sentryHudObserved;
+    if (!bridge) return;
+    if (typeof bridge.onUpdate === "function") {
+      bridge.onUpdate((payload) => renderObservedPlayers(payload));
+    }
+    if (typeof bridge.get === "function") {
+      Promise.resolve(bridge.get()).then(renderObservedPlayers).catch(() => {});
+    }
+    const refreshBtn = document.getElementById("observed-refresh");
+    if (refreshBtn && typeof refreshBtn.addEventListener === "function") {
+      refreshBtn.addEventListener("click", () => {
+        if (typeof bridge.refresh === "function") {
+          Promise.resolve(bridge.refresh()).then(renderObservedPlayers).catch(() => {});
+        }
+      });
+    }
+    const clearBtn = document.getElementById("observed-clear");
+    if (clearBtn && typeof clearBtn.addEventListener === "function") {
+      clearBtn.addEventListener("click", () => {
+        if (typeof bridge.clear === "function") {
+          Promise.resolve(bridge.clear()).then(renderObservedPlayers).catch(() => {});
+        }
+      });
+    }
+  }
+
+  function wireUpdates() {
+    const bridge = window.sentryHudUpdates;
+    const checkBtn = document.getElementById("update-check-btn");
+    const openBtn = document.getElementById("update-open-btn");
+    const statusText = document.getElementById("update-status");
+    if (!bridge || !checkBtn) return;
+
+    checkBtn.addEventListener("click", () => {
+      checkBtn.disabled = true;
+      if (statusText) statusText.textContent = "Checking for updates...";
+      Promise.resolve(bridge.check())
+        .then((res) => {
+          checkBtn.disabled = false;
+          const r = res && typeof res === "object" ? res : {};
+          if (statusText) statusText.textContent = r.message || "Update check finished.";
+          latestUpdateUrl = r.updateAvailable && r.releaseUrl ? String(r.releaseUrl) : "";
+          if (openBtn) openBtn.hidden = !latestUpdateUrl;
+        })
+        .catch(() => {
+          checkBtn.disabled = false;
+          if (statusText) statusText.textContent = "Could not check for updates.";
+          latestUpdateUrl = "";
+          if (openBtn) openBtn.hidden = true;
+        });
+    });
+
+    if (openBtn) {
+      openBtn.addEventListener("click", () => {
+        if (latestUpdateUrl && typeof bridge.openRelease === "function") {
+          Promise.resolve(bridge.openRelease(latestUpdateUrl)).catch(() => {});
+        }
+      });
+    }
+  }
+
+  function wire() {
+    statusEl = document.getElementById("reader-status");
+    noticeEl = document.getElementById("reader-notice");
+    readerToggleEl = document.getElementById("reader-toggle");
+    const modeBtnEarly = document.getElementById("mode-toggle");
+    if (!statusEl && !noticeEl && !modeBtnEarly) return false;
+
+    initTabs();
+
+    if (window.sentryHud) {
+      if (typeof window.sentryHud.onReaderState === "function") {
+        window.sentryHud.onReaderState(applyReaderState);
+      }
+      if (typeof window.sentryHud.getReaderState === "function") {
+        Promise.resolve(window.sentryHud.getReaderState())
+          .then(applyReaderState)
+          .catch(() => { /* leave unknown until the main process answers */ });
+      }
+      if (readerToggleEl && typeof readerToggleEl.addEventListener === "function" && typeof window.sentryHud.setReaderEnabled === "function") {
+        readerToggleEl.addEventListener("click", () => {
+          Promise.resolve(window.sentryHud.setReaderEnabled(!currentReaderEnabled))
+            .then(applyReaderState)
+            .catch(() => {});
+        });
+      }
+      if (typeof window.sentryHud.onMode === "function") {
+        window.sentryHud.onMode(applyModeDisplay);
+      }
+      if (typeof window.sentryHud.onOverlayStatus === "function") {
+        window.sentryHud.onOverlayStatus(applyOverlayStatus);
+      }
+      if (typeof window.sentryHud.getOverlayStatus === "function") {
+        Promise.resolve(window.sentryHud.getOverlayStatus())
+          .then(applyOverlayStatus)
+          .catch(() => {});
+      }
+      const modeBtn = document.getElementById("mode-toggle");
+      if (modeBtn && typeof modeBtn.addEventListener === "function" && typeof window.sentryHud.setMode === "function") {
+        modeBtn.addEventListener("click", () => {
+          Promise.resolve(window.sentryHud.setMode("toggle"))
+            .then((res) => { if (res && res.mode) applyModeDisplay(res.mode); })
+            .catch(() => { /* the main process owns the mode */ });
+        });
+      }
+      const keepCheck = document.getElementById("overlay-keep-visible");
+      if (keepCheck && typeof keepCheck.addEventListener === "function" && typeof window.sentryHud.setKeepOverlayVisible === "function") {
+        keepCheck.addEventListener("change", () => {
+          Promise.resolve(window.sentryHud.setKeepOverlayVisible(Boolean(keepCheck.checked)))
+            .then(applyOverlayStatus)
+            .catch(() => {});
+        });
+      }
+    }
+
+    wireObserved();
+    wireUpdates();
+    wireAccount();
+    return true;
+  }
+
+  let accountWired = false;
+  function tryWireAccount() {
+    if (accountWired) return;
+    if (wireAccount()) accountWired = true;
+  }
+
+  if (!wire()) {
+    if (typeof document.addEventListener === "function") {
+      document.addEventListener("DOMContentLoaded", () => { wire(); tryWireAccount(); }, { once: true });
+    }
+  } else {
+    accountWired = Boolean(document.getElementById("account-status") && window.sentryHudAccount && window.SentryHudAuth);
+    if (!accountWired && typeof document.addEventListener === "function") {
+      document.addEventListener("DOMContentLoaded", tryWireAccount, { once: true });
+    }
+  }
+
+  function wireAccount() {
+    const statusText = document.getElementById("account-status");
+    const bridge = window.sentryHudAccount;
+    const auth = window.SentryHudAuth;
+    if (!statusText || !bridge || !auth) return false;
+    const navcomBtn = document.getElementById("account-navcom");
+    const signOutBtn = document.getElementById("account-signout");
+    const cancelBtn = document.getElementById("account-cancel");
+    const apiKeyInput = document.getElementById("account-api-key");
+    const apiKeyBtn = document.getElementById("account-api-key-go");
+    const deviceRow = document.getElementById("account-device");
+    const deviceCode = document.getElementById("account-device-code");
+    const deviceUrlRow = document.getElementById("account-device-url");
+    const deviceUrlText = document.getElementById("account-device-url-text");
+    const errEl = document.getElementById("account-error");
+
+    let busy = false;
+
+    function showError(message) {
+      if (!errEl) return;
+      const text = String(message || "");
+      errEl.textContent = text;
+      errEl.hidden = text === "";
+    }
+
+    function setBusy(on) {
+      busy = Boolean(on);
+      if (navcomBtn) navcomBtn.disabled = busy;
+      if (apiKeyBtn) apiKeyBtn.disabled = busy;
+      if (apiKeyInput) apiKeyInput.disabled = busy;
+      if (cancelBtn) cancelBtn.hidden = !busy;
+    }
+
+    function applyAccount(payload) {
+      const a = auth.normalizeAccount(payload);
+      statusText.textContent = auth.statusText(a);
+      const vis = auth.methodVisibility(a);
+      if (navcomBtn) navcomBtn.hidden = !vis.navcom;
+      if (apiKeyBtn) apiKeyBtn.hidden = !vis.apiKey;
+      if (apiKeyInput) apiKeyInput.hidden = !vis.apiKey;
+      if (signOutBtn) signOutBtn.hidden = !vis.signOut;
+    }
+
+    function applyDeviceSignIn(payload) {
+      const p = payload && typeof payload === "object" ? payload : {};
+      const code = typeof p.userCode === "string" ? p.userCode : "";
+      const url = typeof p.verificationDisplay === "string" ? p.verificationDisplay : "";
+      if (busy && code && url) {
+        if (deviceCode) deviceCode.textContent = code;
+        if (deviceUrlText) deviceUrlText.textContent = url;
+        if (deviceRow) deviceRow.hidden = false;
+        if (deviceUrlRow) deviceUrlRow.hidden = false;
+      } else {
+        if (deviceCode) deviceCode.textContent = "";
+        if (deviceUrlText) deviceUrlText.textContent = "";
+        if (deviceRow) deviceRow.hidden = true;
+        if (deviceUrlRow) deviceUrlRow.hidden = true;
+      }
+    }
+
+    function finishSignIn(result) {
+      setBusy(false);
+      applyDeviceSignIn(null);
+      showError(result && result.error ? result.error : "");
+      applyAccount(result && result.account ? result.account : { signedIn: false });
+    }
+
+    if (typeof bridge.onAccount === "function") {
+      bridge.onAccount((payload) => { applyAccount(payload); });
+    }
+    if (typeof bridge.onDeviceSignIn === "function") {
+      bridge.onDeviceSignIn((payload) => { applyDeviceSignIn(payload); });
+    }
+    Promise.resolve(bridge.status()).then(applyAccount).catch(() => { applyAccount({ signedIn: false }); });
+
+    if (navcomBtn && typeof navcomBtn.addEventListener === "function") {
+      navcomBtn.addEventListener("click", () => {
+        if (busy) return;
+        setBusy(true);
+        showError("");
+        applyAccount({ signedIn: false, method: "none" });
+        Promise.resolve(bridge.signInNavcom())
+          .then(finishSignIn)
+          .catch(() => finishSignIn({ error: "Sign-in could not start. Try again.", account: { signedIn: false } }));
+      });
+    }
+
+    if (apiKeyBtn && typeof apiKeyBtn.addEventListener === "function") {
+      apiKeyBtn.addEventListener("click", () => {
+        if (busy) return;
+        const key = apiKeyInput && typeof apiKeyInput.value === "string" ? apiKeyInput.value.trim() : "";
+        if (!auth.validApiKey(key)) {
+          showError("Enter a valid SENTRY-API key.");
+          return;
+        }
+        showError("");
+        setBusy(true);
+        applyAccount({ signedIn: false, method: "none" });
+        Promise.resolve(bridge.signInApiKey(key))
+          .then((result) => {
+            if (apiKeyInput) apiKeyInput.value = "";
+            finishSignIn(result);
+          })
+          .catch(() => {
+            if (apiKeyInput) apiKeyInput.value = "";
+            finishSignIn({ error: "Key check could not run. Try again.", account: { signedIn: false } });
+          });
+      });
+    }
+
+    if (signOutBtn && typeof signOutBtn.addEventListener === "function") {
+      signOutBtn.addEventListener("click", () => {
+        if (busy) return;
+        Promise.resolve(bridge.signOut())
+          .then((result) => { showError(""); applyAccount(result && result.account ? result.account : { signedIn: false }); })
+          .catch(() => applyAccount({ signedIn: false }));
+      });
+    }
+
+    if (cancelBtn && typeof cancelBtn.addEventListener === "function") {
+      cancelBtn.addEventListener("click", () => {
+        Promise.resolve(bridge.cancelSignIn()).catch(() => {});
+      });
+    }
+
+    return true;
+  }
+
+  const STATE_TEXT = {
+    idle: "Reader off.",
+    waiting: "Waiting for the Star Citizen window (reading paused).",
+    capturing: "Reading player names from the Star Citizen window.",
+    "fullscreen-blocked": "Star Citizen is in exclusive fullscreen.",
+    error: "Reader error; reading paused.",
+  };
+
+  function applyReaderState(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    const state = String(p.state || "");
+    const notice = typeof p.notice === "string" ? p.notice : "";
+    if (typeof p.readerEnabled === "boolean") {
+      currentReaderEnabled = p.readerEnabled;
+    } else if (state) {
+      currentReaderEnabled = state !== "idle";
+    }
+    if (readerToggleEl) {
+      readerToggleEl.textContent = currentReaderEnabled ? "Turn name reader off" : "Turn name reader on";
+    }
+    if (statusEl) {
+      statusEl.textContent = STATE_TEXT[state] || "Reader state unknown.";
+    }
+    const retryBtn = document.getElementById("reader-retry");
+    if (retryBtn) retryBtn.hidden = !Boolean(p.canRetryCapture);
+    if (noticeEl) {
+      const show = notice !== "" && (state === "fullscreen-blocked" || state === "waiting" || state === "error");
+      noticeEl.textContent = show ? notice : "";
+      noticeEl.hidden = !show;
+    }
+  }
+})();
