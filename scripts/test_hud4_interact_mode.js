@@ -13,8 +13,9 @@
  * - Esc and Done leave interact mode (overlay.js calls the preload exit
  *   action; the preload bridge exposes it),
  * - interact-mode visuals: the overlay renderer shows the grid/badge/Done
- *   only in interact mode and renders with the mode (sample widgets in
- *   interact mode, never in play mode - drop-in module).
+ *   only in interact mode and renders with the mode (the sample widgets
+ *   were removed, SENTRY-HUD-Source#15; both modes draw only the payload
+ *   tags - drop-in module).
  * - HUD-4 correction (widget dragging): moving a widget in interact mode
  *   reports the position to the main process (which validates, stores and
  *   persists it), the position is kept across repaints and app restarts
@@ -273,7 +274,7 @@ const root = path.join(__dirname, "..");
   assert.strictEqual(rendered && rendered.mode, "play");
 
   // The main process sends interact mode: chrome appears, render carries
-  // the mode (the module draws the sample widgets in interact mode).
+  // the mode (the sample widgets were removed, SENTRY-HUD-Source#15).
   modeHandler("interact");
   assert.strictEqual(grid.hidden, false);
   assert.strictEqual(badge.hidden, false);
@@ -488,10 +489,10 @@ const root = path.join(__dirname, "..");
     }, { width: 1000, height: 600 }, {
       onTag: (node, entry) => { seen.push({ id: entry.tag.id, draggable: layer.innerHTML.indexOf('data-id="' + entry.tag.id + '"') !== -1 }); },
     });
-    assert.strictEqual(n, 3); // payload + two samples
-    assert.strictEqual(seen.length, 3, "onTag must fire once per drawn tag");
+    assert.strictEqual(n, 1); // the payload tag only (samples removed, SENTRY-HUD-Source#15)
+    assert.strictEqual(seen.length, 1, "onTag must fire once per drawn tag");
     const draggableCount = (layer.innerHTML.match(/data-draggable="1"/g) || []).length;
-    assert.strictEqual(draggableCount, 3, "every interact-mode tag must be draggable");
+    assert.strictEqual(draggableCount, 1, "every interact-mode tag must be draggable");
     console.log("interact-mode draggable marks: ok");
   }
 
@@ -545,7 +546,7 @@ const root = path.join(__dirname, "..");
     // The markup itself must NOT carry a style attribute anywhere (CSP).
     assert.ok(layer.innerHTML.indexOf("style=") === -1, "the module must not emit inline style attributes (style-src 'self' refuses them)");
     // Every drawn tag got its placed box applied through the CSSOM.
-    assert.strictEqual(applied.length, 3, "the applier must run once per drawn tag");
+    assert.strictEqual(applied.length, 1, "the applier must run once per drawn tag (payload only, samples removed)");
     assert.ok(applied.every((a) => a.ok === true));
     // The override tag (t1) is placed at the override point: with the
     // right anchor the name sits left of x=100, so the applied left must
