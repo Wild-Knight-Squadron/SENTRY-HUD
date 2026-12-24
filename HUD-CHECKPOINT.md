@@ -3,7 +3,51 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-## Current ticket: SENTRY-HUD-Source#19 (restart case: overlay visible again after Star Citizen fully exits and restarts)
+## Current ticket: SENTRY-HUD-Source#21 (Wayland screen-share dialog never opens; name reader captures zero frames, v0.1.4)
+
+- GitHub issue: SENTRY-HUD-Source#21 ([HUD] Wayland screen-share dialog
+  never opens on launch or reader toggle; name reader captures zero
+  frames; bug, p1; 5080>P40 routing, worked on the P40 lane per Joe's
+  Dec 23 note; do not merge/tag/publish a release).
+- Branch: overlay-dev/p40-hud-21-wayland-pipewire-capture
+- Base: origin/release/0.1.4-dev at a247857 (the 0.1.4-dev line that
+  contains the issue #16/#18/#19 code the issue's root cause cites;
+  the dispatch's fallback base hud-0.1.3-reader-tray at 4f8de50 does
+  NOT contain installWaylandDisplayMediaHandler/portal sentinel at all,
+  so the cited lines 1555/1584-1593 only exist on the 0.1.4-dev line).
+- Fix (main.js):
+  1. Linux startup enables the Chromium WebRTCPipeWireCapturer feature
+     switch before app.whenReady() (same switch as the sister overlay).
+  2. installWaylandDisplayMediaHandler() now hands Chromium a VALID
+     numeric DesktopMediaID placeholder (window:0:0) instead of the
+     internal portal sentinel "window:portal:0" (which fails
+     DesktopMediaID::Parse and made getDisplayMedia reject immediately,
+     so the portal dialog never opened). The sentinel stays the internal
+     main.js<->capture-host.js marker only.
+  3. reader:set-enabled toggled back ON now clears the capture-host
+     denial memory (new clearCaptureHostDenial helper) in addition to
+     waylandPromptBlocked, so a reader off/on always gets a clean prompt
+     attempt. stopCaptureStream routes through the same helper (and
+     still stops the kept-alive stream via __sentryStopCapture).
+  4. capture-host.js openPortalStream() logs a concise warning with the
+     error name + message when getDisplayMedia fails (no source data).
+- Issue #16 invariants preserved: one portal dialog (no getSources on
+  Wayland), no prompt loop after cancel/refusal, whole-desktop (monitor)
+  picks still rejected in capture-host.js, remembered pick unchanged.
+- Tests: new scripts/test_hud21_wayland_pipewire_capture.js (4 blocks:
+  feature switch on Linux before whenReady + not on other platforms;
+  display-media handler passes a numeric DesktopMediaID and never the
+  sentinel, system picker off, nothing installed outside Wayland;
+  reader off/on clears waylandPromptBlocked + __sentryClearDenial;
+  getDisplayMedia failure is logged with name+message). Proven red by
+  stashing the fix (first assertion fails on the unfixed code).
+- Suite: see the hand-in note on GitHub issue #21.
+- Next step: none on this host. NAVCOM-Manager reviews and runs the
+  live Wayland checks (the portal dialog actually opening is only
+  verifiable on a real KDE Plasma Wayland session).
+- UNVERIFIED: real KDE Plasma Wayland portal dialog, Windows.
+
+## Previous ticket: SENTRY-HUD-Source#19 (restart case: overlay visible again after Star Citizen fully exits and restarts)
 
 - GitHub issue: SENTRY-HUD-Source#19 ([HUD] Show the overlay again after
   Star Citizen fully exits and starts again; bug, p1; follow-up noted in

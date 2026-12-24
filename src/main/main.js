@@ -69,6 +69,17 @@ const publicSearchModule = require("./public-search");
 const pkg = require("../../package.json");
 const hudTray = require("./tray");
 
+// SENTRY-HUD-Source#21: window capture on Wayland goes through
+// xdg-desktop-portal + PipeWire. Without this Chromium feature switch
+// (Electron 31) the PipeWire / xdg-desktop-portal ScreenCast capturer
+// backend is never enabled, so the portal share dialog never opens and
+// the name reader captures zero frames. Same switch as the sister
+// SENTRY Overlay reader (SENTRY-Overlay-Source main.js), enabled before
+// app.whenReady().
+if (process.platform === "linux") {
+  try { app.commandLine.appendSwitch("enable-features", "WebRTCPipeWireCapturer"); } catch { /* ignore */ }
+}
+
 const FOLLOW_POLL_MS = 1500;
 const READER_POLL_MS = 1000;
 // The overlay window's title, as reported by wmctrl/xprop. The overlay is
@@ -1498,18 +1509,27 @@ const captureDeps = {
 function stopCaptureStream() {
   readerSourceId = null;
   captureStreamLive = false;
+  // SENTRY-HUD-Source#21: the capture host's denial memory is host-wide
+  // (its sentinel id is the same every attempt), so EVERY stop/retry
+  // re-arms the chooser here - not only the explicit stop/retry paths.
+  clearCaptureHostDenial();
   // HUD-13 review correction 5: stopping the stream does NOT clear the gone
   // proof. Only a fresh successful grab or a new approved stream (the
   // successful-grab path in readerCaptureRound) proves the window is back.
   // Clearing it here would let a leftover process with no game window show
   // the overlay again when the reader is turned off (the process-only row
   // would fall back to counting with no evidence).
+}
+
+// SENTRY-HUD-Source#21: clear the capture host's single-chooser denial
+// memory (issue #16) so the next attempt gets a clean chooser.
+function clearCaptureHostDenial() {
   if (captureHostWindow && !captureHostWindow.isDestroyed() && captureHostWindow.webContents) {
     try {
       captureHostWindow.webContents.executeJavaScript(
-        "window.__sentryStopCapture && window.__sentryStopCapture();" +
         // Issue #16: an explicit stop/retry re-arms the chooser: the denial
         // memory must not block the next explicit approval attempt.
+        "window.__sentryStopCapture && window.__sentryStopCapture();" +
         "window.__sentryClearDenial && window.__sentryClearDenial();", true
       ).catch(() => {});
     } catch { /* best effort */ }
@@ -1554,6 +1574,16 @@ function restoreRememberedWindow(sources) {
 // session.
 const WAYLAND_PORTAL_SOURCE_ID = "window:portal:0";
 
+// SENTRY-HUD-Source#21: the display-media handler must hand Chromium a
+// VALID numeric DesktopMediaID placeholder, not the portal sentinel above.
+// Chromium's DesktopMediaID::Parse() requires <type>:<int64>:<int64>;
+// "window:portal:0" fails to parse (TYPE_NONE) so getDisplayMedia rejects
+// immediately and the portal dialog never opens. "window:0:0" is the
+// window-only placeholder (the overlay's proven screen:0:0 alternative
+// keeps the no-whole-desktop rule in the capture host, which rejects
+// displaySurface === "monitor" picks).
+const WAYLAND_DISPLAY_MEDIA_PLACEHOLDER_ID = "window:0:0";
+
 // Issue #16 (v2): stop Chromium from opening its own picker for the
 // getDisplayMedia request (that would be a second dialog). It returns the
 // portal placeholder; the portal itself chooses the window in the single
@@ -1585,7 +1615,7 @@ function installWaylandDisplayMediaHandler() {
       ses.setDisplayMediaRequestHandler(
         (request, callback) => {
           try {
-            callback({ video: { id: WAYLAND_PORTAL_SOURCE_ID, name: "Window picked in share dialog" } });
+            callback({ video: { id: WAYLAND_DISPLAY_MEDIA_PLACEHOLDER_ID, name: "Window picked in share dialog" } });
           } catch { /* best effort */ }
         },
         { useSystemPicker: false },
@@ -1839,6 +1869,10 @@ ipcMain.handle("reader:set-enabled", (_event, enabled) => {
   waylandPromptBlocked = false;
   readerCaptureNotice = null;
   if (!readerEnabled) stopCaptureStream();
+  // SENTRY-HUD-Source#21: re-enabling the reader must always get a clean
+  // prompt attempt: clear any stale capture-host denial (the off path only
+  // clears it through stopCaptureStream when a host exists yet).
+  if (readerEnabled) clearCaptureHostDenial();
   const decision = applyReaderDecision();
   return { readerEnabled, state: decision.state, notice: decision.notice || readerCaptureNotice };
 });
