@@ -18,8 +18,9 @@
  * HUD-4 (ticket 1415): the payload carries mode ("play" | "interact"). In
  * interact mode the module shows the interact-mode chrome the host provides
  * (grid + "Interact mode" badge are host elements, toggled by the host
- * script) and draws the sample contacts widgets with made-up names so the
- * player can arrange them. Sample tags are never drawn in play mode.
+ * script). GitHub SENTRY-HUD-Source#15: the made-up sample contacts widgets
+ * were removed; arrangement uses the real contacts and filter-list widgets
+ * instead. Both modes draw only the payload tags.
  *
  * HUD-4 correction: widget dragging. render takes cfg.overrides ({ id ->
  * {x, y} }) applied per tag id BEFORE placement, so a position the player
@@ -52,13 +53,6 @@
   const TONES = ["good", "bad", "neutral"];
 
   const ANCHORS = ["top", "topLeft", "topRight", "left", "right", "bottom", "bottomLeft", "bottomRight"];
-
-  // HUD-4: sample contacts widgets drawn ONLY in interact mode, with
-  // made-up names (synthetic fixtures convention: SynthPilotA/B).
-  const SAMPLE_TAGS = [
-    { id: "sample-synthpilota", display: "SynthPilotA", x: 0.3, y: 0.35, tone: "good", lines: [{ text: "Sample widget", tone: "neutral" }] },
-    { id: "sample-synthpilotp", display: "SynthPilotB", x: 0.62, y: 0.55, tone: "neutral", lines: [{ text: "Drag to arrange", tone: "neutral" }] },
-  ];
 
   // The mode a payload renders in: "interact" only when explicitly set,
   // "play" for anything else (missing, junk).
@@ -358,8 +352,9 @@
     // drag hooks. cfg.applyPlacement defaults to the module's own
     // placeTagNode (CSSOM); the host may pass its own (stub DOM tests).
     // The module itself never moves a widget.
-    // payload.mode: "interact" draws the sample contacts widgets (made-up
-    // names) on top of the payload tags; play mode draws only the payload.
+    // payload.mode: both modes draw only the payload tags (the sample
+    // contacts widgets were removed, SENTRY-HUD-Source#15); interact mode
+    // adds the drag surface (draggable marks + hooks) on top.
     // cfg.overrides ({ id -> {x, y} }) replaces a tag's position before
     // placement (the player's arrangement); cfg.onTag(tagEl) and
     // cfg.onTagMove(tagEl, ev) are called for every drawn tag element at
@@ -373,9 +368,7 @@
       const sourceTags = (payload && Array.isArray(payload.tags) ? payload.tags : [])
         .map(normalizeTag)
         .filter(Boolean);
-      const tags = modeOf(payload) === "interact"
-        ? sourceTags.concat(SAMPLE_TAGS.map(normalizeTag).filter(Boolean))
-        : sourceTags;
+      const tags = sourceTags;
       const interact = modeOf(payload) === "interact";
       const opts = cfg && typeof cfg === "object" ? cfg : {};
       const overrides = opts.overrides && typeof opts.overrides === "object" ? opts.overrides : null;
@@ -437,7 +430,6 @@
     positionForTopLeft,
     placeTagNode,
     cssEscape,
-    SAMPLE_TAGS,
     TONES,
     ANCHORS,
   };

@@ -12,8 +12,9 @@ The host feeds the module one payload object per frame:
 ```
 {
   mode: "play" | "interact",        // optional, default "play";
-                                     // "interact" also draws the sample
-                                     // contacts widgets (made-up names)
+                                     // "interact" adds the drag surface
+                                     // (draggable marks + hooks) to the
+                                     // drawn tags
   tags: [                            // optional, default []
     {
       id: string,                    // stable key for the tag
@@ -78,11 +79,12 @@ the host can find it; in play mode elements are fully inert.
 - The layer and every tag element are `pointer-events: none` at all times
   in play mode; in interact mode the HOST decides whether the window takes
   the mouse (the module itself never enables interaction).
-- HUD-4: in interact mode the module draws the sample contacts widgets
-  (SynthPilotA / SynthPilotB) on top of the payload tags so the player can
-  arrange them; play mode draws only the payload. The interact-mode grid,
-  "Interact mode" badge and Done button are host elements, not part of the
-  module.
+- HUD-4: both modes draw only the payload tags. The made-up sample contacts
+  widgets (SynthPilotA / SynthPilotB) were removed (SENTRY-HUD-Source#15):
+  arrangement uses the real contacts and filter-list widgets instead. In
+  interact mode every drawn tag becomes a drag handle. The interact-mode
+  grid, "Interact mode" badge and Done button are host elements, not part
+  of the module.
 - HUD-4 correction: the module never moves a widget itself. It reports
   drawn tags (cfg.onTag) and applies the host's stored positions
   (cfg.overrides); dragging, persistence and the play-mode "no moving"

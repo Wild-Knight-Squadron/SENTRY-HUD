@@ -19,10 +19,11 @@
  * HUD-4: the mode arrives over hud:mode ("play" | "interact"). The main
  * process owns the mode (hotkey / Esc / Done all go through it); this
  * script only shows/hides the interact-mode chrome (grid, "Interact mode"
- * badge, Done button), passes the mode into every render (interact mode
- * draws the sample contacts widgets with made-up names) and asks the main
+ * badge, Done button), passes the mode into every render and asks the main
  * process to leave interact mode on Esc or Done. The renderer never flips
- * the window's click-through state itself.
+ * the window's click-through state itself. The sample contacts widgets
+ * were removed (SENTRY-HUD-Source#15); arrangement uses the real contacts
+ * and filter-list widgets.
  *
  * HUD-4 correction: widget dragging. The widget settings payload carries
  * the arranged positions book ({ id -> {x, y} }, 0..1 fractions); every

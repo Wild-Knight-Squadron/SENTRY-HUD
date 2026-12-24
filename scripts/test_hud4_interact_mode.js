@@ -384,11 +384,11 @@ const root = path.join(__dirname, "..");
   console.log("overlay.html: interact-mode chrome markup: ok");
 }
 
-// --- drop-in module: sample widgets only in interact mode ---
+// --- drop-in module: only the payload tags are drawn in either mode
+// (SENTRY-HUD-Source#15: the made-up sample widgets were removed) ---
 {
   const ui = require(path.join(root, "packages", "sentry-overlay-ui", "sentry-overlay-ui.js"));
   const live = [{ id: "t1", display: "SynthPilotA", x: 0.5, y: 0.25 }];
-  // Play mode: only the payload tags (no samples).
   assert.strictEqual(ui.modeOf({ mode: "play" }), "play");
   assert.strictEqual(ui.modeOf({}), "play");
   assert.strictEqual(ui.modeOf({ mode: "junk" }), "play");
@@ -398,15 +398,18 @@ const root = path.join(__dirname, "..");
   const host = { width: 1920, height: 1080 };
   const drawnPlay = inst.render(s1, { mode: "play", tags: live }, host);
   assert.strictEqual(drawnPlay, 1);
-  // Interact mode: payload tags + the two sample widgets (made-up names).
+  // Interact mode: the SAME payload tags only - no sample widgets on top.
   const s2 = { ownerDocument: { createElement: () => ({ innerHTML: "", parentNode: null, className: "", appendChild() {} }) }, appendChild() {} };
   const inst2 = ui.create();
   const drawnInteract = inst2.render(s2, { mode: "interact", tags: live }, host);
-  assert.strictEqual(drawnInteract, 3);
-  // The sample names are the synthetic fixture names.
-  const sampleNames = ui.SAMPLE_TAGS.map((t) => t.display);
-  assert.deepStrictEqual(sampleNames, ["SynthPilotA", "SynthPilotB"]);
-  console.log("sentry-overlay-ui.js: sample widgets by mode: ok");
+  assert.strictEqual(drawnInteract, 1, "interact mode must draw only the payload tags (no sample widgets)");
+  // The sample fixtures are gone from the module surface and its markup.
+  assert.strictEqual(ui.SAMPLE_TAGS, undefined, "SAMPLE_TAGS must no longer be exported");
+  const s3 = { ownerDocument: { createElement: () => ({ innerHTML: "", parentNode: null, className: "", appendChild() {} }) }, appendChild() {} };
+  const inst3 = ui.create();
+  inst3.render(s3, { mode: "interact", tags: [] }, host);
+  assert.ok(inst3, "an empty interact-mode render must not throw");
+  console.log("sentry-overlay-ui.js: payload-only draw in both modes: ok");
 }
 
 // --- HUD-4 correction: drop-in module drag surface (overrides, draggable
