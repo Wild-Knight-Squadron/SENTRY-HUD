@@ -82,6 +82,40 @@ run must read this file and continue from the "Next step" below, not restart.
 
 ## Work log
 
+### 2026-12-24 - HUD-13 review correction 3: follow poll reuses the reader capture, never probes (GitHub issue 13)
+
+- Review (5:04 AM CT Dec 24) failed correction 2: the liveness probe ran on
+  every follow poll (1.5 s) whenever detection fell back to the process-only
+  row (the normal KDE Wayland case), each probe calling getSources - and on
+  Wayland each getSources call opens a new ScreenCast portal session (#9
+  root cause 1). It also ignored the reader's cached source/stream and
+  waylandPromptBlocked, so it kept asking after a cancel, and ran while the
+  reader was off.
+- Fix: probeWindowLiveness REMOVED. The process-only row is judged by the
+  capture the reader already has: readerCaptureRound stamps gameWindowLiveAt
+  on a successful grab through the kept-alive stream (cached readerSourceId),
+  syncOverlay only READS that stamp (never getSources, never listCaptureSources,
+  never opens a capture). New captureStreamEnded flag: when the kept-alive
+  track ends (new one-way bridge: capture-host.js reports the ended track
+  once through capture-host-preload.js -> ipcMain hud:capture-stream-ended),
+  liveness clears, the reader round drops the cached source, and the poll
+  stops counting the row (no re-prompt). stopCaptureStream/stopReaderRounds
+  reset the flag. The stream-ended handler re-applies the visibility rule
+  immediately. syncOverlay is now synchronous per poll (no await chain).
+- Tests: test_hud10 block 6 rewritten (testFollowPollNeverProbes): source
+  gate (no probeWindowLiveness; syncOverlay code never calls getSources/
+  listCaptureSources/captureLib, comment-stripped), behavioral vm sandbox
+  driving the REAL syncOverlay + readerCaptureRound with a counted
+  getSources: (a) 5 repeated polls, no capture / cached source -> 0
+  getSources, 0 grabs, never shown; (b) running Wayland session (reader grab
+  stamps liveness) -> shown, 0 getSources; (c) track ended -> hidden, later
+  polls silent; (d) leftover process -> never shown, never prompts; (e)
+  game process exiting -> stamp cleared, hidden. Red-proven by stashing the
+  fix ("the follow poll must not probe" failed on the old code).
+- Suite: 24 passed, 1 failed (the pre-existing test_hud12 blank-frame
+  failure, reproduces on base 4f8de50). Head 600c3af pushed on
+  overlay-dev/p40-hud-13-overlay-visible-without-game.
+
 ### 2026-12-24 - HUD-13 review correction 2: window-liveness probe independent of the reader (GitHub issue 13)
 
 - Review (09:40 UTC Dec 24) failed the correction-1 hand-in: rejecting
