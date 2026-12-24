@@ -288,6 +288,34 @@ function createOverlayWindow() {
   return overlayWindow;
 }
 
+// GitHub issue #14: take keyboard focus for the overlay window on behalf of
+// its page. The in-page field focus alone is not enough when interact mode
+// was entered from the control window: some compositors (KDE Plasma Wayland
+// among them) keep keyboard focus with the window that was clicked, so the
+// control window keeps the keystrokes and typing never reaches the overlay.
+// Re-activating the overlay window after a short delay takes the keyboard
+// away from the control window and lets the in-page field receive typing.
+// The request is only honoured in interact mode (play mode stays
+// click-through and never takes the keyboard).
+function takeOverlayKeyboardNow() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  if (hudMode !== MODE_INTERACT) return;
+  try {
+    if (typeof overlayWindow.show === "function") overlayWindow.show();
+    if (typeof overlayWindow.focus === "function") overlayWindow.focus();
+    // Re-assert focusability: the window was created focusable:false and
+    // some paths (older compositors, the did-finish-load startup path) may
+    // not have re-applied it. Interact mode always takes the mouse anyway.
+    if (typeof overlayWindow.setFocusable === "function") overlayWindow.setFocusable(true);
+  } catch { /* platform optional */ }
+}
+
+function scheduleOverlayKeyboardFocus(delayMs) {
+  const delay = Number.isFinite(Number(delayMs)) ? Number(delayMs) : 250;
+  if (typeof setTimeout !== "function") { takeOverlayKeyboardNow(); return; }
+  setTimeout(() => { takeOverlayKeyboardNow(); }, delay);
+}
+
 function applyMode(mode) {
   hudMode = normalizeMode(mode);
   if (overlayWindow && !overlayWindow.isDestroyed()) {
@@ -2190,6 +2218,20 @@ ipcMain.handle("hud:set-mode", (_event, modeIn) => {
 });
 
 ipcMain.handle("hud:overlay-status", () => overlayStatusPayload());
+
+// GitHub issue #14: the overlay renderer asks for keyboard focus when its
+// lookup field is ready (the panel opens, or any pointerdown on the page).
+// The main process takes keyboard focus for the overlay window only in
+// interact mode; play mode stays click-through and never takes the keyboard.
+// GitHub issue #14: the overlay renderer asks for keyboard focus when its
+// lookup field is ready (the panel opens, or the field is clicked). The
+// main process takes keyboard focus for the overlay window only in
+// interact mode; play mode stays click-through and never takes the keyboard.
+ipcMain.handle("hud:overlay-keyboard", () => {
+  if (hudMode !== MODE_INTERACT) return { ok: false, reason: "not-interact" };
+  scheduleOverlayKeyboardFocus(250);
+  return { ok: true };
+});
 
 ipcMain.handle("hud:set-keep-visible", (_event, enabled) => {
   keepOverlayVisible = Boolean(enabled);
