@@ -2,8 +2,8 @@
 
 SENTRY HUD is a lightweight heads-up display for Star Citizen. It sits on top of the game window, reads player names from the screen, looks them up on SENTRY, and shows each player's SENTRY info right next to their name. Think of it as a slimmer SENTRY Overlay.
 
-> [!WARNING]
-> **SENTRY HUD is only available as a development release.** Development releases are for rapid iteration and bug fixing. A development release may not be stable or have passed a complete security or legal review. The builds are unsigned, so Windows may show a warning when you start it.
+> [!NOTE]
+> **SENTRY HUD is only available as a development release.** Development releases are early builds for rapid iteration and bug fixing. Features may be unfinished, change between builds, or be less stable. The builds are unsigned, so Windows may show a warning when you start it.
 
 ## Download
 
@@ -29,11 +29,11 @@ The steps below use 0.1.3 as the example. If you downloaded a newer version, use
 
 ### Windows
 
-SENTRY HUD hasn't been tested on Windows yet, so the Windows build and these steps may not work as described.
-
 1. Download the `.zip` file and `SHA256SUMS`.
 2. Right-click the zip and choose **Extract All**.
 3. Open the extracted folder and run `SENTRY HUD.exe`.
+
+SENTRY HUD hasn't been tested on Windows yet.
 
 ## Check your download
 
@@ -65,9 +65,23 @@ You can look players up without signing in. If you want to sign in:
 3. Sign in to NAVCOM ID if asked, enter the code shown in SENTRY HUD, and approve.
 4. Go back to SENTRY HUD. The Account tab shows who you are signed in as.
 
+## Data and privacy
+
+SENTRY HUD captures the Star Citizen game window on your computer and reads player names from it. The name reader is on when SENTRY HUD starts, and you can turn it off in the control window. On Linux with Wayland, your desktop asks you to choose which window to share. Captured images are processed on your computer and are not saved or uploaded.
+
+To show SENTRY info, SENTRY HUD sends the player names it reads, and any citizen or organization you look up, to SENTRY. These lookups use SENTRY's stored data and do not need sign-in. Player names the reader sees are kept in memory only while SENTRY HUD is running. Your settings, saved contacts and filtered contact lists are stored on your computer.
+
+Signing in is optional. If you sign in, your sign-in is kept on your computer, encrypted with your operating system's secure storage when that is available. If secure storage is not available, you stay signed in only until you close SENTRY HUD. Signing out removes the saved sign-in. When you are signed in with NAVCOM ID, you can submit a public reputation report about a player. The report is a score and tags, and it is sent to SENTRY.
+
+If you use Check for updates, SENTRY HUD asks GitHub for the list of releases.
+
+SENTRY HUD does not read Star Citizen telemetry, does not inject into the game and does not read game memory.
+
+How SENTRY handles data on its servers is described in the [SENTRY privacy policy](https://sentry.wildknightsquadron.com/privacy.html). For privacy questions, contact privacy@navcom.ai. SENTRY is provided by NAVCOM / SENTRY, operated by the NAVCOM team.
+
 ## Getting help
 
-Found a problem or have a question? Open an issue on the [SENTRY HUD issues page](https://github.com/Wild-Knight-Squadron/SENTRY-HUD/issues) and tell us your version, whether you use Linux or Windows, and what happened.
+Found a problem or have a question? Open an issue on the [SENTRY HUD issues page](https://github.com/Wild-Knight-Squadron/SENTRY-HUD/issues) and tell us your version, whether you use Linux or Windows, and what happened. Please don't include sign-in codes, API keys or screenshots that show other players' names.
 
 ## License
 
