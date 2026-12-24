@@ -101,17 +101,27 @@ let gameOnScreenFlag = false;
 // between slower rounds. A failed grab, an ended capture track, or the game
 // process exiting sets captureStreamGone, which proves the window is gone.
 let gameWindowLiveAt = 0;
-// HUD-13 review correction 4: the kept-alive capture stream was opened for
+// HUD-13 review correction 4/5: the kept-alive capture stream was opened for
 // the game window source and has not ended. An approved live stream proves
 // the window is there (no capture listing or prompt needed - the poll only
 // reads this flag), so a running Wayland game keeps the overlay shown even
 // with the reader off, before a grab, or after a cancelled prompt (no
 // stream exists then; the process-only row falls back to counting, the
-// documented trade-off). The capture host reports the track's "ended" event
-// once (hud:capture-stream-ended) -> captureStreamGone; a failed grab
-// through the stream also sets captureStreamGone. A successful grab clears
-// both (a fresh approved capture proves the window is back).
+// documented trade-off - which does NOT apply once a gone proof exists). The
+// capture host reports the track's "ended" event once
+// (hud:capture-stream-ended) -> captureStreamGone, which is ONE-WAY: it is
+// never cleared by stopping the reader, the reader rounds or the capture
+// stream. Only a fresh successful grab (or a new approved stream, the same
+// proof) clears it, so a leftover process with no game window keeps the
+// overlay hidden even when the reader is toggled afterwards.
 let captureStreamLive = false;
+// HUD-13 review correction 5: the gone proof is ONE-WAY. Once a signal has
+// proved the game window is gone (an ended track, a failed grab, or the game
+// process exiting), it stays set until a fresh successful grab or a new
+// approved kept-alive stream proves the window is BACK. Turning the reader
+// off, stopping reader rounds or stopping the capture stream NEVER clears it:
+// a leftover StarCitizen.exe process whose game window is gone keeps the
+// overlay hidden even when the reader is toggled afterwards.
 let captureStreamGone = false;
 let keepOverlayVisible = false;
 let lastRows = [];
@@ -1377,7 +1387,12 @@ const captureDeps = {
 function stopCaptureStream() {
   readerSourceId = null;
   captureStreamLive = false;
-  captureStreamGone = false;
+  // HUD-13 review correction 5: stopping the stream does NOT clear the gone
+  // proof. Only a fresh successful grab or a new approved stream (the
+  // successful-grab path in readerCaptureRound) proves the window is back.
+  // Clearing it here would let a leftover process with no game window show
+  // the overlay again when the reader is turned off (the process-only row
+  // would fall back to counting with no evidence).
   if (captureHostWindow && !captureHostWindow.isDestroyed() && captureHostWindow.webContents) {
     try {
       captureHostWindow.webContents.executeJavaScript(
@@ -1533,7 +1548,9 @@ function stopReaderRounds() {
   lastCapturedFingerprint = "";
   gameWindowLiveAt = 0;
   captureStreamLive = false;
-  captureStreamGone = false;
+  // HUD-13 review correction 5: stopping reader rounds does NOT clear the
+  // gone proof either (see stopCaptureStream). A new approved capture is the
+  // only proof that the window came back.
   stopCaptureStream();
 }
 
@@ -2569,9 +2586,12 @@ module.exports = {
       captureStreamGone = Boolean(ended);
       if (captureStreamGone) captureStreamLive = false;
     },
+    // HUD-13 review correction 5: the test seam mirrors production - a live
+    // stream never clears a gone proof. The gone proof is only cleared by a
+    // fresh successful grab (or a new approved stream, which is the same
+    // proof); the ended report sets it.
     setCaptureStreamLive: (live) => {
       captureStreamLive = Boolean(live);
-      if (captureStreamLive) captureStreamGone = false;
     },
     // HUD-3 test seams.
     citizenLookupModule,

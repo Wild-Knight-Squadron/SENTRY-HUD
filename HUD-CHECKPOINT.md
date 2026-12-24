@@ -9,7 +9,7 @@ run must read this file and continue from the "Next step" below, not restart.
   Citizen is not running, v0.1.3)
 - Branch: overlay-dev/p40-hud-13-overlay-visible-without-game
 - Base: origin/overlay-dev/hud-0.1.3-reader-tray at 4f8de50
-- Status: DONE pending review (correction 2 run done). Fix: new pure module
+- Status: DONE pending review (corrections 4+5 runs done). Fix: new pure module
   src/main/overlay-visibility.js (the shared show rule + keep-visible
   normalizer + isProcessOnlyRow + the liveness freshness contract); main.js
   no longer shows the overlay from the did-finish-load startup path, syncOverlay/applyMode route through the
@@ -22,14 +22,28 @@ run must read this file and continue from the "Next step" below, not restart.
   Review correction 2 (2026-12-24, review 09:40 UTC): correction 1 hid the
   overlay on a genuinely RUNNING Wayland session too (the window list
   cannot see the game window there), so a dedicated probeWindowLiveness()
-  now runs on every follow poll while a process-only row is detected,
-  INDEPENDENT of the reader toggle: a successful grab of the game window
-  source (same source policy as the reader rounds, whole-desktop never
-  accepted) stamps gameWindowLiveAt, and only a FRESH stamp (within
-  LIVENESS_FRESH_MS = 4000) makes the process-only row count as on screen.
-  Running Wayland session -> overlay shows; leftover/booting/shutdown
-  process (no game source or failed grab) -> overlay stays hidden. The
-  applyMode play-mode branch reads gameOnScreenFlag, not the raw gameFound.
+  ran on every follow poll - REMOVED again by correction 3.
+  Review correction 3 (review 5:04 AM CT Dec 24): probeWindowLiveness REMOVED
+  (each getSources call on Wayland opens a new ScreenCast portal session -
+  the repeating prompt of #9). The process-only row is now judged by the
+  capture the reader already has: readerCaptureRound stamps gameWindowLiveAt
+  on a successful grab through the kept-alive stream; syncOverlay only READS
+  that stamp, never probes. One-way ended-track bridge: capture-host.js
+  reports the track's "ended" event once through capture-host-preload.js ->
+  ipcMain hud:capture-stream-ended.
+  Review correction 4 (review 7:05 AM CT Dec 24, head d4ff295): the 4 s
+  freshness window blinked the overlay off between slow reader rounds and
+  the stamp-only signal hid a running game with the reader off; LIVENESS_
+  FRESH_MS raised to 15000 (> the 10 s reader backoff cap), a live un-ended
+  kept-alive stream (captureStreamLive) keeps the row on screen on its own,
+  and with NO evidence either way the process-only row counts (documented
+  trade-off). The ended-report handler checks event.sender (capture-host
+  window only) and a NEW kept-alive stream re-arms the ended-report guard.
+  Review correction 5 (review 7:16 AM CT Dec 24, this run): the gone proof
+  (captureStreamGone) is ONE-WAY - stopCaptureStream/stopReaderRounds no
+  longer clear it, so turning the reader off after an ended capture cannot
+  resurrect a leftover process with no game window. Only a fresh successful
+  grab (or a new approved stream) clears it.
 - Regression: scripts/test_hud10_wayland_observed_tabs.js block 2b (the
   fresh/stale liveness contract for the process-only row: bare 0 -> off
   screen, fresh grab -> on screen, stale -> off screen, livenessIsFresh
@@ -81,6 +95,36 @@ run must read this file and continue from the "Next step" below, not restart.
 - Commit state: step 1 committed; checkpoint pushed with it.
 
 ## Work log
+
+### 2026-12-24 - HUD-13 review correction 5: the gone proof is one-way (GitHub issue 13)
+
+- Review (7:16 AM CT Dec 24, on correction 4 at d4ff295): after an ended
+  capture the gone proof (captureStreamGone) hid the overlay, but turning
+  the reader off called stopCaptureStream()/stopReaderRounds(), which reset
+  it to false - so a leftover StarCitizen.exe process with no game window
+  could make the overlay reappear. The no-evidence trade-off (a process-only
+  row counts when there was never a gone proof) is acceptable only while no
+  gone proof exists, and must be stated in the hand-in.
+- Fix: stopCaptureStream and stopReaderRounds no longer write
+  captureStreamGone at all (source-gated in the test). The gone proof is
+  only cleared by a fresh successful grab through the kept-alive stream (or
+  a new approved stream, the same proof) in readerCaptureRound. The
+  setCaptureStreamLive test seam no longer clears it either. Comments in
+  main.js and overlay-visibility.js document the one-way contract and the
+  trade-off boundaries.
+- Tests: test_hud10 block 8 (testGoneProofIsOneWay): source gates (neither
+  stop path may write captureStreamGone) + behavioral sandbox driving the
+  REAL capture/syncOverlay/stopCaptureStream blocks: grab -> shown; ended
+  track -> hidden; stopCaptureStream (the reader-off path) keeps the gone
+  proof and later polls stay hidden with 0 grabs; a fresh grab (new
+  approval) clears the proof and shows again. Block 6 case (d2) extended:
+  a leftover process with a gone proof stays hidden across polls and the
+  reader-off path. Both the source gate and the behavioral assertion were
+  proven red on the pre-fix code ("stopCaptureStream must never write
+  captureStreamGone" / "stopping the capture stream must NOT clear the gone
+  proof" failed with false !== true).
+- Suite: run at this head (see the hand-in note). Head pushed on
+  overlay-dev/p40-hud-13-overlay-visible-without-game.
 
 ### 2026-12-24 - HUD-13 review correction 3: follow poll reuses the reader capture, never probes (GitHub issue 13)
 

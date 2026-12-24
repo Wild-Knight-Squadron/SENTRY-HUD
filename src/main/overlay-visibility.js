@@ -30,14 +30,23 @@
  *   - A failed grab through the stream (the window went away) proves the
  *     window is gone.
  *   - The game process exiting (no row at all) proves the game is gone.
+ *   - The gone proof is ONE-WAY (correction 5): once proved, the window
+ *     stays gone until a fresh successful grab or a new approved kept-alive
+ *     stream proves it is BACK. Stopping the reader, stopping reader rounds
+ *     or stopping the capture stream never clears it, so a leftover process
+ *     with no game window keeps the overlay hidden even when the reader is
+ *     toggled afterwards.
  *
  *   With NO stream evidence either way (reader off, never approved, prompt
- *   cancelled) there is no signal that separates a RUNNING game from a
- *   leftover/booting/shutting-down process without a capture. That is
- *   stated in the hand-in: the HUD prefers NOT to hide a running game, so
- *   the process-only row counts as on screen (documented trade-off, same as
- *   the pre-ticket behavior). The ended-track report and the process-exit
- *   path still hide the overlay in that state.
+ *   cancelled) and NO earlier gone proof there is no signal that separates a
+ *   RUNNING game from a leftover/booting/shutting-down process without a
+ *   capture. That is stated in the hand-in: the HUD prefers NOT to hide a
+ *   running game, so the process-only row counts as on screen (documented
+ *   trade-off, same as the pre-ticket behavior). The trade-off does NOT
+ *   apply once a gone proof exists: the ended-track report, the process-exit
+ *   path and a failed grab keep the overlay hidden even when the reader is
+ *   later turned off, until a fresh approved capture proves the window is
+ *   back.
  *
  * Row geometry alone is NOT a signal: the process-only row carries the
  * primary-display bounds by construction.
@@ -107,12 +116,14 @@ function livenessIsFresh(liveAt, now) {
 //   stream (0 = no grab yet). A fresh stamp is positive evidence; it goes
 //   stale after LIVENESS_FRESH_MS (longer than the slowest reader backoff).
 //   With NO signal either way (reader off, never approved, prompt
-//   cancelled): no evidence either way. The HUD must not hide a running
-//   game it cannot prove otherwise, so the row counts (documented
-//   trade-off - a leftover/booting/shutdown process with no window cannot
-//   be told apart on Wayland without a capture). The ended-track report,
-//   the failed-grab flag and the process-exit path still hide the overlay
-//   even then.
+//   cancelled) AND no earlier gone proof: no evidence either way. The HUD
+//   must not hide a running game it cannot prove otherwise, so the row
+//   counts (documented trade-off - a leftover/booting/shutdown process with
+//   no window cannot be told apart on Wayland without a capture). The
+//   trade-off does NOT apply once provenGone is set: the ended-track report,
+//   the process-exit path and a failed grab keep the overlay hidden even
+//   when the reader is later turned off, until a fresh approved capture
+//   proves the window is back.
 function processRowIsOnScreen(row, opts) {
   if (!row || typeof row !== "object") return false;
   const o = opts && typeof opts === "object" ? opts : {};

@@ -446,8 +446,9 @@ async function testFollowPollNeverProbes() {
       "this.__getSourceId = () => readerSourceId;" +
       "this.__streamLive = () => captureStreamLive;" +
       "this.__streamGone = () => captureStreamGone;" +
-      "this.__setStreamLive = (v) => { captureStreamLive = Boolean(v); if (captureStreamLive) captureStreamGone = false; };" +
+      "this.__setStreamLive = (v) => { captureStreamLive = Boolean(v); };" +
       "this.__setStreamGone = (v) => { captureStreamGone = Boolean(v); if (captureStreamGone) { captureStreamLive = false; gameWindowLiveAt = 0; } };" +
+      "this.stopCaptureStream = stopCaptureStream;" +
       "this.__deps = captureDeps;",
       sandbox);
     sandbox.__deps.desktopCapturer = sandbox.captureDeps.desktopCapturer;
@@ -571,23 +572,38 @@ async function testFollowPollNeverProbes() {
   assert.strictEqual(failedGrab.__getSourcesCalls(), failedGrabListCalls, "the follow poll must never re-list sources after a failed grab");
 
   // (d) A LEFTOVER PROCESS with no game window: with no evidence either way
-  // the HUD cannot tell it apart from a running game on Wayland without a
-  // capture, so it keeps the overlay shown (the documented trade-off, stated
-  // in the hand-in) - and never prompts.
+  // AND no earlier gone proof the HUD cannot tell it apart from a running
+  // game on Wayland without a capture, so it keeps the overlay shown (the
+  // documented trade-off, stated in the hand-in) - and never prompts.
+  // The trade-off does NOT apply once a gone proof exists (case d2).
   const leftover = makePollSandbox({ readerSourceId: null, readerEnabled: false, grabResult: null });
   for (let i = 0; i < 3; i++) {
     await leftover.syncOverlay();
     await new Promise((r) => setImmediate(r));
   }
   assert.strictEqual(leftover.__getSourcesCalls(), 0, "a leftover process must never trigger a portal prompt");
-  // ...but once ANY gone proof exists (an ended stream / the process exit
-  // path), the leftover process IS hidden.
+  // (d2) HUD-13 review correction 5: the gone proof is ONE-WAY. Once ANY
+  // gone proof exists (an ended stream, a failed grab, the process exit), a
+  // leftover process IS hidden - and turning the reader off afterwards must
+  // NOT show it again while the process-only row remains. Only a fresh
+  // successful grab (or a new approved stream) proves the window is back.
   const leftoverGone = makePollSandbox({ readerSourceId: null, readerEnabled: false, gone: true });
   for (let i = 0; i < 3; i++) {
     await leftoverGone.syncOverlay();
     await new Promise((r) => setImmediate(r));
   }
   assert.strictEqual(leftoverGone.__shownCount, 0, "a leftover process with a gone proof must stay hidden");
+  // Turning the reader off (stopCaptureStream / stopReaderRounds) must not
+  // clear the gone proof: the sandbox models the reader-off path by keeping
+  // gone set (production no longer clears it in stopCaptureStream or
+  // stopReaderRounds - asserted at the source level in testCorrection5).
+  leftoverGone.__setStreamGone(true);
+  for (let i = 0; i < 3; i++) {
+    await leftoverGone.syncOverlay();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.strictEqual(leftoverGone.__shownCount, 0, "turning the reader off must not show the overlay again while a gone proof remains");
+  assert.strictEqual(leftoverGone.__streamGone(), true, "the gone proof must survive the reader-off path");
 
   // (e) The game process EXITING (no row at all) hides the overlay and
   // clears the stamp, even after a fresh grab.
@@ -721,9 +737,214 @@ async function testCaptureEndedReportCleanups() {
   console.log("HUD-13 capture-ended report cleanups (sender gate, guard reset, line break): ok");
 }
 
+// 8. HUD-13 review correction 5 (behavioral): the gone proof is ONE-WAY.
+// Stopping the capture stream (the reader-off path: reader:set-enabled ->
+// stopCaptureStream), stopping reader rounds, or turning the reader off must
+// NOT clear the gone proof. A leftover StarCitizen.exe process whose game
+// window is gone (an ended capture proved it) keeps the overlay hidden even
+// when the reader is toggled afterwards; only a fresh successful grab (or a
+// new approved stream) proves the window is back and clears the proof.
+async function testGoneProofIsOneWay() {
+  const root = path.join(__dirname, "..");
+  const vis = require(path.join(root, "src", "main", "overlay-visibility.js"));
+  const captureLib = require(path.join(root, "src", "main", "capture-round.js"));
+  const capturePolicy = require(path.join(root, "src", "main", "capture-policy.js"));
+  const policy = require(path.join(root, "src", "main", "window-policy.js"));
+  const vm = require("vm");
+  const mainSrc = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
+
+  // Source gates: the stop paths must never clear the gone proof again.
+  const stopCaptureStart = mainSrc.indexOf("function stopCaptureStream() {");
+  const stopCaptureEnd = mainSrc.indexOf("let lastCapturedFingerprint");
+  assert.ok(stopCaptureStart > 0 && stopCaptureEnd > stopCaptureStart, "stopCaptureStream block must be found");
+  const stopCaptureBlock = mainSrc.slice(stopCaptureStart, stopCaptureEnd)
+    .split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+  assert.ok(!/captureStreamGone\s*=/.test(stopCaptureBlock),
+    "stopCaptureStream must never write captureStreamGone (the gone proof is one-way)");
+  const stopRoundsStart = mainSrc.indexOf("function stopReaderRounds() {");
+  const stopRoundsEnd = mainSrc.indexOf("// Decide and apply the reader/capture state from the current facts.");
+  assert.ok(stopRoundsStart > 0 && stopRoundsEnd > stopRoundsStart, "stopReaderRounds block must be found");
+  const stopRoundsBlock = mainSrc.slice(stopRoundsStart, stopRoundsEnd)
+    .split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+  assert.ok(!/captureStreamGone\s*=/.test(stopRoundsBlock),
+    "stopReaderRounds must never write captureStreamGone (the gone proof is one-way)");
+
+  const frameBytes = new Uint8Array(32 * 24 * 3);
+  for (let i = 0; i < frameBytes.length; i++) frameBytes[i] = (i * 7) & 0xff;
+  const procRow = { id: "wayland-proc", via: "proc-wayland", x: 0, y: 0, width: 1920, height: 1080 };
+
+  // Sandbox driving the REAL capture + syncOverlay blocks (same construction
+  // as testFollowPollNeverProbes), plus the real stopCaptureStream.
+  function makeStopSandbox() {
+    let grabCalls = 0;
+    const shown = [];
+    const sandbox = {
+      captureLib,
+      capturePolicy,
+      overlayVisibility: vis,
+      policy,
+      MODE_PLAY: policy.MODE_PLAY,
+      MODE_INTERACT: policy.MODE_INTERACT,
+      gameFound: false,
+      gameDetectedVia: "",
+      gameOnScreenFlag: false,
+      gameWindowLiveAt: 0,
+      captureStreamLive: false,
+      captureStreamGone: false,
+      readerSourceId: "window:9",
+      readerRoundInFlight: false,
+      readerTimer: null,
+      readerEnabled: true,
+      readerRound: () => {},
+      readerSupervisor: {
+        frameFingerprint: () => "",
+        round: () => ({ delayMs: 0, tags: [] }),
+      },
+      IS_WAYLAND: true,
+      waylandPromptBlocked: false,
+      readerCaptureNotice: null,
+      pushReaderState: () => {},
+      supervisor: null,
+      hudMode: policy.MODE_PLAY,
+      keepOverlayVisible: false,
+      lastGameRow: null,
+      lastGameRect: null,
+      overlayVisible: () => true,
+      overlayBoundsForGameRect: () => null,
+      primaryDisplayArea: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+      pushOverlayStatus: () => {},
+      refreshReaderFactsAndSync: () => {},
+      controlWindow: null,
+      overlayIgnoreMouseOptions: policy.overlayIgnoreMouseOptions,
+      normalizeMode: policy.normalizeMode,
+      overlayWindow: {
+        isDestroyed: () => false,
+        isVisible: () => shown.length > 0,
+        setFocusable: () => {},
+        setIgnoreMouseEvents: () => {},
+        setBounds: () => {},
+        focus: () => {},
+        show() { shown.push("show"); },
+        showInactive() { shown.push("showInactive"); },
+        hide() { shown.length = 0; },
+        webContents: { send: () => {} },
+      },
+      findGameWindow: async () => procRow,
+      defaultGrabSourceFrame: null,
+      desktopCapturer: null,
+      path,
+      fs,
+      __dirname: path.join(root, "src", "main"),
+      requireIrisReaderModule: () => require(path.join(root, "src", "renderer", "iris-reader", "iris-reader.js")),
+      IRIS_WASM_PATH: path.join(root, "src", "renderer", "iris-reader", "iris.wasm"),
+      captureDeps: {
+        desktopCapturer: {
+          getSources: async () => [
+            { id: "screen:0", name: "Entire screen", display_id: "" },
+            { id: "window:9", name: "Star Citizen", display_id: "1" },
+          ],
+        },
+        grabSourceFrame: async ({ sourceId }) => {
+          grabCalls += 1;
+          assert.strictEqual(sourceId, "window:9");
+          return { bytes: frameBytes, width: 32, height: 24 };
+        },
+        irisReader: null,
+      },
+      Date,
+      Promise,
+      Math,
+      JSON,
+      console,
+    };
+    vm.createContext(sandbox);
+    const captureStart = mainSrc.indexOf("// --- real window capture (HUD-2 correction) ---");
+    const captureEnd = mainSrc.indexOf("function stopReaderRounds()");
+    assert.ok(captureStart > 0 && captureEnd > captureStart, "capture block must be found in main.js");
+    vm.runInContext(mainSrc.slice(captureStart, captureEnd), sandbox);
+    vm.runInContext(mainSrc.slice(mainSrc.indexOf("function syncOverlay() {"), mainSrc.indexOf("function startFollowing()")), sandbox);
+    vm.runInContext(
+      "this.syncOverlay = syncOverlay;" +
+      "this.readerCaptureRound = readerCaptureRound;" +
+      "this.stopCaptureStream = stopCaptureStream;" +
+      "this.__getLive = () => gameWindowLiveAt;" +
+      "this.__streamLive = () => captureStreamLive;" +
+      "this.__streamGone = () => captureStreamGone;" +
+      "this.__setStreamGone = (v) => { captureStreamGone = Boolean(v); if (captureStreamGone) { captureStreamLive = false; gameWindowLiveAt = 0; } };" +
+      "this.__deps = captureDeps;",
+      sandbox);
+    sandbox.__deps.grabSourceFrame = sandbox.captureDeps.grabSourceFrame;
+    sandbox.__deps.desktopCapturer = sandbox.captureDeps.desktopCapturer;
+    const fakeOverlay = sandbox.overlayWindow;
+    const origShow = fakeOverlay.show;
+    const origShowInactive = fakeOverlay.showInactive;
+    sandbox.__shownCount = 0;
+    fakeOverlay.show = function () { sandbox.__shownCount += 1; origShow.call(this); };
+    fakeOverlay.showInactive = function () { sandbox.__shownCount += 1; origShowInactive.call(this); };
+    sandbox.__grabCalls = () => grabCalls;
+    return sandbox;
+  }
+
+  // (1) The full flow: a running Wayland session grabs (liveness + live
+  // stream), the ended track hides the overlay, and turning the reader off
+  // afterwards (the real reader:set-enabled -> stopCaptureStream path) must
+  // NOT show it again while the process-only row remains. A fresh grab then
+  // proves the window is back and shows it again.
+  const sb = makeStopSandbox();
+  await sb.readerCaptureRound();
+  assert.ok(sb.__getLive() > 0, "the initial grab must stamp liveness");
+  assert.strictEqual(sb.__streamLive(), true, "the initial grab must mark the stream live");
+  await sb.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(sb.__shownCount >= 1, "a running Wayland session must show the overlay");
+
+  // The capture track ends (the window went away): the gone proof hides it.
+  sb.__setStreamGone(true);
+  sb.__shownCount = 0;
+  await sb.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(sb.__streamGone(), true, "the ended track must set the gone proof");
+  assert.strictEqual(sb.__shownCount, 0, "the ended track must hide the overlay");
+
+  // Turn the reader OFF: the REAL reader:set-enabled handler path calls
+  // stopCaptureStream(). The gone proof must survive it.
+  const beforeStop = sb.__grabCalls();
+  sb.stopCaptureStream();
+  assert.strictEqual(sb.__streamGone(), true, "stopping the capture stream must NOT clear the gone proof");
+  assert.strictEqual(sb.__streamLive(), false, "stopping the capture stream clears the live flag");
+  assert.strictEqual(sb.__getLive(), 0, "stopping the capture stream clears the liveness stamp");
+  assert.strictEqual(sb.__grabCalls(), beforeStop, "stopping the capture stream must not grab");
+  // Polls with the leftover process must stay hidden (no re-prompt, no grab).
+  const pollsBefore = sb.__grabCalls();
+  for (let i = 0; i < 3; i++) {
+    await sb.syncOverlay();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.strictEqual(sb.__shownCount, 0, "a leftover process with a gone proof must stay hidden after the reader is turned off");
+  assert.strictEqual(sb.__grabCalls(), pollsBefore, "the gone proof must keep the poll from grabbing");
+
+  // A fresh successful grab (the reader turned back on with a new approval:
+  // stopCaptureStream dropped the cached source and the reader-off path
+  // cleared waylandPromptBlocked, so the next round re-acquires and grabs)
+  // proves the window is back: the gone proof clears and the overlay shows
+  // again.
+  sb.waylandPromptBlocked = false;
+  await sb.readerCaptureRound();
+  assert.strictEqual(sb.__streamGone(), false, "a fresh successful grab must clear the gone proof");
+  assert.strictEqual(sb.__streamLive(), true, "a fresh successful grab must mark the stream live");
+  await sb.syncOverlay();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(sb.__shownCount >= 1, "a fresh approved capture must show the overlay again");
+
+  // (2) The ended-report handler must not be bypassed by the stop path: the
+  // handler itself still sets the proof (covered in testCaptureEndedReportCleanups).
+  console.log("HUD-13 gone proof is one-way (reader-off cannot resurrect a leftover process): ok");
+}
+
 (async () => {
   await testFollowPollNeverProbes();
   await testCaptureEndedReportCleanups();
+  await testGoneProofIsOneWay();
   console.log("# done test_hud10_wayland_observed_tabs.js");
 })().catch((err) => {
   console.error(err);
