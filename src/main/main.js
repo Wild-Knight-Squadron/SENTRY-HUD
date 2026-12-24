@@ -24,7 +24,7 @@
 
 "use strict";
 
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell } = require("electron");
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell, Tray, Menu, nativeImage } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
@@ -65,6 +65,7 @@ const reputationReportsModule = require("./reputation-reports");
 const orgLookupModule = require("./org-lookup");
 const publicSearchModule = require("./public-search");
 const pkg = require("../../package.json");
+const hudTray = require("./tray");
 
 const FOLLOW_POLL_MS = 1500;
 const READER_POLL_MS = 250;
@@ -106,6 +107,8 @@ let shortcutPortalTrigger = "";
 let shortcutX11Registered = false;
 let shortcutX11InUse = false;
 let fallOffRefreshTimer = null;
+// Tray icon for this instance (kept referenced so it is not garbage collected).
+let trayIcon = null;
 let gameInFrontFlag = false;        // the game window is the frontmost window
 let gameHiddenFlag = false;         // the game window is minimized/withdrawn
 let gameFullscreenFlag = false;     // the game window reports exclusive fullscreen
@@ -194,6 +197,42 @@ function createControlWindow() {
   });
   controlWindow.on("closed", () => { controlWindow = null; });
   return controlWindow;
+}
+
+// Tray "Show control window" (and a tray click): bring this instance's
+// control window back, recreating it if the user closed it.
+function showControlWindowFromTray() {
+  try {
+    const win = createControlWindow();
+    if (!win || win.isDestroyed()) return;
+    if (typeof win.isMinimized === "function" && win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  } catch (err) {
+    console.error("tray: could not show the control window", err && err.message);
+  }
+}
+
+// One tray icon per running HUD instance, labelled with this instance's
+// version. Best effort: a tray failure never stops the app from starting.
+function setupTrayIcon() {
+  if (trayIcon) return trayIcon;
+  let version = "";
+  try { version = String(app.getVersion() || ""); } catch { /* fall back to package.json */ }
+  if (!version) version = String((pkg && pkg.version) || "");
+  const res = hudTray.createHudTray({
+    Tray,
+    Menu,
+    nativeImage,
+    version,
+    pid: process.pid,
+    platform: process.platform,
+    showControlWindow: showControlWindowFromTray,
+    quit: () => app.quit(),
+    log: (msg) => console.log(msg),
+  });
+  if (res && res.ok) trayIcon = res.tray;
+  return trayIcon;
 }
 
 function createOverlayWindow() {
@@ -2117,6 +2156,7 @@ app.whenReady().then(() => {
   }
   createControlWindow();
   createOverlayWindow();
+  setupTrayIcon();
   startFollowing();
   // Start with the name reader enabled so live reading begins automatically
   // as soon as Star Citizen is detected; the user can toggle it off anytime.
@@ -2163,6 +2203,8 @@ app.whenReady().then(() => {
 });
 
 app.on("will-quit", () => {
+  hudTray.destroyHudTray(trayIcon);
+  trayIcon = null;
   try { globalShortcut.unregisterAll(); } catch { /* never crash the quit */ }
   if (waylandShortcutClient) {
     try { waylandShortcutClient.stop(); } catch { /* best effort */ }
@@ -2265,5 +2307,10 @@ module.exports = {
     getPendingReportTarget: () => pendingReportTarget,
     setPendingReportTarget: (t) => { pendingReportTarget = t; },
     resetReputationClient: () => { if (reputationClient) reputationClient.reset(); },
+    // Tray icon seams.
+    hudTray,
+    setupTrayIcon,
+    showControlWindowFromTray,
+    getTrayIcon: () => trayIcon,
   },
 };

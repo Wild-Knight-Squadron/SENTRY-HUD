@@ -13,6 +13,13 @@ the version numbers follow the SENTRY Overlay release line.
 
 ### Added
 
+- **Tray icon.** Every running SENTRY HUD instance shows a system tray icon
+  on Linux and Windows. Its tooltip and menu show that instance's version
+  (for example "SENTRY HUD 0.1.3"), so an older copy left running in the
+  background can be told apart. The menu can show that instance's control
+  window or quit that instance. If the tray cannot be created, the app
+  still starts.
+
 - **HUD-8: filtered contact lists** (ticket 1419). Filter player contacts
   by org, reputation, conduct, playstyle reports and handle. A list can
   include or exclude the players that are on one other list, or on all

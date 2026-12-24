@@ -19,6 +19,23 @@ The control/settings window opens on launch. The in-game overlay window
 stays hidden until a Star Citizen window is found; the overlay then follows
 that window.
 
+## Tray icon
+
+Each running copy of SENTRY HUD puts an icon (a cyan radar target) in the
+system tray, on Linux and on Windows. Hold the mouse over it to see which
+version that copy is, for example "SENTRY HUD 0.1.3 (process 12345)". This
+makes an older copy left running in the background easy to spot: each copy
+has its own icon with its own version. Right-click the icon for a menu with
+the version, **Show control window** (brings that copy's control window
+back, even if it was closed) and **Quit SENTRY HUD <version>** (closes only
+that copy). A left click also shows the control window.
+
+On Linux the tray icon uses the StatusNotifier tray, which KDE Plasma
+supports natively. Plasma may put new icons in the hidden-icons arrow of
+the system tray. If the tray icon cannot be created, the app still starts.
+Copies from builds made before the tray icon was added (0.1.2 and earlier)
+do not show one.
+
 ## Play mode and interact mode
 
 - **Play mode** is the default. The overlay is click-through (it never
