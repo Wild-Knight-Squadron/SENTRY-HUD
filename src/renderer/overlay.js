@@ -83,6 +83,10 @@
   // only). It opens the lookup window (a step-4 auxiliary window, invisible
   // outside interact mode) through the main process.
   const lookupOpenEl = document.getElementById("hud-lookup-open");
+  const lookupPanelEl = document.getElementById("hud-lookup-panel");
+  const lookupCloseEl = document.getElementById("lk-close");
+  const lookupQueryEl = document.getElementById("lk-query");
+  let lookupPanelOpen = false;
   // HUD-8 (ticket 1419): the filtered contact lists panel. The lists are
   // arranged in interact mode; in play mode the list widgets stay visible
   // and click-through (the main process owns the window state).
@@ -246,64 +250,143 @@
   // "Reputation not available yet" state instead of rows; the other
   // filters keep working. No inline style attributes anywhere (the CSP
   // refuses them); placement is the CSS class default.
+  function bindListWidgetDrag(node, widgetId) {
+    if (!node || typeof node.addEventListener !== "function") return;
+    const saved = positions && positions[widgetId];
+    const host = hostSize();
+    if (saved && node.style) {
+      node.classList.add("overlay-lists-placed");
+      applyBox(node, Math.round(saved.x * host.width), Math.round(saved.y * host.height));
+    }
+    if (mode !== "interact") return;
+    node.setAttribute("data-draggable", "1");
+    let dragging = false;
+    const grab = { x: 0, y: 0 };
+    const startDrag = (ev) => {
+      if (mode !== "interact") return;
+      dragging = true;
+      const box = drawnBox(node) || { left: 0, top: 0 };
+      grab.x = (ev && Number.isFinite(ev.clientX) ? ev.clientX : 0) - box.left;
+      grab.y = (ev && Number.isFinite(ev.clientY) ? ev.clientY : 0) - box.top;
+      if (typeof node.setPointerCapture === "function" && ev && ev.pointerId != null) {
+        try { node.setPointerCapture(ev.pointerId); } catch { /* optional */ }
+      }
+    };
+    const moveDrag = (ev) => {
+      if (!dragging || mode !== "interact") return;
+      const h = hostSize();
+      const left = Math.max(0, Math.min(h.width - 40, (ev.clientX || 0) - grab.x));
+      const top = Math.max(0, Math.min(h.height - 40, (ev.clientY || 0) - grab.y));
+      if (node.classList && typeof node.classList.add === "function") node.classList.add("overlay-lists-placed");
+      applyBox(node, Math.round(left), Math.round(top));
+    };
+    const endDrag = (ev) => {
+      if (!dragging) return;
+      dragging = false;
+      const h = hostSize();
+      const box = drawnBox(node);
+      if (!box || !h.width || !h.height) return;
+      const fx = Math.max(0, Math.min(1, box.left / h.width));
+      const fy = Math.max(0, Math.min(1, box.top / h.height));
+      positions[widgetId] = { x: fx, y: fy };
+      if (window.sentryHud && typeof window.sentryHud.moveWidget === "function") {
+        window.sentryHud.moveWidget({ id: widgetId, x: fx, y: fy }).catch(() => {});
+      }
+    };
+    node.addEventListener("pointerdown", startDrag);
+    node.addEventListener("pointermove", moveDrag);
+    node.addEventListener("pointerup", endDrag);
+  }
+
+  function buildListContent(v, container) {
+    const head = document.createElement("h3");
+    head.className = "overlay-lists-name";
+    head.textContent = String(v.name == null ? v.id : v.name);
+    container.appendChild(head);
+    if (v.repUnavailable) {
+      const note = document.createElement("p");
+      note.className = "overlay-lists-note";
+      note.textContent = "Reputation not available yet";
+      container.appendChild(note);
+    }
+    const ul = document.createElement("ul");
+    ul.className = "overlay-lists-rows";
+    const fields = Array.isArray(v.fields) ? v.fields : [];
+    const rows = Array.isArray(v.rows) ? v.rows : [];
+    for (const r of rows) {
+      if (!r || typeof r !== "object") continue;
+      const li = document.createElement("li");
+      li.className = "overlay-lists-row";
+      const nameEl = document.createElement("span");
+      nameEl.className = "overlay-lists-handle";
+      nameEl.textContent = String(r.name == null ? "" : r.name);
+      li.appendChild(nameEl);
+      const detail = [];
+      if (fields.indexOf("mainOrg") !== -1 && r.org) detail.push(String(r.org));
+      if (fields.indexOf("reputation") !== -1 && r.rep !== null && r.rep !== undefined) {
+        detail.push("Rep " + String(r.rep));
+      }
+      if (detail.length) {
+        const meta = document.createElement("span");
+        meta.className = "overlay-lists-meta";
+        meta.textContent = detail.join(" · ");
+        li.appendChild(meta);
+      }
+      ul.appendChild(li);
+    }
+    if (!rows.length && !v.repUnavailable) {
+      const li = document.createElement("li");
+      li.className = "overlay-lists-empty";
+      li.textContent = "No matching players yet.";
+      ul.appendChild(li);
+    }
+    container.appendChild(ul);
+    const count = document.createElement("p");
+    count.className = "overlay-lists-count";
+    const total = Number(v.total);
+    count.textContent = Number.isFinite(total) ? String(total) + " player" + (total === 1 ? "" : "s") : "";
+    container.appendChild(count);
+  }
+
   function renderContactLists() {
     if (!listsPanelEl) return;
     listsPanelEl.textContent = "";
     const data = contactListsPayloadData;
     const lists = data && Array.isArray(data.lists) ? data.lists : [];
+    const layoutMode = data && data.overlayLayout === "combined" ? "combined" : "per-list";
+    if (listsPanelEl.dataset) listsPanelEl.dataset.layout = layoutMode;
+
+    if (layoutMode === "combined") {
+      if (!lists.length) return;
+      const combined = document.createElement("section");
+      combined.className = "overlay-lists-combined";
+      if (combined.dataset) combined.dataset.layout = "combined";
+      const title = document.createElement("h2");
+      title.className = "overlay-lists-combined-title";
+      title.textContent = "Filter Lists";
+      combined.appendChild(title);
+      for (const v of lists) {
+        if (!v || typeof v !== "object") continue;
+        const sec = document.createElement("div");
+        sec.className = "overlay-lists-section";
+        if (sec.dataset) sec.dataset.list = String(v.id == null ? "" : v.id);
+        if (v.selected) sec.setAttribute("data-selected", "1");
+        buildListContent(v, sec);
+        combined.appendChild(sec);
+      }
+      bindListWidgetDrag(combined, "list:combined");
+      listsPanelEl.appendChild(combined);
+      return;
+    }
+
     for (const v of lists) {
       if (!v || typeof v !== "object") continue;
       const card = document.createElement("section");
       card.className = "overlay-lists-card";
-      card.dataset.list = String(v.id == null ? "" : v.id);
+      if (card.dataset) card.dataset.list = String(v.id == null ? "" : v.id);
       if (v.selected) card.setAttribute("data-selected", "1");
-      const head = document.createElement("h3");
-      head.className = "overlay-lists-name";
-      head.textContent = String(v.name == null ? v.id : v.name);
-      card.appendChild(head);
-      if (v.repUnavailable) {
-        const note = document.createElement("p");
-        note.className = "overlay-lists-note";
-        note.textContent = "Reputation not available yet";
-        card.appendChild(note);
-      }
-      const ul = document.createElement("ul");
-      ul.className = "overlay-lists-rows";
-      const fields = Array.isArray(v.fields) ? v.fields : [];
-      const rows = Array.isArray(v.rows) ? v.rows : [];
-      for (const r of rows) {
-        if (!r || typeof r !== "object") continue;
-        const li = document.createElement("li");
-        li.className = "overlay-lists-row";
-        const nameEl = document.createElement("span");
-        nameEl.className = "overlay-lists-handle";
-        nameEl.textContent = String(r.name == null ? "" : r.name);
-        li.appendChild(nameEl);
-        const detail = [];
-        if (fields.indexOf("mainOrg") !== -1 && r.org) detail.push(String(r.org));
-        if (fields.indexOf("reputation") !== -1 && r.rep !== null && r.rep !== undefined) {
-          detail.push("Rep " + String(r.rep));
-        }
-        if (detail.length) {
-          const meta = document.createElement("span");
-          meta.className = "overlay-lists-meta";
-          meta.textContent = detail.join(" · ");
-          li.appendChild(meta);
-        }
-        ul.appendChild(li);
-      }
-      if (!rows.length && !v.repUnavailable) {
-        const li = document.createElement("li");
-        li.className = "overlay-lists-empty";
-        li.textContent = "No matching players yet.";
-        ul.appendChild(li);
-      }
-      card.appendChild(ul);
-      const count = document.createElement("p");
-      count.className = "overlay-lists-count";
-      const total = Number(v.total);
-      count.textContent = Number.isFinite(total) ? String(total) + " player" + (total === 1 ? "" : "s") : "";
-      card.appendChild(count);
+      buildListContent(v, card);
+      bindListWidgetDrag(card, "list:" + String(v.id == null ? "" : v.id));
       listsPanelEl.appendChild(card);
     }
   }
@@ -338,6 +421,7 @@
     // HUD-7: the lookup action needs interact mode only (a search or a
     // direct handle/SID lookup needs no confirmed tag).
     if (lookupOpenEl) lookupOpenEl.hidden = !interact;
+    if (lookupPanelEl) lookupPanelEl.hidden = !(interact && lookupPanelOpen);
     // HUD-8: the filtered contact lists stay visible in BOTH modes: they
     // are arranged (brighter, full opacity) in interact mode and stay
     // visible but dimmed and click-through in play mode (the main process
@@ -387,9 +471,22 @@
   // window is a step-4 auxiliary window: invisible outside interact mode).
   function openLookup() {
     if (mode !== "interact") return;
+    if (lookupPanelEl) {
+      lookupPanelOpen = true;
+      applyChrome(mode);
+      if (lookupQueryEl && typeof lookupQueryEl.focus === "function") {
+        try { lookupQueryEl.focus(); } catch { /* optional */ }
+      }
+      return;
+    }
     if (window.sentryHud && typeof window.sentryHud.openLookup === "function") {
       window.sentryHud.openLookup().catch(() => { /* never throw in the UI */ });
     }
+  }
+
+  function closeLookupPanel() {
+    lookupPanelOpen = false;
+    applyChrome(mode);
   }
 
   // HUD-2: the main process sends confirmed names { tags: [...] }; junk is
@@ -462,6 +559,7 @@
   function applyMode(payload) {
     mode = payload === "interact" ? "interact" : "play";
     applyChrome(mode);
+    renderContactLists();
     repaint();
   }
 
@@ -509,6 +607,9 @@
   // HUD-7: the "Look up citizen / org" action opens the lookup window.
   if (lookupOpenEl && typeof lookupOpenEl.addEventListener === "function") {
     lookupOpenEl.addEventListener("click", openLookup);
+  }
+  if (lookupCloseEl && typeof lookupCloseEl.addEventListener === "function") {
+    lookupCloseEl.addEventListener("click", closeLookupPanel);
   }
   if (typeof window.addEventListener === "function") {
     window.addEventListener("keydown", (event) => {

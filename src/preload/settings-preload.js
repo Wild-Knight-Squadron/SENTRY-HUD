@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("sentryHud", {
   },
   getReaderState: () => ipcRenderer.invoke("reader:state"),
   setReaderEnabled: (enabled) => ipcRenderer.invoke("reader:set-enabled", Boolean(enabled)),
+  retryCapture: () => ipcRenderer.invoke("reader:retry-capture"),
   setMode: (mode) => ipcRenderer.invoke("hud:set-mode", mode),
   onMode: (callback) => {
     if (typeof callback !== "function") return;

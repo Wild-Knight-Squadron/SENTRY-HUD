@@ -69,6 +69,33 @@
     return "list-" + n;
   }
 
+  const FALL_OFF_STEPS = [1, 2, 5, 10, 15, 30, 45, 60];
+
+  function fallOffLabel(mins) {
+    if (mins === 1) return "1 minute";
+    if (mins === 60) return "1 hour (60 min)";
+    return String(mins) + " minutes";
+  }
+
+  function makeFallOffSelect(className, currentValue, onChange) {
+    const sel = document.createElement("select");
+    sel.className = className;
+    const steps = Array.isArray(catalog.fallOffSteps) && catalog.fallOffSteps.length
+      ? catalog.fallOffSteps
+      : FALL_OFF_STEPS;
+    const cur = Number(currentValue) || 10;
+    const allSteps = steps.indexOf(cur) === -1 ? steps.concat([cur]).sort((a, b) => a - b) : steps;
+    for (const mins of allSteps) {
+      const opt = document.createElement("option");
+      opt.value = String(mins);
+      opt.textContent = fallOffLabel(mins);
+      sel.appendChild(opt);
+    }
+    sel.value = String(cur);
+    sel.addEventListener("change", () => onChange(Number(sel.value) || 10));
+    return sel;
+  }
+
   function blankList() {
     return {
       id: makeId(),
@@ -80,6 +107,7 @@
       sort: "handle",
       dir: "asc",
       crossView: { mode: "off", target: "" },
+      fallOffMinutes: Number(book.defaultFallOffMinutes) || 10,
     };
   }
 
@@ -298,6 +326,20 @@
     showRow.appendChild(showText);
     wrap.appendChild(showRow);
 
+    // Per-list observed-name fall-off time
+    const fallOffRow = document.createElement("div");
+    fallOffRow.className = "cl-row";
+    const fallOffLabelEl = document.createElement("span");
+    fallOffLabelEl.className = "cl-label";
+    fallOffLabelEl.textContent = "Observed name fall-off";
+    fallOffRow.appendChild(fallOffLabelEl);
+    fallOffRow.appendChild(makeFallOffSelect(
+      "cl-falloff",
+      list.fallOffMinutes || book.defaultFallOffMinutes || 10,
+      (mins) => { list.fallOffMinutes = mins; }
+    ));
+    wrap.appendChild(fallOffRow);
+
     // Filters
     const fHead = document.createElement("h3");
     fHead.textContent = "Filters";
@@ -343,6 +385,47 @@
   function render() {
     if (!bookEl) return;
     bookEl.innerHTML = "";
+
+    // Global overlay layout & default fall-off controls for all filter lists.
+    const globalBar = document.createElement("div");
+    globalBar.className = "cl-global-options";
+
+    const layoutRow = document.createElement("div");
+    layoutRow.className = "cl-row";
+    const layoutLab = document.createElement("span");
+    layoutLab.className = "cl-label";
+    layoutLab.textContent = "Overlay widget mode";
+    layoutRow.appendChild(layoutLab);
+    const layoutSel = document.createElement("select");
+    layoutSel.className = "cl-overlay-layout";
+    const optPer = document.createElement("option");
+    optPer.value = "per-list";
+    optPer.textContent = "One widget per filter list";
+    layoutSel.appendChild(optPer);
+    const optComb = document.createElement("option");
+    optComb.value = "combined";
+    optComb.textContent = "One combined widget (all filter lists)";
+    layoutSel.appendChild(optComb);
+    layoutSel.value = book.overlayLayout === "combined" ? "combined" : "per-list";
+    layoutSel.addEventListener("change", () => {
+      book.overlayLayout = layoutSel.value === "combined" ? "combined" : "per-list";
+    });
+    layoutRow.appendChild(layoutSel);
+    globalBar.appendChild(layoutRow);
+
+    const defFallRow = document.createElement("div");
+    defFallRow.className = "cl-row";
+    const defFallLab = document.createElement("span");
+    defFallLab.className = "cl-label";
+    defFallLab.textContent = "Default fall-off (new lists)";
+    defFallRow.appendChild(defFallLab);
+    defFallRow.appendChild(makeFallOffSelect(
+      "cl-default-falloff",
+      book.defaultFallOffMinutes || 10,
+      (mins) => { book.defaultFallOffMinutes = mins; }
+    ));
+    globalBar.appendChild(defFallRow);
+    bookEl.appendChild(globalBar);
 
     // The list picker (one row per saved list).
     if (!book.lists.length) {
@@ -410,8 +493,13 @@
       // cross-view rule) for editing. The overlay payload (contact-lists:
       // get) is the display shape and is never used to rebuild the book.
       book = savedBook && Array.isArray(savedBook.lists)
-        ? { lists: savedBook.lists.map((v) => ({ ...v })), selected: String(savedBook.selected || "") }
-        : { lists: [], selected: "" };
+        ? {
+            lists: savedBook.lists.map((v) => ({ ...v })),
+            selected: String(savedBook.selected || ""),
+            overlayLayout: savedBook.overlayLayout === "combined" ? "combined" : "per-list",
+            defaultFallOffMinutes: Number(savedBook.defaultFallOffMinutes) || 10,
+          }
+        : { lists: [], selected: "", overlayLayout: "per-list", defaultFallOffMinutes: 10 };
       selectedId = book.lists.length ? book.lists[0].id : "";
       render();
     }, (err) => {

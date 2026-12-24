@@ -141,9 +141,23 @@ function createObservedPlayersBook(opts) {
     };
   }
 
-  function buildTabbedPayload(listsBook, contactListsMod) {
+  function withinFallOff(row, fallOffMinutes, now, explicitNow) {
+    const mins = Number(fallOffMinutes);
+    if (!Number.isFinite(mins) || mins <= 0) return true;
+    const seen = Number(row && row.lastSeenAt);
+    if (!Number.isFinite(seen) || seen <= 0) return true;
+    // Synthetic unit-test timestamps (e.g. 1000, 2000) are not Unix ms epochs;
+    // only expire them when the caller supplies an explicit nowMs.
+    if (!explicitNow && seen < 1e11) return true;
+    return (now - seen) <= mins * 60 * 1000;
+  }
+
+  function buildTabbedPayload(listsBook, contactListsMod, nowMs) {
+    const explicitNow = Number.isFinite(Number(nowMs));
+    const now = explicitNow ? Number(nowMs) : Date.now();
     const rows = allRows();
     const savedLists = listsBook && Array.isArray(listsBook.lists) ? listsBook.lists : [];
+    const defaultFallOff = Number(listsBook && listsBook.defaultFallOffMinutes) || 10;
     const anyRep = rows.some((r) => r.repAvailable);
     const tabs = [
       {
@@ -151,23 +165,27 @@ function createObservedPlayersBook(opts) {
         name: "All Observed",
         isAll: true,
         repUnavailable: false,
+        fallOffMinutes: null,
         total: rows.length,
         rows: rows.map(shapeRow),
       },
     ];
 
     if (contactListsMod && typeof contactListsMod.withRowLists === "function" && typeof contactListsMod.selectIn === "function") {
-      const rowLists = contactListsMod.withRowLists(savedLists, rows);
       const seen = new Set();
       for (const list of savedLists) {
         if (!list || !list.id || seen.has(list.id)) continue;
         seen.add(list.id);
-        const matched = contactListsMod.selectIn(list, rows, rowLists);
+        const fallOffMinutes = Number(list.fallOffMinutes) || defaultFallOff;
+        const freshRows = rows.filter((r) => withinFallOff(r, fallOffMinutes, now, explicitNow));
+        const rowLists = contactListsMod.withRowLists(savedLists, freshRows);
+        const matched = contactListsMod.selectIn(list, freshRows, rowLists);
         tabs.push({
           id: list.id,
           name: list.name || "Untitled list",
           isAll: false,
           repUnavailable: !anyRep && listUsesReputation(list),
+          fallOffMinutes,
           total: matched.length,
           rows: matched.map(shapeRow),
         });

@@ -26,6 +26,23 @@
 
 const { contextBridge, ipcRenderer } = require("electron");
 
+// In-overlay citizen/org lookup bridge (exposed before sentryHud).
+contextBridge.exposeInMainWorld("sentryHudLookup", {
+  onResult: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:lookup-result", (_event, payload) => callback(payload));
+  },
+  onAccount: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:lookup-account", (_event, payload) => callback(payload));
+  },
+  search: (query, type) => ipcRenderer.invoke("lookup:search", { query, type }),
+  resolve: (query, kind) => ipcRenderer.invoke("lookup:resolve", { query, kind }),
+  addContact: (target) => ipcRenderer.invoke("lookup:add-contact", target),
+  report: (target) => ipcRenderer.invoke("lookup:report", target),
+  close: () => ipcRenderer.invoke("lookup:close"),
+});
+
 contextBridge.exposeInMainWorld("sentryHud", {
   onTags: (callback) => {
     if (typeof callback !== "function") return;

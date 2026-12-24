@@ -41,11 +41,42 @@
        but dimmed and click-through in play mode. The payload arrives over
        hud:contact-lists from the main process; the renderer never does
        network. -->
+  <!-- In-overlay citizen/org lookup panel (interact mode only; hides when leaving
+       interact mode and returns automatically when re-entering if still open). -->
+  <section id="hud-lookup-panel" class="overlay-lookup-panel" aria-label="Citizen or organization lookup" hidden>
+    <div class="overlay-lookup-head">
+      <h2>Look up citizen / org</h2>
+      <button type="button" id="lk-close" class="overlay-lookup-close">Close</button>
+    </div>
+    <p class="overlay-lookup-hint">Enter a citizen handle or org SID, or search public SENTRY data. No sign-in needed.</p>
+    <div class="overlay-lookup-row">
+      <input type="text" id="lk-query" maxlength="96" placeholder="Citizen handle or org SID" autocomplete="off" spellcheck="false">
+      <button type="button" id="lk-look-up">Look up</button>
+      <button type="button" id="lk-search">Search</button>
+    </div>
+    <p class="notice" id="lk-status" role="status" hidden></p>
+    <section id="lk-results-section" hidden>
+      <h3>Results</h3>
+      <div id="lk-results" class="result-list"></div>
+    </section>
+    <section id="lk-answer-section" hidden>
+      <h3 id="lk-answer-title">Answer</h3>
+      <div id="lk-rows" class="row-list"></div>
+      <div class="overlay-lookup-row">
+        <button type="button" id="lk-add-contact">Add to contacts</button>
+        <button type="button" id="lk-report" hidden>Add reputation report</button>
+      </div>
+      <p class="overlay-lookup-contact-help" id="lk-contact-help"></p>
+    </section>
+    <p class="notice" id="lk-message" role="status" hidden></p>
+  </section>
   <div id="hud-lists" class="overlay-lists" aria-label="Filtered contact lists"></div>
   <div id="hud-stage"></div>
   <script src="../../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
   <script src="citizen-fields.js"></script>
   <script src="auth-state.js"></script>
+  <script src="lookup-model.js"></script>
+  <script src="lookup.js"></script>
   <script src="overlay.js"></script>
 </body>
 </html>

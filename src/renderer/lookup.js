@@ -24,6 +24,7 @@
   const answerTitleEl = document.getElementById("lk-answer-title");
   const rowsEl = document.getElementById("lk-rows");
   const addContactBtn = document.getElementById("lk-add-contact");
+  const contactHelpEl = document.getElementById("lk-contact-help");
   const reportBtn = document.getElementById("lk-report");
   const messageEl = document.getElementById("lk-message");
   const closeBtn = document.getElementById("lk-close");
@@ -63,6 +64,7 @@
     if (rowsEl) rowsEl.textContent = "";
     if (reportBtn) reportBtn.hidden = true;
     if (addContactBtn) addContactBtn.disabled = false;
+    if (contactHelpEl) contactHelpEl.textContent = "";
   }
 
   function clearResults() {
@@ -116,6 +118,11 @@
     // The report action is signed-in only (step 6: NAVCOM-ID session).
     if (reportBtn) reportBtn.hidden = !(accountSignedIn && answer);
     if (addContactBtn) addContactBtn.disabled = false;
+    if (contactHelpEl) {
+      contactHelpEl.textContent = answer && answer.type === "org"
+        ? "Saves this org locally on this computer (no server write). Saved org contacts stay in your local contacts book and are not player rows in filtered contact lists."
+        : "Saves this player locally on this computer (no server write). Saved citizen contacts are the players your filtered contact lists are built from.";
+    }
   }
 
   // Build the search results list. Each item becomes one clickable card.
@@ -273,7 +280,13 @@
     Promise.resolve(b.addContact(answer)).then((res) => {
       const r = res && typeof res === "object" ? res : {};
       if (r.ok) {
-        setNotice(messageEl, "Saved to contacts.", "ok");
+        setNotice(
+          messageEl,
+          answer && answer.type === "org"
+            ? "Saved org locally on this computer (no server write; not a player row in filtered contact lists)."
+            : "Saved citizen locally on this computer (no server write; feeds your filtered contact lists).",
+          "ok"
+        );
         if (addContactBtn) addContactBtn.disabled = true;
       } else {
         setNotice(messageEl, r.message || "Could not save the contact.", "error");

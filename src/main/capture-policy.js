@@ -91,9 +91,22 @@ function gameExclusiveFullscreen(facts) {
 
 // Pick the capture source for the game window from a list of desktop-capturer
 // sources. Returns the source row or null (never the desktop).
-function pickGameSource(sources) {
+function pickGameSource(sources, opts) {
   const rows = Array.isArray(sources) ? sources : [];
-  return rows.find((row) => isGameCaptureSource(row)) || null;
+  const exact = rows.find((row) => isGameCaptureSource(row));
+  if (exact) return exact;
+  // On Linux Wayland (xdg-desktop-portal ScreenCast), desktopCapturer.getSources({ types: ["window"] })
+  // returns the window source the user explicitly selected in the portal dialog, whose synthetic name
+  // often does not include "Star Citizen". Never accept whole-desktop ("screen:") sources.
+  const o = opts && typeof opts === "object" ? opts : {};
+  if (o.allowWaylandPortalWindow) {
+    return rows.find((row) => {
+      if (!row || typeof row !== "object") return false;
+      const id = String(row.id || "");
+      return Boolean(id) && !/^screen:/i.test(id);
+    }) || null;
+  }
+  return null;
 }
 
 // Decide the capture state from the current game-window facts.

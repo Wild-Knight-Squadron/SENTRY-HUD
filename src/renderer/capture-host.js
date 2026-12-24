@@ -4,9 +4,14 @@
  *
  * The frame grab runs HERE (a real renderer with a DOM), not in the main
  * process: getUserMedia and OffscreenCanvas are renderer APIs. The main
- * process calls window.__sentryGrabFrame(sourceId) through
- * webContents.executeJavaScript and receives a JSON string:
+ * process calls window.__sentryGrabFrame(sourceId, { keepAlive: true })
+ * through webContents.executeJavaScript and receives a JSON string:
  *   { width, height, data } where data is base64 of raw RGB24 bytes.
+ *
+ * When keepAlive is true (the production capture loop), the MediaStream is
+ * kept open across rounds so Wayland/PipeWire does not close the ScreenCast
+ * session and re-prompt the user every poll. window.__sentryStopCapture()
+ * stops and releases the active stream when reading pauses or stops.
  *
  * Capture rules (same as capture-policy.js): the caller passes ONLY the
  * Star Citizen window source id; "screen:" ids are rejected here as well
@@ -16,6 +21,8 @@
 "use strict";
 
 (function () {
+  let active = null; // { sourceId, stream, video, track }
+
   function toBase64(bytes) {
     let bin = "";
     const chunk = 0x8000;
@@ -25,13 +32,113 @@
     return btoa(bin);
   }
 
+  function stopStream(stream) {
+    if (!stream || typeof stream.getTracks !== "function") return;
+    for (const t of stream.getTracks()) {
+      try { t.stop(); } catch (e) { /* already stopped */ }
+    }
+  }
+
+  function stopActiveCapture() {
+    if (!active) return;
+    const prev = active;
+    active = null;
+    if (prev.video) {
+      try { prev.video.srcObject = null; } catch (e) { /* best effort */ }
+    }
+    stopStream(prev.stream);
+  }
+
+  function isTrackLive(track) {
+    if (!track) return false;
+    if (typeof track.readyState === "string" && track.readyState === "ended") return false;
+    return true;
+  }
+
+  function waitForVideoDimensions(video, timeoutMs) {
+    if (!video) return Promise.resolve(false);
+    if (Number.isFinite(video.videoWidth) && video.videoWidth > 0 && Number.isFinite(video.videoHeight) && video.videoHeight > 0) {
+      return Promise.resolve(true);
+    }
+    if (typeof video.addEventListener !== "function" || typeof setTimeout !== "function") {
+      return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (typeof video.removeEventListener === "function") {
+          try {
+            video.removeEventListener("loadedmetadata", check);
+            video.removeEventListener("resize", check);
+          } catch (e) { /* ignore */ }
+        }
+        resolve(ok);
+      };
+      const check = () => {
+        if (Number.isFinite(video.videoWidth) && video.videoWidth > 0 && Number.isFinite(video.videoHeight) && video.videoHeight > 0) {
+          finish(true);
+        }
+      };
+      const timer = setTimeout(() => finish(
+        Number.isFinite(video.videoWidth) && video.videoWidth > 0 && Number.isFinite(video.videoHeight) && video.videoHeight > 0
+      ), timeoutMs);
+      video.addEventListener("loadedmetadata", check);
+      video.addEventListener("resize", check);
+    });
+  }
+
+  function grabFromVideo(video) {
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    if (!Number.isFinite(width) || width <= 0) return null;
+    if (!Number.isFinite(height) || height <= 0) return null;
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0);
+    const data = ctx.getImageData(0, 0, width, height).data;
+    const bytes = new Uint8Array(width * height * 3);
+    for (let i = 0; i < bytes.length; i += 3) {
+      const j = (i / 3) * 4;
+      bytes[i] = data[j];
+      bytes[i + 1] = data[j + 1];
+      bytes[i + 2] = data[j + 2];
+    }
+    return JSON.stringify({ width, height, data: toBase64(bytes) });
+  }
+
+  window.__sentryStopCapture = function () {
+    stopActiveCapture();
+    return true;
+  };
+
   // Grab one frame of the given window source as RGB24 bytes + dimensions,
   // JSON-stringified for the main process. Returns null on any failure
   // (the main process treats null as the pause path). Never throws.
-  window.__sentryGrabFrame = async function (sourceId) {
+  window.__sentryGrabFrame = async function (sourceId, opts) {
     const id = String(sourceId == null ? "" : sourceId);
     if (!id || /^screen:/i.test(id)) return null;
+    const keepAlive = Boolean(opts && typeof opts === "object" && opts.keepAlive === true);
+
+    if (keepAlive && active && active.sourceId === id && isTrackLive(active.track) && active.video) {
+      try {
+        const ready = await waitForVideoDimensions(active.video, 300);
+        if (ready) {
+          const frame = grabFromVideo(active.video);
+          if (frame) return frame;
+        }
+      } catch (err) {
+        /* fall through to reopen */
+      }
+      stopActiveCapture();
+    }
+
     if (typeof navigator === "undefined" || !navigator.mediaDevices) return null;
+    if (keepAlive && active) stopActiveCapture();
+
     let stream = null;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -49,31 +156,26 @@
       video.muted = true;
       video.srcObject = stream;
       await video.play();
-      const width = video.videoWidth;
-      const height = video.videoHeight;
-      if (!Number.isFinite(width) || width <= 0) return null;
-      if (!Number.isFinite(height) || height <= 0) return null;
-      const canvas = new OffscreenCanvas(width, height);
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return null;
-      ctx.drawImage(video, 0, 0);
-      const data = ctx.getImageData(0, 0, width, height).data;
-      const bytes = new Uint8Array(width * height * 3);
-      for (let i = 0; i < bytes.length; i += 3) {
-        const j = (i / 3) * 4;
-        bytes[i] = data[j];
-        bytes[i + 1] = data[j + 1];
-        bytes[i + 2] = data[j + 2];
+      const ready = await waitForVideoDimensions(video, 600);
+      if (!ready) return null;
+      const result = grabFromVideo(video);
+      if (!result) return null;
+      if (keepAlive) {
+        const entry = { sourceId: id, stream, video, track };
+        active = entry;
+        if (typeof track.addEventListener === "function") {
+          track.addEventListener("ended", () => {
+            if (active === entry) stopActiveCapture();
+          });
+        }
+        stream = null; // ownership transferred to active
       }
-      return JSON.stringify({ width, height, data: toBase64(bytes) });
+      return result;
     } catch (err) {
+      if (keepAlive) stopActiveCapture();
       return null;
     } finally {
-      if (stream) {
-        for (const t of stream.getTracks()) {
-          try { t.stop(); } catch (e) { /* already stopped */ }
-        }
-      }
+      if (stream) stopStream(stream);
     }
   };
 })();

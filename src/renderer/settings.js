@@ -68,7 +68,14 @@
     const keepCheck = document.getElementById("overlay-keep-visible");
     const verBadge = document.getElementById("header-version-badge");
     if (verBadge && p.version) verBadge.textContent = "v" + String(p.version);
-    if (waylandNote) waylandNote.hidden = !p.isWayland;
+    if (waylandNote) {
+      if (p.shortcutStatus && p.shortcutStatus.detail) {
+        waylandNote.textContent = p.shortcutStatus.detail;
+        waylandNote.hidden = !p.isWayland && p.shortcutStatus.active;
+      } else {
+        waylandNote.hidden = !p.isWayland;
+      }
+    }
     if (keepCheck) keepCheck.checked = Boolean(p.keepOverlayVisible);
     if (p.mode) applyModeDisplay(p.mode);
     if (statusLine) {
@@ -489,6 +496,8 @@
     if (statusEl) {
       statusEl.textContent = STATE_TEXT[state] || "Reader state unknown.";
     }
+    const retryBtn = document.getElementById("reader-retry");
+    if (retryBtn) retryBtn.hidden = !Boolean(p.canRetryCapture);
     if (noticeEl) {
       const show = notice !== "" && (state === "fullscreen-blocked" || state === "waiting" || state === "error");
       noticeEl.textContent = show ? notice : "";

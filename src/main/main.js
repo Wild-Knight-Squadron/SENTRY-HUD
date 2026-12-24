@@ -38,6 +38,7 @@ const {
 } = require("./game-window");
 const observedPlayers = require("./observed-players");
 const updateChecker = require("./update-checker");
+const waylandGlobalShortcut = require("./wayland-global-shortcut");
 const {
   MODE_PLAY,
   MODE_INTERACT,
@@ -97,6 +98,14 @@ let readerRoundInFlight = false;    // one round at a time
 let readerDelayMs = 0;              // backoff from the supervisor
 let readerSourceId = null;          // desktopCapturer source id of the game window
 let readerFullscreenNotice = null;  // policy notice shown while fullscreen-blocked
+let readerCaptureNotice = null;     // Wayland screen-share permission/retry notice
+let waylandPromptBlocked = false;   // true after cancel/failure so Wayland portal never loops
+let waylandShortcutClient = null;
+let shortcutPortalBound = false;
+let shortcutPortalTrigger = "";
+let shortcutX11Registered = false;
+let shortcutX11InUse = false;
+let fallOffRefreshTimer = null;
 let gameInFrontFlag = false;        // the game window is the frontmost window
 let gameHiddenFlag = false;         // the game window is minimized/withdrawn
 let gameFullscreenFlag = false;     // the game window reports exclusive fullscreen
@@ -135,7 +144,14 @@ function overlayStatusPayload() {
     keepOverlayVisible: Boolean(keepOverlayVisible),
     isWayland: Boolean(IS_WAYLAND),
     platform: process.platform,
-    version: String((pkg && pkg.version) || "0.1.1"),
+    version: String((pkg && pkg.version) || "0.1.2"),
+    shortcutStatus: waylandGlobalShortcut.formatShortcutStatus({
+      portalBound: shortcutPortalBound,
+      portalTrigger: shortcutPortalTrigger,
+      x11Registered: shortcutX11Registered,
+      x11InUse: shortcutX11InUse,
+      isWayland: IS_WAYLAND,
+    }),
   };
 }
 
@@ -217,6 +233,7 @@ function createOverlayWindow() {
   overlayWindow.webContents.once("did-finish-load", () => {
     applyMode(hudMode);
     broadcastWidgetSettings();
+    pushLookupAccount();
     if (gameFound || hudMode === MODE_INTERACT || keepOverlayVisible) {
       if (typeof overlayWindow.showInactive === "function" && hudMode !== MODE_INTERACT) {
         overlayWindow.showInactive();
@@ -697,18 +714,53 @@ async function rebuildContactRows() {
 // reputation view does not answer for ANY row while the list uses those
 // fields - the other filters keep working and the list still shows what it
 // can. Never throws.
+function mergedRowsForList(list, nowMs) {
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const fallOffMin = Number((list && list.fallOffMinutes) || (listsBook && listsBook.defaultFallOffMinutes) || 10);
+  const maxAgeMs = fallOffMin * 60 * 1000;
+  const byId = new Map();
+  for (const r of contactRows) {
+    if (r && r.id) byId.set(String(r.handle || r.id).toLowerCase(), r);
+  }
+  const obsRows = typeof observedBook !== "undefined" && observedBook && typeof observedBook.allRows === "function"
+    ? observedBook.allRows()
+    : [];
+  for (const r of obsRows) {
+    if (!r || !r.handle) continue;
+    const seen = Number(r.lastSeenAt || 0);
+    if (seen > 0 && (now - seen) > maxAgeMs) continue;
+    const key = String(r.handle).toLowerCase();
+    if (!byId.has(key)) {
+      byId.set(key, {
+        id: "obs:" + key,
+        kind: "Player",
+        handle: r.handle,
+        org: r.org || "",
+        rep: r.rep,
+        conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
+        playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+        repAvailable: Boolean(r.repAvailable),
+      });
+    }
+  }
+  return Array.from(byId.values());
+}
+
 function contactListsPayload() {
-  const lists = contactLists.withRowLists(listsBook.lists, contactRows);
-  const anyRep = contactRows.some((r) => r.repAvailable);
+  const now = Date.now();
   const out = [];
   const seen = new Set();
+  let anyRep = contactRows.some((r) => r.repAvailable);
   for (const v of listsBook.lists) {
     if (!v || seen.has(v.id)) continue;
     seen.add(v.id);
     const selected = listsBook.selected === v.id;
     if (!v.show && !selected) continue;
+    const pool = mergedRowsForList(v, now);
+    if (pool.some((r) => r.repAvailable)) anyRep = true;
+    const lists = contactLists.withRowLists(listsBook.lists, pool);
     const repUnavailable = !anyRep && listsNeedReputation([v]);
-    const selectedRows = contactLists.selectIn(v, contactRows, lists);
+    const selectedRows = contactLists.selectIn(v, pool, lists);
     const rows = selectedRows.slice(0, Math.min(LIST_PUSH_CAP, v.limit || 8))
       .map((r) => ({
         id: r.id,
@@ -723,6 +775,7 @@ function contactListsPayload() {
       name: v.name,
       selected,
       repUnavailable: Boolean(repUnavailable),
+      fallOffMinutes: Number(v.fallOffMinutes) || Number(listsBook.defaultFallOffMinutes) || 10,
       fields: v.fields.slice(),
       rows,
       total: selectedRows.length,
@@ -731,6 +784,8 @@ function contactListsPayload() {
   return {
     state: contactRowsState,
     repAvailable: anyRep,
+    overlayLayout: listsBook.overlayLayout === "combined" ? "combined" : "per-list",
+    defaultFallOffMinutes: Number(listsBook.defaultFallOffMinutes) || 10,
     lists: out,
     message: contactRowsState === "error" ? "The contact lookups did not answer. Try again." : "",
   };
@@ -879,13 +934,15 @@ function pushReaderState() {
     readerUnloaded,
     delayMs: readerDelayMs,
     state: readerCaptureState,
-    notice: readerFullscreenNotice,
+    notice: readerFullscreenNotice || (typeof readerCaptureNotice !== "undefined" ? readerCaptureNotice : null),
+    canRetryCapture: typeof waylandPromptBlocked !== "undefined" ? Boolean(waylandPromptBlocked) : false,
   });
 }
 
 function unloadReader() {
   readerUnloaded = true;
   readerSourceId = null;
+  if (typeof stopCaptureStream === "function") stopCaptureStream();
   stopIrisReaderInstance();
   supervisor.reset();
   // HUD-3: a reader reset drops the lookup cache too (names gone means the
@@ -979,8 +1036,9 @@ async function defaultGrabSourceFrame(opts) {
   try {
     const win = await ensureCaptureHostReady();
     if (!win) return null;
+    const keepAlive = o.keepAlive !== false;
     const raw = await win.webContents.executeJavaScript(
-      "window.__sentryGrabFrame(" + JSON.stringify(sourceId) + ")", true);
+      "window.__sentryGrabFrame(" + JSON.stringify(sourceId) + "," + JSON.stringify({ keepAlive }) + ")", true);
     if (typeof raw !== "string" || raw === "") return null;
     const parsed = JSON.parse(raw);
     const width = Number(parsed && parsed.width);
@@ -1058,20 +1116,67 @@ const captureDeps = {
   irisReader: null, // lazily loaded by ensureIrisReader when iris.wasm exists
 };
 
-async function readerCaptureRound() {
-  const sources = await captureLib.listCaptureSources({ desktopCapturer: captureDeps.desktopCapturer });
-  const source = capturePolicy.pickGameSource(sources);
-  if (!source) {
-    // No game window source right now (game gone/minimized/behind): the
-    // policy pause path (no frame, backoff grows).
-    readerRound(null, null, null);
-    return;
+function stopCaptureStream() {
+  readerSourceId = null;
+  if (captureHostWindow && !captureHostWindow.isDestroyed() && captureHostWindow.webContents) {
+    try {
+      captureHostWindow.webContents.executeJavaScript(
+        "window.__sentryStopCapture && window.__sentryStopCapture()", true
+      ).catch(() => {});
+    } catch { /* best effort */ }
   }
-  readerSourceId = String(source.id || "");
-  const frame = await captureLib.grabGameWindowFrame({
-    sourceId: source.id,
-    grabSourceFrame: captureDeps.grabSourceFrame,
-  });
+}
+
+async function readerCaptureRound() {
+  const isWayland = typeof IS_WAYLAND !== "undefined" && Boolean(IS_WAYLAND);
+  let frame = null;
+
+  // Reuse the already-acquired source/stream so Wayland does not open a new
+  // ScreenCast portal dialog on every poll round.
+  if (readerSourceId) {
+    frame = await captureLib.grabGameWindowFrame({
+      sourceId: readerSourceId,
+      grabSourceFrame: captureDeps.grabSourceFrame,
+    });
+    if (!frame) {
+      readerSourceId = null;
+    }
+  }
+
+  if (!frame) {
+    if (isWayland && typeof waylandPromptBlocked !== "undefined" && waylandPromptBlocked) {
+      readerRound(null, null, null);
+      return;
+    }
+    const sources = await captureLib.listCaptureSources({ desktopCapturer: captureDeps.desktopCapturer });
+    const source = capturePolicy.pickGameSource(sources, { allowWaylandPortalWindow: isWayland });
+    if (!source) {
+      if (isWayland && typeof waylandPromptBlocked !== "undefined") {
+        waylandPromptBlocked = true;
+        readerCaptureNotice = "Wayland screen-share permission was cancelled or no Star Citizen window was selected. Click Retry capture (or toggle the reader off and on) to pick the Star Citizen window.";
+        if (typeof pushReaderState === "function") pushReaderState();
+      }
+      readerRound(null, null, null);
+      return;
+    }
+    readerSourceId = String(source.id || "");
+    frame = await captureLib.grabGameWindowFrame({
+      sourceId: readerSourceId,
+      grabSourceFrame: captureDeps.grabSourceFrame,
+    });
+    if (!frame) {
+      readerSourceId = null;
+      if (isWayland && typeof waylandPromptBlocked !== "undefined") {
+        waylandPromptBlocked = true;
+        readerCaptureNotice = "Could not capture the selected Wayland window. Click Retry capture (or toggle the reader off and on) to try again.";
+        if (typeof pushReaderState === "function") pushReaderState();
+      }
+    } else if (typeof readerCaptureNotice !== "undefined" && readerCaptureNotice) {
+      readerCaptureNotice = null;
+      if (typeof pushReaderState === "function") pushReaderState();
+    }
+  }
+
   let reply = null;
   if (frame) {
     const reader = ensureIrisReader();
@@ -1080,8 +1185,6 @@ async function readerCaptureRound() {
         if (!reader.loaded) await reader.load();
         reply = await reader.detectAndRead(frame.bytes, frame.width, frame.height);
       } catch (err) {
-        // A reader load failure keeps the pipeline on the pause path (never a
-        // crash): the next round tries again.
         reply = null;
       }
     }
@@ -1112,6 +1215,7 @@ function stopReaderRounds() {
     clearInterval(readerTimer);
     readerTimer = null;
   }
+  stopCaptureStream();
 }
 
 // Decide and apply the reader/capture state from the current facts.
@@ -1156,8 +1260,26 @@ function applyReaderDecision() {
 
 ipcMain.handle("reader:set-enabled", (_event, enabled) => {
   readerEnabled = Boolean(enabled);
+  waylandPromptBlocked = false;
+  readerCaptureNotice = null;
+  if (!readerEnabled) stopCaptureStream();
   const decision = applyReaderDecision();
-  return { readerEnabled, state: decision.state, notice: decision.notice };
+  return { readerEnabled, state: decision.state, notice: decision.notice || readerCaptureNotice };
+});
+
+ipcMain.handle("reader:retry-capture", () => {
+  waylandPromptBlocked = false;
+  readerCaptureNotice = null;
+  stopCaptureStream();
+  const decision = applyReaderDecision();
+  if (readerEnabled && decision.state === capturePolicy.CaptureState.Capturing && !readerRoundInFlight) {
+    readerRoundInFlight = true;
+    Promise.resolve()
+      .then(() => readerCaptureRound())
+      .catch(() => readerRound(null, null, null))
+      .then(() => { readerRoundInFlight = false; });
+  }
+  return { readerEnabled, state: decision.state, notice: decision.notice || readerCaptureNotice };
 });
 
 ipcMain.handle("reader:state", () => ({
@@ -1165,7 +1287,8 @@ ipcMain.handle("reader:state", () => ({
   readerUnloaded,
   delayMs: readerDelayMs,
   state: readerCaptureState,
-  notice: readerFullscreenNotice,
+  notice: readerFullscreenNotice || readerCaptureNotice || null,
+  canRetryCapture: Boolean(waylandPromptBlocked),
   tags: lastTags.slice(),
 }));
 
@@ -1246,6 +1369,8 @@ ipcMain.handle("contact-lists:get", () => contactListsPayload());
 ipcMain.handle("contact-lists:book", () => ({
   lists: listsBook.lists.map((v) => ({ ...v, fields: v.fields.slice() })),
   selected: listsBook.selected,
+  overlayLayout: listsBook.overlayLayout || "per-list",
+  defaultFallOffMinutes: Number(listsBook.defaultFallOffMinutes) || contactLists.DEFAULT_FALL_OFF_MINUTES,
 }));
 
 // Catalog for the rule editor: the row fields + their operators and the
@@ -1257,6 +1382,8 @@ ipcMain.handle("contact-lists:catalog", () => ({
     kind: contactLists.PROPS[f][1],
     ops: Object.keys(contactLists.testOps(f)).map((op) => ({ op, label: contactLists.testOps(f)[op] })),
   })),
+  fallOffSteps: contactLists.FALL_OFF_STEPS_MINUTES.slice(),
+  overlayLayouts: contactLists.OVERLAY_LIST_LAYOUTS.slice(),
 }));
 
 // Replace the whole book (one list at a time is the caller's job; the
@@ -1303,6 +1430,7 @@ function broadcastAccount() {
   }
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     overlayWindow.webContents.send("hud:account", payload);
+    overlayWindow.webContents.send("hud:lookup-account", payload);
   }
 }
 
@@ -1693,8 +1821,13 @@ function createLookupWindow() {
 }
 
 function pushLookupAccount() {
-  if (!lookupWindow || lookupWindow.isDestroyed()) return;
-  lookupWindow.webContents.send("hud:lookup-account", authAccountPayload());
+  const payload = authAccountPayload();
+  if (lookupWindow && !lookupWindow.isDestroyed()) {
+    lookupWindow.webContents.send("hud:lookup-account", payload);
+  }
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send("hud:lookup-account", payload);
+  }
 }
 
 function pushLookupResult(payload) {
@@ -1846,6 +1979,9 @@ ipcMain.handle("lookup:add-contact", (_event, targetIn) => {
     name: String(t.display == null ? "" : t.display).trim().slice(0, 96),
     addedAt: Date.now(),
   });
+  if (res && res.ok && t.type !== "org") {
+    refreshContactLists().catch(() => {});
+  }
   return { ok: Boolean(res && res.ok), message: (res && res.message) || "" };
 });
 
@@ -1941,7 +2077,24 @@ ipcMain.handle("updates:open-release", (_event, urlIn) => {
   try { shell.openExternal(safe); return { ok: true }; } catch { return { ok: false }; }
 });
 
+// Prevent duplicate SENTRY-HUD instances from fighting over global shortcuts or capture.
+const hasSingleInstanceLock = typeof app.requestSingleInstanceLock === "function"
+  ? app.requestSingleInstanceLock()
+  : true;
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else if (typeof app.on === "function") {
+  app.on("second-instance", () => {
+    if (controlWindow && !controlWindow.isDestroyed()) {
+      if (controlWindow.isMinimized()) controlWindow.restore();
+      controlWindow.show();
+      controlWindow.focus();
+    }
+  });
+}
+
 app.whenReady().then(() => {
+  if (!hasSingleInstanceLock) return;
   initSettingsStore();
   restoreAccount();
   // If a restored session has no handle yet, check /api/v1/auth/me in the
@@ -1974,9 +2127,35 @@ app.whenReady().then(() => {
   // deliver the combo (the control window shows the hint).
   try {
     const ok = globalShortcut.register(HUD_INTERACT_HOTKEY, () => hotkeyToggleHudMode(Date.now()));
+    shortcutX11Registered = Boolean(ok);
+    shortcutX11InUse = !ok;
     if (!ok) console.error("interact-mode hotkey already in use");
   } catch (err) {
+    shortcutX11Registered = false;
     console.error("interact-mode hotkey failed", err && err.message);
+  }
+  if (IS_WAYLAND) {
+    waylandShortcutClient = waylandGlobalShortcut.createWaylandGlobalShortcutClient({
+      shortcutId: "interact-mode",
+      preferredTrigger: "CTRL+SHIFT+s",
+      description: "Toggle SENTRY HUD interact mode",
+      onActivate: () => hotkeyToggleHudMode(Date.now()),
+      onStatus: (st) => {
+        shortcutPortalBound = Boolean(st && st.ok);
+        shortcutPortalTrigger = st && st.trigger ? String(st.trigger) : "";
+        pushOverlayStatus();
+      },
+    });
+    waylandShortcutClient.start();
+  }
+  pushOverlayStatus();
+  // Periodically refresh observed-player / filter-list readouts so names fall off on schedule.
+  if (!fallOffRefreshTimer) {
+    fallOffRefreshTimer = setInterval(() => {
+      if (observedBook.allRows().length > 0) {
+        pushContactListsToOverlay();
+      }
+    }, 15000);
   }
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createControlWindow();
@@ -1985,6 +2164,15 @@ app.whenReady().then(() => {
 
 app.on("will-quit", () => {
   try { globalShortcut.unregisterAll(); } catch { /* never crash the quit */ }
+  if (waylandShortcutClient) {
+    try { waylandShortcutClient.stop(); } catch { /* best effort */ }
+    waylandShortcutClient = null;
+  }
+  if (fallOffRefreshTimer) {
+    clearInterval(fallOffRefreshTimer);
+    fallOffRefreshTimer = null;
+  }
+  stopCaptureStream();
 });
 
 // HUD-3: the overlay window needs the current widget settings as soon as it

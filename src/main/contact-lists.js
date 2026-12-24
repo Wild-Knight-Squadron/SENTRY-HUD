@@ -34,6 +34,28 @@
 
 const SETTINGS_KEY = "contactLists";
 
+// Observed-name fall-off choices (minutes, 1 min to 1 hour) and overlay list
+// widget layout modes (one widget per filter list vs one combined widget).
+const FALL_OFF_STEPS_MINUTES = Object.freeze([1, 2, 5, 10, 15, 30, 45, 60]);
+const DEFAULT_FALL_OFF_MINUTES = 10;
+const FALL_OFF_MIN_MINUTES = 1;
+const FALL_OFF_MAX_MINUTES = 60;
+const OVERLAY_LIST_LAYOUTS = Object.freeze(["per-list", "combined"]);
+
+function normalizeFallOffMinutes(value, fallback) {
+  const def = Number.isFinite(Number(fallback))
+    ? Math.max(FALL_OFF_MIN_MINUTES, Math.min(FALL_OFF_MAX_MINUTES, Math.round(Number(fallback))))
+    : DEFAULT_FALL_OFF_MINUTES;
+  if (value === null || value === undefined || value === "") return def;
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return def;
+  return Math.max(FALL_OFF_MIN_MINUTES, Math.min(FALL_OFF_MAX_MINUTES, n));
+}
+
+function normalizeOverlayLayout(value) {
+  return value === "combined" ? "combined" : "per-list";
+}
+
 // The row fields a rule can test. Same labels as SENTRY Overlay's
 // contact-views props where the field exists there; reputation, conduct
 // and playstyle come from the public reputation view (HUD-6 extension
@@ -68,8 +90,18 @@ function group(join = "all", ...items) {
   return { join, items };
 }
 
-function baseList(id, name, filters, fields, show = false) {
-  return { id, name, filters, fields, show, limit: 8, sort: "handle", dir: "asc" };
+function baseList(id, name, filters, fields, show = false, fallOffMinutes = DEFAULT_FALL_OFF_MINUTES) {
+  return {
+    id,
+    name,
+    filters,
+    fields,
+    show,
+    limit: 8,
+    sort: "handle",
+    dir: "asc",
+    fallOffMinutes: normalizeFallOffMinutes(fallOffMinutes, DEFAULT_FALL_OFF_MINUTES),
+  };
 }
 
 // Defaults: two starter lists, same shape as the Overlay defaults but with
@@ -77,10 +109,12 @@ function baseList(id, name, filters, fields, show = false) {
 function defaults() {
   return {
     lists: [
-      baseList("friends", "Friends", group("any", rule("rep", "gte", "50")), ["org", "rep"], true),
-      baseList("watch", "Watchlist", group("any", rule("rep", "lt", "30")), ["org", "rep", "conduct"], false),
+      baseList("friends", "Friends", group("any", rule("rep", "gte", "50")), ["org", "rep"], true, DEFAULT_FALL_OFF_MINUTES),
+      baseList("watch", "Watchlist", group("any", rule("rep", "lt", "30")), ["org", "rep", "conduct"], false, DEFAULT_FALL_OFF_MINUTES),
     ],
     selected: "",
+    overlayLayout: "per-list",
+    defaultFallOffMinutes: DEFAULT_FALL_OFF_MINUTES,
   };
 }
 
@@ -135,7 +169,7 @@ function columns(arr) {
   ))];
 }
 
-function normalizeList(v) {
+function normalizeList(v, defaultFallOff) {
   if (!v || typeof v !== "object"
     || typeof v.id !== "string" || !/^[a-z0-9_-]{1,64}$/i.test(v.id)
     || typeof v.name !== "string" || !v.name.trim()
@@ -150,6 +184,7 @@ function normalizeList(v) {
     sort: typeof v.sort === "string" && Object.hasOwn(PROPS, v.sort) ? v.sort : "handle",
     dir: v.dir === "desc" ? "desc" : "asc",
     crossView: normalizeCrossView(v.crossView),
+    fallOffMinutes: normalizeFallOffMinutes(v.fallOffMinutes, defaultFallOff),
   };
 }
 
@@ -158,11 +193,13 @@ function normalizeList(v) {
 // a corrupt/invalid list set falls back to the defaults as a unit.
 function normalizeContactLists(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
+  const defaultFallOffMinutes = normalizeFallOffMinutes(src.defaultFallOffMinutes, DEFAULT_FALL_OFF_MINUTES);
+  const overlayLayout = normalizeOverlayLayout(src.overlayLayout);
   const ids = new Set();
   const lists = [];
   if (Array.isArray(src.lists)) {
     for (const v of src.lists.slice(0, 32)) {
-      const list = normalizeList(v);
+      const list = normalizeList(v, defaultFallOffMinutes);
       if (!list || ids.has(list.id)) continue;
       ids.add(list.id);
       lists.push(list);
@@ -171,6 +208,8 @@ function normalizeContactLists(raw) {
   return {
     lists: lists.length ? lists : defaults().lists,
     selected: ids.has(src.selected) ? src.selected : "",
+    overlayLayout,
+    defaultFallOffMinutes,
   };
 }
 
@@ -347,6 +386,11 @@ function rowFromCitizen(handle, record, repView) {
 
 module.exports = {
   SETTINGS_KEY,
+  FALL_OFF_STEPS_MINUTES,
+  DEFAULT_FALL_OFF_MINUTES,
+  OVERLAY_LIST_LAYOUTS,
+  normalizeFallOffMinutes,
+  normalizeOverlayLayout,
   PROPS,
   OPS,
   LIST_FIELD_IDS,
