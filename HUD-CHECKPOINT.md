@@ -3,39 +3,65 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-- GitHub issue: SENTRY-HUD-Source#1 ([HUD-9] SENTRY-HUD packaging path:
-  Windows zip and Linux AppImage development builds, plus accepted HUD-4
-  merge)
-- Branch: overlay-dev/hud-9-packaging
-- Base: overlay-dev/t1415-hud-4-interact-mode at 14947b6 (the accepted
-  HUD-4 head). Step 1 rebuilt the verified content port (HUD-5..HUD-8 on
-  top of the HUD-8 base eabd942) as a tree on 14947b6 so the accepted
-  HUD-4 head is a real ancestor (`git merge-base --is-ancestor 14947b6
-  HEAD` passes; git merge itself is not runnable in this environment).
+- GitHub issue: SENTRY-HUD-Source#16 ([HUD] Window selection prompt appears
+  twice and is not remembered between launches, v0.1.3)
+- Branch: overlay-dev/p40-hud-16-window-pick-memory
+- Base: origin/overlay-dev/hud-0.1.3-reader-tray at 4f8de50 (per the
+  dispatch note; main holds only the README).
 - Head SHA: see git log (checkpoint commits follow each step).
-- Status: DONE pending review (steps 1-4 complete; AppImage launch
-  blocked on this host, needs a machine with libnss3 + FUSE + a display)
-- Last completed step: Step 4 - the Linux AppImage built with the final
-  config (npm run pack:linux -> dist/sentry-hud-0.1.0-linux-x64.AppImage,
-  114378099 bytes, sha256 d2a4bc82469a2d3e79eb72d32e7d3207bbc22879897b493c4f7f821adfcdb315).
-  The after-pack license check passed in the real build; the asar carries
-  src + packages (UI code + OFL fonts) + package.json, iris.wasm is
-  unpacked, the Rust toolchain output is not shipped.
-- Next step: none on this host. NAVCOM-Manager reviews and opens the
-  draft PR; the packaged-app launch check and the Windows zip build need
-  a machine with libnss3, FUSE (or --appimage-extract) and a display,
-  and Windows for the zip. Both are reported plainly in the hand-back.
-- Tests run and results: `node scripts/run-unit-tests.js` -> 21 passed,
-  0 failed (all HUD-1..HUD-8 tests + the new HUD-9 packaging test;
-  ancestry check `git merge-base --is-ancestor 14947b6 HEAD` passes).
+- Status: DONE pending review.
+- Last completed step: the fix + regression test (commits 8824e48 fix,
+  0034dc1 test-sandbox seeds).
+- What changed:
+  - src/main/window-memory.js (new, pure): the remembered window pick is a
+    match key only ({ name, id, rememberedAt }); garbage -> null; a
+    screen: id can never be stored or matched; findMatchedSource prefers
+    the remembered id among CURRENT sources, falls back to the name match,
+    never returns a whole-desktop row.
+  - src/main/settings-store.js: rememberedWindow block
+    (loadRememberedWindow / saveRememberedWindow / clearRememberedWindow;
+    load() normalizes it; garbage falls back to null).
+  - src/main/main.js: initSettingsStore restores the pick at startup;
+    readerCaptureRound makes ONE source listing per round and matches the
+    remembered pick against it first (restoreRememberedWindow), falling
+    back to the policy chooser on the SAME listing; every pick is
+    re-remembered (rememberWindowPick, persisted); a refused/cancelled
+    listing clears the saved pick (the desktop no longer grants it) and
+    the waylandPromptBlocked guard still stops the loop; stopCaptureStream
+    also clears the capture-host denial memory (explicit retry re-arms).
+  - src/renderer/capture-host.js: denial memory - a refused getUserMedia
+    marks the source denied so later rounds do not re-open the chooser
+    (one chooser per approval epoch, never a prompt loop after a cancel);
+    __sentryClearDenial re-arms after an explicit stop/retry; a fresh
+    approval clears the denial.
+  - scripts/test_hud16_window_pick_memory.js (new): regression test -
+    match-key rules, store persistence across a relaunch (second store
+    instance), the round asks once + remembers (proven red when the fix
+    calls are removed), the refused-listing clear + loop guard, and the
+    capture-host one-chooser-per-epoch behavior.
+- Next step: none on this host. NAVCOM-Manager reviews and opens the draft
+  PR; the real Wayland/KDE portal check (one dialog, remembered across
+  relaunches) needs the desktop.
+- Tests run and results: `node scripts/run-unit-tests.js` -> 25 passed,
+  1 failed, 26 files. The 1 failure (test_hud12_reader_plates_and_perf.js
+  "blank frame must yield 0 items") is the pre-existing local-artifact
+  failure: it depends on the untracked iris.wasm build artifact on this
+  host and is unaffected by this diff (the same file passes on base
+  4f8de50 without the wasm and fails identically with it; reader/WASM
+  code untouched here).
 - Open questions: none.
-- UNVERIFIED: the packaged Linux app launch (this host has no libnss3,
-  no FUSE and no display; the binary stops at the dynamic linker), the
-  Windows build and launch (this host is Linux-only), real in-game
-  overlay, live public reputation endpoints (tests use mocked clients).
-- Commit state: step 1 committed; checkpoint pushed with it.
+- UNVERIFIED: the real Wayland/KDE portal behavior (one dialog, saved
+  permission restore, PipeWire session reuse) - needs the desktop; Windows
+  checks; the pre-existing hud12 blank-frame failure.
+- Commit state: fix + test-sandbox commits pushed (8824e48, 0034dc1).
 
 ## Work log
+
+### 2026-12-24 - GitHub issue 16: window pick ask-once + remember
+
+- See the status block above. Branch overlay-dev/p40-hud-16-window-pick-
+  memory on top of 4f8de50; suite 25/26 (the 1 failure pre-existing on
+  the base with the local wasm artifact).
 
 ### 2026-12-23 - HUD-9 step 4: Linux AppImage build (GitHub issue 1)
 
