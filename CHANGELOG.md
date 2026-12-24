@@ -9,9 +9,26 @@ the version numbers follow the SENTRY Overlay release line.
 ### Fixed
 
 - **Filtered contact list Remove button.** Clicking Remove on a filter row now removes that row. The button previously had no effect.
-
+- **Name reader missed readable nameplates.** The reader now reads each
+  nameplate separately, so player handles such as RADIOACTIVE_RAT and
+  DIRTYXWOLF are read. (Names printed on ships, such as capital ship names,
+  are not player handles.)
+- **Filtered lists missing on the overlay at startup.** The overlay is now
+  sent the contact lists when it finishes loading.
+- **Control window slow to react to clicks.** Name reading moved off the
+  process that handles the control window, frames are passed as raw image
+  data instead of a large text copy, and the reader checks less often
+  (about once a second instead of four times a second), so clicks on tabs
+  no longer wait behind the reader.
 
 ### Added
+
+- **Tray icon.** Every running SENTRY HUD instance shows a system tray icon
+  on Linux and Windows. Its tooltip and menu show that instance's version
+  (for example "SENTRY HUD 0.1.3"), so an older copy left running in the
+  background can be told apart. The menu can show that instance's control
+  window or quit that instance. If the tray cannot be created, the app
+  still starts.
 
 - **HUD-8: filtered contact lists** (ticket 1419). Filter player contacts
   by org, reputation, conduct, playstyle reports and handle. A list can
