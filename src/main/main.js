@@ -81,6 +81,11 @@ let hudMode = MODE_PLAY;
 let followTimer = null;
 let gameFound = false;
 let gameDetectedVia = "";
+// HUD-13 review correction: the last poll's "game window is really on screen"
+// verdict (a real matched window, not hidden). A process-only /proc row
+// (Wayland) leaves this false: a StarCitizen.exe process can exist while the
+// game window is not on screen, and that alone must never show the overlay.
+let gameOnScreenFlag = false;
 let keepOverlayVisible = false;
 let lastRows = [];
 const IS_WAYLAND = process.platform === "linux"
@@ -310,11 +315,12 @@ function applyMode(mode) {
         try { overlayWindow.focus(); } catch { /* platform optional */ }
       }
     } else if (overlayVisibility.overlayShouldShow({
-      gameDetected: gameFound,
+      gameDetected: gameOnScreenFlag,
       interact: false,
       keepVisible: keepOverlayVisible,
     })) {
-      // Play mode with the game detected or keep-visible on: show if hidden.
+      // Play mode with a real game window on screen (not a bare process) or
+      // keep-visible on: show if hidden.
       if (typeof overlayWindow.isVisible === "function" && !overlayWindow.isVisible()) {
         if (typeof overlayWindow.showInactive === "function") {
           try { overlayWindow.showInactive(); } catch { /* platform optional */ }
@@ -586,6 +592,10 @@ function syncOverlay() {
   findGameWindow().then((row) => {
     gameFound = Boolean(row);
     gameDetectedVia = row && row.via ? String(row.via) : "";
+    // HUD-13 review correction: remember the real on-screen verdict. A
+    // process-only /proc row (Wayland) is NOT on screen: the game window
+    // could be booting, shutting down or minimized.
+    gameOnScreenFlag = Boolean(row) && overlayVisibility.gameRowIsOnScreen(row);
     lastGameRow = row;
     lastGameRect = row
       ? { x: row.x, y: row.y, width: row.width, height: row.height }
@@ -594,10 +604,11 @@ function syncOverlay() {
     const state = row
       ? { attached: true, bounds: { x: row.x, y: row.y, width: row.width, height: row.height } }
       : { attached: false };
-    // HUD-13: the shared pure visibility rule. A process-only detection
-    // row that reports the window hidden (minimized/withdrawn) does not
-    // count as game running unless the keep-visible option is on.
-    const gameOnScreen = Boolean(row) && overlayVisibility.gameRowIsOnScreen(row);
+    // HUD-13: the shared pure visibility rule. A process-only detection row
+    // never counts as game running, and a real window that reports hidden
+    // (minimized/withdrawn) does not either - the overlay stays hidden
+    // unless interact mode or the keep-visible option is on.
+    const gameOnScreen = gameOnScreenFlag;
     const shouldShow = overlayVisibility.overlayShouldShow({
       gameDetected: gameOnScreen,
       interact: hudMode === MODE_INTERACT,

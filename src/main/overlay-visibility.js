@@ -35,13 +35,30 @@ function overlayShouldShow(options) {
   return gameDetected || interact || keep;
 }
 
-// Whether a detected game window row counts as "game running". A real game
-// window (wmctrl/xprop matched) is on screen unless it explicitly reports
-// hidden (minimized/withdrawn): a hidden window is not on screen, so the
-// overlay stays hidden unless the keep-visible option is on. A row with no
-// state information is treated as on screen (unknown is not hidden).
+// Whether a detection row names a process-only fallback rather than a real
+// matched game window. On Wayland the window list cannot see the game
+// window, so the poll falls back to the StarCitizen.exe process existing
+// (/proc). Those rows carry via "proc"/"proc-wayland" and the marker id
+// "wayland-proc".
+function isProcessOnlyRow(row) {
+  if (!row || typeof row !== "object") return false;
+  const via = String(row.via || "");
+  if (via === "proc" || via === "proc-wayland") return true;
+  return String(row.id || "") === "wayland-proc";
+}
+
+// Whether a detected game window row counts as "game running" (and the
+// overlay may show for it). A real game window (wmctrl/xprop matched) is on
+// screen unless it explicitly reports hidden (minimized/withdrawn): a hidden
+// window is not on screen, so the overlay stays hidden unless the keep-visible
+// option is on. A process-only row (Wayland /proc fallback) NEVER counts as
+// game running by itself: a StarCitizen.exe process can exist while the game
+// window is not on screen (booting, shutting down, or minimized), and the
+// process existing is not proof the overlay should show. The overlay shows
+// for it only when interact mode or the keep-visible option is on.
 function gameRowIsOnScreen(row) {
   if (!row || typeof row !== "object") return false;
+  if (isProcessOnlyRow(row)) return false;
   const hidden = row.hidden === true || String(row.state || "") === "hidden";
   if (hidden) return false;
   return true;
@@ -51,5 +68,6 @@ module.exports = {
   KEEP_VISIBLE_KEY,
   normalizeKeepOverlayVisible,
   overlayShouldShow,
+  isProcessOnlyRow,
   gameRowIsOnScreen,
 };

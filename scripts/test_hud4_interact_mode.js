@@ -108,6 +108,9 @@ const root = path.join(__dirname, "..");
     overlayWindow,
     hudMode: policy.MODE_PLAY,
     gameFound: false,
+    // HUD-13 review correction: applyMode play-mode branch reads the real
+    // on-screen verdict (a process-only /proc row is not on screen).
+    gameOnScreenFlag: false,
     keepOverlayVisible: false,
     lastHotkeyTriggerAt: null,
     auxiliaryWindows,

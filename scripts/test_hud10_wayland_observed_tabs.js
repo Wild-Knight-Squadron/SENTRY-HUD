@@ -142,10 +142,28 @@ function mkdtempKeepVisible() {
   assert.strictEqual(vis.gameRowIsOnScreen({ id: "0x1", via: "wmctrl", state: "hidden" }), false);
   assert.strictEqual(vis.gameRowIsOnScreen({ id: "0x1", via: "wmctrl", state: "", hidden: false }), true);
   assert.strictEqual(vis.gameRowIsOnScreen(null), false);
-  // A process-only detection row (Wayland) is running when not hidden:
-  // the launcher alone does not start the game process, so a bare
-  // StarCitizen.exe process with no hidden verdict counts as running.
-  assert.strictEqual(vis.gameRowIsOnScreen({ id: "wayland-proc", via: "proc-wayland" }), true);
+
+  // 2b. HUD-13 review correction: a process-only detection row (the Wayland
+  // /proc fallback) NEVER counts as game running by itself. A StarCitizen.exe
+  // process can exist while the game window is not on screen (booting,
+  // shutting down, minimized), so the overlay must not show for it alone -
+  // only interact mode or the persisted keep-visible option may show it.
+  const procRowWayland = { id: "wayland-proc", x: 0, y: 0, width: 1920, height: 1080, state: "", windowClass: "StarCitizen.exe", title: "Star Citizen", via: "proc-wayland" };
+  assert.strictEqual(vis.isProcessOnlyRow(procRowWayland), true);
+  assert.strictEqual(vis.isProcessOnlyRow({ id: "0x9", via: "proc" }), true);
+  assert.strictEqual(vis.isProcessOnlyRow({ id: "wayland-proc", via: "wmctrl" }), true);
+  assert.strictEqual(vis.isProcessOnlyRow({ id: "0x1", via: "wmctrl" }), false);
+  assert.strictEqual(vis.isProcessOnlyRow(null), false);
+  // The row itself never counts as on screen (no hidden verdict needed).
+  assert.strictEqual(vis.gameRowIsOnScreen(procRowWayland), false);
+  assert.strictEqual(vis.gameRowIsOnScreen({ id: "x", via: "proc" }), false);
+  // And the full show rule for the process-only case: process exists but the
+  // game window is not provably on screen -> hidden, unless interact mode or
+  // the keep-visible option is on.
+  const procVisible = vis.overlayShouldShow({ gameDetected: vis.gameRowIsOnScreen(procRowWayland), interact: false, keepVisible: false });
+  assert.strictEqual(procVisible, false, "process-only detection must never show the overlay by itself");
+  assert.strictEqual(vis.overlayShouldShow({ gameDetected: false, interact: true, keepVisible: false }), true, "interact mode still shows");
+  assert.strictEqual(vis.overlayShouldShow({ gameDetected: false, interact: false, keepVisible: true }), true, "keep-visible still shows");
 
   // 3. The keep-visible choice persists through the settings store.
   const dir = mkdtempKeepVisible();
@@ -169,6 +187,10 @@ function mkdtempKeepVisible() {
   // 4. main.js wiring: the startup show path is gone, the follow poll and
   // applyMode route through the shared rule, and the IPC handler persists.
   const mainSrc = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
+  // The process-only row is marked via "proc-wayland"/"proc" in findGameWindow;
+  // the shared rule (not the row) decides visibility, so the overlay must not
+  // be shown for a bare process.
+  assert.ok(mainSrc.includes('via: IS_WAYLAND ? "proc-wayland" : "proc"'), "the /proc fallback row keeps its via marker");
   const didFinishIdx = mainSrc.indexOf('overlayWindow.webContents.once("did-finish-load"');
   assert.ok(didFinishIdx > 0, "did-finish-load handler must exist");
   const didFinishBlock = mainSrc.slice(didFinishIdx, mainSrc.indexOf("});", didFinishIdx));
@@ -181,6 +203,71 @@ function mkdtempKeepVisible() {
   const initStoreBlock = mainSrc.slice(mainSrc.indexOf("function initSettingsStore()"),
     mainSrc.indexOf("function citizenLookupClient()"));
   assert.ok(initStoreBlock.includes("normalizeKeepOverlayVisible"), "startup restores the persisted keep-visible choice");
+
+  // 5. HUD-13 review correction (behavioral): applyMode's play-mode branch
+  // must not show the overlay just because a StarCitizen.exe process exists.
+  // The play-mode branch reads the real on-screen verdict (gameOnScreenFlag);
+  // a process-only poll row leaves it false, so switching modes keeps the
+  // overlay hidden unless interact mode or keep-visible is on.
+  const vm = require("vm");
+  const policy = require(path.join(root, "src", "main", "window-policy.js"));
+  const applyModeStart = mainSrc.indexOf("function applyMode(mode) {");
+  const applyModeEnd = mainSrc.indexOf("// --- HUD-4: interact mode");
+  assert.ok(applyModeStart > 0 && applyModeEnd > applyModeStart, "applyMode block must be found");
+  const applyModeBlock = mainSrc.slice(applyModeStart, applyModeEnd);
+  // Guard against the old leak: the play-mode branch must not read gameFound
+  // (the raw found flag) as the show verdict anymore.
+  assert.ok(!applyModeBlock.includes("gameDetected: gameFound,"), "applyMode play-mode must use the on-screen verdict, not the raw found flag");
+  let shownCount = 0;
+  let hiddenCount = 0;
+  const fakeOverlay = {
+    isDestroyed: () => false,
+    isVisible: () => false,
+    setFocusable: () => {},
+    setIgnoreMouseEvents: () => {},
+    setBounds: () => {},
+    focus: () => {},
+    show() { shownCount += 1; },
+    showInactive() { shownCount += 1; },
+    hide() { hiddenCount += 1; },
+    webContents: { send: () => {} },
+  };
+  const applySandbox = {
+    MODE_PLAY: policy.MODE_PLAY,
+    MODE_INTERACT: policy.MODE_INTERACT,
+    normalizeMode: policy.normalizeMode,
+    overlayIgnoreMouseOptions: policy.overlayIgnoreMouseOptions,
+    overlayVisibility: vis,
+    overlayWindow: fakeOverlay,
+    hudMode: policy.MODE_PLAY,
+    gameFound: true,          // a process-only poll row: found but not on screen
+    gameOnScreenFlag: false,  // the real verdict for that row
+    lastGameRect: null,
+    keepOverlayVisible: false,
+    overlayBoundsForGameRect: () => null,
+    primaryDisplayArea: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+    controlWindow: null,
+    pushOverlayStatus: () => {},
+    console,
+  };
+  vm.createContext(applySandbox);
+  vm.runInContext(applyModeBlock, applySandbox);
+  vm.runInContext("this.applyModeTest = applyMode;", applySandbox);
+  // Process exists (gameFound true) but the window is not on screen:
+  // switching to play mode must NOT show the overlay.
+  applySandbox.applyModeTest(policy.MODE_PLAY);
+  assert.strictEqual(shownCount, 0, "a bare StarCitizen.exe process must not show the overlay");
+  // Keep-visible on: the same poll must show it (the documented exception).
+  applySandbox.keepOverlayVisible = true;
+  applySandbox.applyModeTest(policy.MODE_PLAY);
+  assert.strictEqual(shownCount, 1, "keep-visible still shows the overlay");
+  // A real game window on screen: play mode shows it.
+  applySandbox.keepOverlayVisible = false;
+  applySandbox.gameOnScreenFlag = true;
+  applySandbox.gameFound = true;
+  applySandbox.applyModeTest(policy.MODE_PLAY);
+  assert.strictEqual(shownCount, 2, "a real on-screen game window shows the overlay");
+  console.log("HUD-13 applyMode play-mode process-only guard: ok");
   console.log("HUD-13 overlay visibility rule, persistence and wiring: ok");
 }
 
