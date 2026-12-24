@@ -3,7 +3,46 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-## Current ticket: SENTRY-HUD-Source#18 (combined draft build of the six reviewed fixes)
+## Current ticket: SENTRY-HUD-Source#19 (restart case: overlay visible again after Star Citizen fully exits and restarts)
+
+- GitHub issue: SENTRY-HUD-Source#19 ([HUD] Show the overlay again after
+  Star Citizen fully exits and starts again; bug, p1; follow-up noted in
+  the Dec 24 review of HUD issue #13; keep it a draft, do not merge/tag/
+  publish a release, do not change the version).
+- Branch: overlay-dev/hud-0.1.4-restart-visible
+- Base: origin/overlay-dev/hud-0.1.4-combined-fixes at 48a2d2d (left
+  unchanged; the combined draft stays available for review).
+- Head SHA: see git log (checkpoint commits follow each step).
+- Fix: main.js syncOverlay now clears the one-way gone proof
+  (captureStreamGone) when the follow poll finds NO game row AND the Star
+  Citizen process itself has FULLY exited (new checkGameProcessExited:
+  /proc cmdline scan on Linux, tasklist image-name check on Windows,
+  throttled, injectable test seam). A leftover process with no game window
+  keeps the proof (the reader-off path must not show the overlay again).
+  The check is a process check only: no getSources, no capture listing, no
+  new ScreenCast prompt (issue #9). A fresh successful grab and the
+  capture-ended report keep the existing proof semantics.
+- Tests: new block 9 in scripts/test_hud10_wayland_observed_tabs.js
+  (restart with the reader off clears the proof and the next launch shows
+  the overlay with zero getSources/grabs; leftover process keeps the proof
+  and stays hidden; reader-on restart re-acquires and shows). Proven red
+  against the base 48a2d2d with a temporary driver (source gate +
+  behavioral stub-checker mode), driver deleted before commit.
+- Suite: `node scripts/run-unit-tests.js` -> 29 passed, 1 failed, 30
+  files. The 1 failure (test_hud12_reader_plates_and_perf.js, blank frame)
+  is the pre-existing local iris.wasm-artifact failure; it reproduces on
+  the untouched base.
+- Local builds (per the issue's done-when; LOCAL ONLY, no upload/tag/
+  publish): see the hand-in note on GitHub issue #19.
+- Next step: none on this host. NAVCOM-Manager reviews and opens the
+  draft PR from 48a2d2d...overlay-dev/hud-0.1.4-restart-visible; Windows
+  checks and the real in-game overlay need a machine with the game.
+- UNVERIFIED: the real in-game overlay on a live Wayland session, Windows
+  tasklist behavior, the pre-existing hud12 failure.
+- Commit state: committed and pushed on
+  overlay-dev/hud-0.1.4-restart-visible.
+
+## Previous ticket: SENTRY-HUD-Source#18 (combined draft build of the six reviewed fixes)
 
 - GitHub issue: SENTRY-HUD-Source#18 ([HUD] Combine reviewed fixes #3,
   #13, #14, #15, #16 and #17 into one draft build; Joe approved Dec 24,
