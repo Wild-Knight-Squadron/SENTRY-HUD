@@ -123,19 +123,147 @@ async function main() {
     const none = hydration.keysNeeded([]);
     assert.strictEqual(none.intel, false);
     assert.strictEqual(none.orgDetails, false);
+    assert.strictEqual(none.orgRep, false);
     assert.strictEqual(none.reputation, false);
+    assert.strictEqual(none.avatars, false);
+
+    // Membership-only keys come from the citizen record: never request orgDetails!
+    const membershipOnly = hydration.keysNeeded([
+      "mainOrg.sid", "mainOrg.rank", "mainOrg.rankNumber",
+      "affiliateOrgs.sids", "affiliateOrgs.ranks", "orgs.sids",
+      "mainOrg", "auxOrgs", "org",
+    ]);
+    assert.strictEqual(membershipOnly.orgDetails, false, "membership-only keys must not request orgDetails");
+    assert.strictEqual(membershipOnly.orgRep, false, "membership-only keys must not request orgRep");
+    assert.strictEqual(membershipOnly.avatars, false, "membership-only keys must not request avatars");
+
+    // Default widget fields + default list fields must NOT trigger org lookups, intel or avatars.
+    const defaults = hydration.keysNeeded(["mainOrg", "title", "org", "rep", "conduct", "playstyle"]);
+    assert.strictEqual(defaults.reputation, true, "default lists need player reputation");
+    assert.strictEqual(defaults.orgDetails, false, "default selections must not request orgDetails");
+    assert.strictEqual(defaults.orgRep, false, "default selections must not request orgRep");
+    assert.strictEqual(defaults.intel, false, "default selections must not request intel");
+    assert.strictEqual(defaults.avatars, false, "default selections must not request avatars");
+
+    // Org detail keys DO request orgDetails.
+    const orgDetail = hydration.keysNeeded(["mainOrg.name", "affiliateOrgs.activities"]);
+    assert.strictEqual(orgDetail.orgDetails, true, "org detail keys request orgDetails");
+    assert.strictEqual(orgDetail.orgRep, false, "org detail keys do not request orgRep");
+
+    // Org reputation keys request orgRep without needing orgDetails.
+    const orgRep = hydration.keysNeeded(["mainOrg.repScore", "affiliateOrgs.conductTags"]);
+    assert.strictEqual(orgRep.orgRep, true, "org rep keys request orgRep");
+    assert.strictEqual(orgRep.orgDetails, false, "org rep keys alone do not request orgDetails");
+
+    // Avatar keys request avatars (and orgDetails only when org avatar is requested).
+    const playerAv = hydration.keysNeeded(["player.avatar"]);
+    assert.strictEqual(playerAv.avatars, true, "player.avatar requests avatars");
+    assert.strictEqual(playerAv.orgDetails, false, "player.avatar does not request orgDetails");
+    const orgAv = hydration.keysNeeded(["mainOrg.avatar"]);
+    assert.strictEqual(orgAv.avatars, true, "mainOrg.avatar requests avatars");
+    assert.strictEqual(orgAv.orgDetails, true, "mainOrg.avatar needs orgDetails for avatar_url");
+
     const rep = hydration.keysNeeded(["rep"]);
     assert.strictEqual(rep.reputation, true);
-    const org = hydration.keysNeeded(["mainOrg"]);
-    assert.strictEqual(org.orgDetails, true);
     const tags = hydration.keysNeeded(["tags"]);
     assert.strictEqual(tags.reputation, true);
     const intel = hydration.keysNeeded(["player.privateTags"]);
     assert.strictEqual(intel.intel, true);
-    const legacy = hydration.keysNeeded(["conduct", "org"]);
-    assert.strictEqual(legacy.reputation, true);
-    assert.strictEqual(legacy.orgDetails, true);
-    console.log("confirm: keysNeeded: ok");
+    console.log("confirm: keysNeeded (including default zero-org-lookup rule): ok");
+  }
+
+  // --- 3d. batch reputation endpoint (POST /api/v1/public/reputation/batch) ----
+  {
+    const repReports = require(root + "/src/main/reputation-reports.js");
+    const requests = [];
+    let clock = 50000;
+    const sleeps = [];
+    const client = repReports.createReputationReports({
+      base: "https://api.example.invalid",
+      version: "0.1.6-test",
+      now: () => clock,
+      sleep: async (ms) => { sleeps.push(ms); clock += ms; },
+      rand: () => 0.5,
+      fetch: async (url, init) => {
+        requests.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : null });
+        if (init.method === "POST" && url.endsWith("/api/v1/public/reputation/batch")) {
+          const parsed = JSON.parse(init.body);
+          return {
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({
+              results: parsed.targets.map((t, idx) => ({
+                target_type: t.type,
+                target_id: t.id,
+                reputation: {
+                  score: idx + 1,
+                  score_label: "Trusted",
+                  confidence: "high",
+                  quorum_met: true,
+                },
+                tags: {
+                  conduct: [{ tag_id: "helpful", label: "Helpful", count: 3 }],
+                  playstyle: [{ tag_id: "trader", label: "Trader", count: 2 }],
+                },
+                summary: "Batch summary " + t.id,
+              })),
+              missing: [],
+            }),
+          };
+        }
+        return {
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({
+            reputation: { score: 7, score_label: "Good", confidence: "medium", quorum_met: true },
+            tags: { conduct: [], playstyle: [] },
+            summary: "Single summary",
+          }),
+        };
+      },
+    });
+
+    // Multiple targets -> ONE POST /api/v1/public/reputation/batch call.
+    const batchRes = await client.publicViewsBatch([
+      { type: "citizen", id: "SynthPilotA" },
+      { type: "org", id: "ORGMAIN" },
+      { type: "org", id: "ORGAFF1" },
+      { type: "org", id: "orgmain" }, // duplicate should be deduped
+    ]);
+    assert.strictEqual(batchRes.state, "ok");
+    assert.strictEqual(requests.length, 1, "3 unique targets fetched in 1 batch POST");
+    assert.strictEqual(requests[0].method, "POST");
+    assert.ok(requests[0].url.endsWith("/api/v1/public/reputation/batch"));
+    assert.strictEqual(requests[0].body.targets.length, 3, "duplicates removed before POST");
+    assert.strictEqual(batchRes.views["citizen/synthpilota"].score, 1);
+    assert.strictEqual(batchRes.views["citizen/synthpilota"].scoreLabel, "Trusted");
+    assert.strictEqual(batchRes.views["org/orgmain"].score, 2);
+    assert.strictEqual(batchRes.views["org/orgaff1"].score, 3);
+
+    // Repeat call for same targets -> 0 network requests (served from cache).
+    const cachedRes = await client.publicViewsBatch([
+      { type: "citizen", id: "synthpilota" },
+      { type: "org", id: "ORGMAIN" },
+    ]);
+    assert.strictEqual(requests.length, 1, "cached batch targets make zero network calls");
+    assert.strictEqual(cachedRes.views["org/orgmain"].score, 2);
+
+    // Single uncached target -> single GET (not a 1-item batch POST).
+    const singleRes = await client.publicViewsBatch([{ type: "org", id: "ORGSINGLE" }]);
+    assert.strictEqual(singleRes.state, "ok");
+    assert.strictEqual(requests.length, 2);
+    assert.strictEqual(requests[1].method, "GET");
+    assert.strictEqual(singleRes.views["org/orgsingle"].score, 7);
+
+    // >50 targets -> chunked into 50 + remainder POST calls.
+    const many = [];
+    for (let i = 0; i < 52; i += 1) many.push({ type: "org", id: "BATCHORG" + i });
+    const manyRes = await client.publicViewsBatch(many);
+    assert.strictEqual(manyRes.state, "ok");
+    assert.strictEqual(requests.length, 4, "52 targets chunked into 2 POST requests");
+    assert.strictEqual(requests[2].body.targets.length, 50);
+    assert.strictEqual(requests[3].body.targets.length, 2);
+    console.log("confirm: batch reputation endpoint (POST /api/v1/public/reputation/batch): ok");
   }
 
   // --- 4. avatar cache: allowlist, size, type, LRU -----------------------------

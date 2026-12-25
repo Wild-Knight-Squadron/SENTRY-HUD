@@ -1152,16 +1152,22 @@ async function enrichTagsForOverlay(tags) {
     || widgetSettings.fields.indexOf("tags") !== -1
     || listsNeedReputation(listsBook.lists);
   if (wantRep) {
-    for (const tag of out) {
-      if (!tag.repHandle) continue;
-      let view = null;
+    const repTargets = out
+      .filter((t) => Boolean(t.repHandle))
+      .map((t) => ({ type: "citizen", id: t.repHandle }));
+    if (repTargets.length > 0) {
+      let views = {};
       try {
-        const res = await reputationReportsClient().publicView("citizen", tag.repHandle);
-        if (res && res.state === "ok" && res.view) view = res.view;
+        const res = await reputationReportsClient().publicViewsBatch(repTargets);
+        if (res && res.views) views = res.views;
       } catch { /* a reputation failure never blocks a tag */ }
-      if (view) {
-        tag.repView = view;
-        tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view);
+      for (const tag of out) {
+        if (!tag.repHandle) continue;
+        const view = views[`citizen/${String(tag.repHandle).trim().toLowerCase()}`] || null;
+        if (view) {
+          tag.repView = view;
+          tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view);
+        }
       }
     }
   }
@@ -1172,7 +1178,6 @@ async function enrichTagsForOverlay(tags) {
       if (row) rowsById.set(row.id, row);
       observedBook.updateEnrichment(tag.repHandle || tag.display, row, tag.state);
     }
-    pushObservedPlayersToControl();
   }
   // v0.1.6 (issue #25): opt-in full field hydration. Only when something
   // selected (widget fields, list row fields or filter fields) needs a
@@ -1180,7 +1185,10 @@ async function enrichTagsForOverlay(tags) {
   // behavior and request counts stay as today. Extra data is loaded only
   // where keysNeeded says it is needed; avatars become cached data: URIs
   // in the main process; private intel only when signed in.
-  await hydrateOverlayTags(out, records);
+  await hydrateOverlayTags(out, records, rowsById);
+  if (typeof observedBook !== "undefined" && observedBook) {
+    pushObservedPlayersToControl();
+  }
   return out;
 }
 
@@ -1205,21 +1213,41 @@ function selectedFieldKeys() {
 
 // Attach the flat `fields` map to the ready tags (additive only: existing
 // properties stay). Never throws; a failure leaves the tags untouched.
-async function hydrateOverlayTags(tags, records) {
+async function hydrateOverlayTags(tags, records, rowsById) {
   try {
     const ids = selectedFieldKeys();
     const need = fieldHydration.keysNeeded(ids);
-    const anyNeed = need.player || need.reputation || need.orgDetails || need.orgRep || need.intel;
+    const anyNeed = need.player || need.reputation || need.orgDetails || need.orgRep || need.intel || need.avatars;
     if (!anyNeed) return;
+    const tagList = Array.isArray(tags) ? tags : [];
     const credential = currentApiCredential();
-    for (const tag of Array.isArray(tags) ? tags : []) {
+    // Batch all needed org public reputation views across all ready tags in
+    // one POST /api/v1/public/reputation/batch request (when >= 2 orgs).
+    let batchedOrgRep = {};
+    if (need.orgRep) {
+      const orgTargets = [];
+      for (const tag of tagList) {
+        const rec = records instanceof Map ? records.get(tag.id) : null;
+        if (!rec || tag.state !== "ready") continue;
+        for (const sid of fieldHydration.neededOrgSids(rec)) {
+          orgTargets.push({ type: "org", id: sid });
+        }
+      }
+      if (orgTargets.length > 0) {
+        try {
+          const res = await reputationReportsClient().publicViewsBatch(orgTargets);
+          if (res && res.views) batchedOrgRep = res.views;
+        } catch { /* a missing org rep never blocks hydration */ }
+      }
+    }
+    for (const tag of tagList) {
       const rec = records instanceof Map ? records.get(tag.id) : null;
       if (!rec || tag.state !== "ready") continue;
       try {
-        // Org details: only the orgs this player is actually in (capped),
-        // through the cached org lookup client.
+        // Org details: fetched ONLY when an org-detail key is selected (never
+        // for membership-only keys like mainOrg.sid / mainOrg.rank).
         const orgDetails = {};
-        if (need.orgDetails || need.orgRep) {
+        if (need.orgDetails) {
           for (const sid of fieldHydration.neededOrgSids(rec)) {
             try {
               const res = await orgLookupClientInstance().lookup(sid);
@@ -1227,14 +1255,12 @@ async function hydrateOverlayTags(tags, records) {
             } catch { /* a missing org detail never blocks hydration */ }
           }
         }
-        // Org public reputation views.
+        // Org public reputation views from the batch pass above.
         const orgRepViews = {};
         if (need.orgRep) {
-          for (const sid of Object.keys(orgDetails)) {
-            try {
-              const res = await reputationReportsClient().publicView("org", sid);
-              if (res && res.state === "ok" && res.view) orgRepViews[sid] = res.view;
-            } catch { /* same */ }
+          for (const sid of fieldHydration.neededOrgSids(rec)) {
+            const v = batchedOrgRep[`org/${String(sid).trim().toLowerCase()}`];
+            if (v) orgRepViews[sid] = v;
           }
         }
         // Private intel: only when signed in AND a selected key needs it.
@@ -1267,23 +1293,27 @@ async function hydrateOverlayTags(tags, records) {
           intel,
         });
         // Avatars become cached data: URIs in the main process (the overlay
-        // CSP is img-src 'self' data:); a missing/failed avatar gives null.
-        try {
-          const av = fields["player.avatar"];
-          if (av) fields["player.avatar"] = await avatarCacheClientInstance().get(av);
-          for (const k of ["mainOrg.avatar"]) {
-            if (fields[k]) fields[k] = await avatarCacheClientInstance().get(fields[k]);
-          }
-          if (Array.isArray(fields["affiliateOrgs.avatars"])) {
-            for (let i = 0; i < fields["affiliateOrgs.avatars"].length; i += 1) {
-              const v = fields["affiliateOrgs.avatars"][i];
-              if (v) fields["affiliateOrgs.avatars"][i] = await avatarCacheClientInstance().get(v);
+        // CSP is img-src 'self' data:); only fetched when an avatar field is selected.
+        if (need.avatars) {
+          try {
+            const av = fields["player.avatar"];
+            if (av) fields["player.avatar"] = await avatarCacheClientInstance().get(av);
+            for (const k of ["mainOrg.avatar"]) {
+              if (fields[k]) fields[k] = await avatarCacheClientInstance().get(fields[k]);
             }
-          }
-        } catch { /* an avatar failure never blocks a tag */ }
+            if (Array.isArray(fields["affiliateOrgs.avatars"])) {
+              for (let i = 0; i < fields["affiliateOrgs.avatars"].length; i += 1) {
+                const v = fields["affiliateOrgs.avatars"][i];
+                if (v) fields["affiliateOrgs.avatars"][i] = await avatarCacheClientInstance().get(v);
+              }
+            }
+          } catch { /* an avatar failure never blocks a tag */ }
+        }
         tag.fields = fields;
-        const row = rowsById.get("p:" + String(tag.repHandle || tag.display || "").trim().toLowerCase());
-        if (row) row.fields = fields;
+        if (rowsById instanceof Map) {
+          const row = rowsById.get("p:" + String(tag.repHandle || tag.display || "").trim().toLowerCase());
+          if (row) row.fields = fields;
+        }
       } catch { /* hydration never breaks a tag */ }
     }
   } catch { /* same */ }

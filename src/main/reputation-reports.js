@@ -202,6 +202,8 @@ function parsePublicView(data) {
     .filter((t) => t.tag_id);
   return {
     score,
+    scoreLabel: typeof rep.score_label === "string" ? rep.score_label.slice(0, 80) : "",
+    confidence: typeof rep.confidence === "string" ? rep.confidence.slice(0, 40) : "",
     quorumMet: rep.quorum_met === true,
     conduct,
     playstyle,
@@ -329,12 +331,16 @@ function createReputationReports(deps) {
     return { tags, source: "api" };
   }
 
+  function viewCacheKey(type, id) {
+    return `${type}/${String(id || "").trim().toLowerCase()}`;
+  }
+
   // --- the public reputation view (optional widget display) ---------------
   async function publicView(targetType, targetId) {
     const type = normalizeTargetType(targetType);
     const id = String(targetId == null ? "" : targetId).trim();
     if (!type || !id) return { state: "error", view: null };
-    const key = `${type}/${id}`;
+    const key = viewCacheKey(type, id);
     const cached = cacheGet(key);
     if (cached) return cached;
     const seg = type === "org" ? `orgs/${encodeURIComponent(id)}` : `citizens/${encodeURIComponent(id)}`;
@@ -344,18 +350,98 @@ function createReputationReports(deps) {
     });
     if (!res) return { state: "error", view: null };
     const decision = classifyOutcome(res.status, res.data, res.headers);
+    if (decision.kind === "retry") {
+      const wait = jitter(Math.max(decision.retryAfterMs, PACING_MIN_MS), rand);
+      backoffUntil = now() + wait;
+      return { state: "error", view: null };
+    }
     if (decision.kind === "unavailable") {
       // Flag off: the view is simply not shown (never a failure of the
       // basic citizen lookup - that route is independent).
       return { state: "unavailable", view: null };
     }
     if (decision.kind !== "ok") {
-      return { state: decision.kind === "retry" ? "error" : "unavailable", view: null };
+      return { state: "unavailable", view: null };
     }
     const view = parsePublicView(res.data);
     const out = { state: "ok", view };
     cacheSet(key, VIEW_TTL_MS, out);
     return out;
+  }
+
+  // --- batch public reputation views (POST /api/v1/public/reputation/batch) ---
+  // Fetches up to 50 uncached targets per POST request, serving cached hits
+  // immediately without network calls and falling back to single GET for 1 target.
+  async function publicViewsBatch(targets) {
+    const views = {};
+    const list = Array.isArray(targets) ? targets : [];
+    const missing = [];
+    const seen = new Set();
+    for (const raw of list) {
+      if (!raw || typeof raw !== "object") continue;
+      const type = normalizeTargetType(raw.type || raw.targetType);
+      const id = String(raw.id != null ? raw.id : (raw.targetId != null ? raw.targetId : "")).trim();
+      if (!type || !id) continue;
+      const key = viewCacheKey(type, id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cached = cacheGet(key);
+      if (cached) {
+        if (cached.state === "ok" && cached.view) views[key] = cached.view;
+        continue;
+      }
+      missing.push({ type, id, key });
+    }
+    if (!missing.length) return { state: "ok", views };
+    if (missing.length === 1) {
+      const one = missing[0];
+      const res = await publicView(one.type, one.id);
+      if (res.state === "ok" && res.view) views[one.key] = res.view;
+      return { state: res.state, views };
+    }
+    const BATCH_MAX = 50;
+    let lastState = "ok";
+    for (let i = 0; i < missing.length; i += BATCH_MAX) {
+      const chunk = missing.slice(i, i + BATCH_MAX);
+      const body = { targets: chunk.map((t) => ({ type: t.type, id: t.id })) };
+      const res = await request(`${base}/api/v1/public/reputation/batch`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "User-Agent": userAgent,
+        },
+        body: JSON.stringify(body),
+      });
+      if (!res) { lastState = "error"; continue; }
+      const decision = classifyOutcome(res.status, res.data, res.headers);
+      if (decision.kind === "retry") {
+        const wait = jitter(Math.max(decision.retryAfterMs, PACING_MIN_MS), rand);
+        backoffUntil = now() + wait;
+        lastState = "error";
+        continue;
+      }
+      if (decision.kind === "unavailable") {
+        lastState = "unavailable";
+        break;
+      }
+      if (decision.kind !== "ok") {
+        lastState = "error";
+        continue;
+      }
+      const results = res.data && Array.isArray(res.data.results) ? res.data.results : [];
+      for (const item of results) {
+        if (!item || typeof item !== "object") continue;
+        const rType = normalizeTargetType(item.target_type || item.type);
+        const rId = String(item.target_id != null ? item.target_id : (item.id != null ? item.id : "")).trim();
+        if (!rType || !rId) continue;
+        const rKey = viewCacheKey(rType, rId);
+        const view = parsePublicView(item);
+        cacheSet(rKey, VIEW_TTL_MS, { state: "ok", view });
+        views[rKey] = view;
+      }
+    }
+    return { state: lastState, views };
   }
 
   // --- submit one public report -------------------------------------------
@@ -441,6 +527,7 @@ function createReputationReports(deps) {
   return {
     catalog,
     publicView,
+    publicViewsBatch,
     submit,
     reset,
     isAvailable: () => !unavailable,

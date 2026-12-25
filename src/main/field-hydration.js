@@ -314,6 +314,27 @@ function hydrateFields(input) {
  * groups). The callers only fetch what comes back true, so the default
  * behavior and request counts stay as today. Never throws.
  */
+// Org keys already present on the citizen membership entry (no GET /api/v1/orgs/{sid} needed).
+const MEMBERSHIP_ONLY_ORG_KEYS = new Set([
+  "mainOrg.sid",
+  "mainOrg.rank",
+  "mainOrg.rankNumber",
+  "affiliateOrgs.sids",
+  "affiliateOrgs.ranks",
+  "orgs.sids",
+]);
+
+// Org keys answered solely by public reputation views (no GET /api/v1/orgs/{sid} needed).
+const ORG_REP_ONLY_KEYS = new Set([
+  "mainOrg.repScore",
+  "mainOrg.repLabel",
+  "mainOrg.conductTags",
+  "mainOrg.playstyleTags",
+  "affiliateOrgs.repScores",
+  "affiliateOrgs.conductTags",
+  "affiliateOrgs.playstyleTags",
+]);
+
 function keysNeeded(selections) {
   const keys = [];
   for (const id of Array.isArray(selections) ? selections : []) {
@@ -323,14 +344,16 @@ function keysNeeded(selections) {
   }
   const out = {
     player: false,       // citizen answer fields beyond what lookups already fetch
-    reputation: false,   // public reputation views (player or orgs)
+    reputation: false,   // public reputation views (player)
     orgDetails: false,   // cached org details (GET /api/v1/orgs/{sid})
     orgRep: false,       // org public reputation views
     intel: false,        // private intel (signed in only)
+    avatars: false,      // avatar image fetches (main-process data: URIs)
   };
   for (const k of keys) {
     const entry = catalog.entryForKey(k);
     if (!entry) continue;
+    if (entry.type === "image") out.avatars = true;
     if (entry.auth) { out.intel = true; continue; }
     switch (entry.group) {
       case "player":
@@ -345,9 +368,15 @@ function keysNeeded(selections) {
         break;
       case "mainOrg":
       case "affiliateOrgs":
+        if (MEMBERSHIP_ONLY_ORG_KEYS.has(k)) {
+          // SID and rank come from the citizen membership: no org lookup.
+          break;
+        }
+        if (ORG_REP_ONLY_KEYS.has(k)) {
+          out.orgRep = true;
+          break;
+        }
         out.orgDetails = true;
-        // Reputation-derived main/affiliate fields also need org rep views.
-        if (/repScore|repLabel|conductTags|playstyleTags/.test(k)) out.orgRep = true;
         break;
       case "orgs":
         // orgs.sids comes from the memberships the citizen answer already
@@ -357,7 +386,6 @@ function keysNeeded(selections) {
         break;
     }
   }
-  // Org reputation always rides with org detail fields that carry rep keys.
   return out;
 }
 
