@@ -6,3 +6,7 @@ dist/
 # The models are committed; the compiled module is built locally.
 src/renderer/iris-reader/iris.wasm
 native/iris-wasm/target/
+
+# Python bytecode from the Wayland shortcut helper (left by running it).
+__pycache__/
+*.pyc
