@@ -909,6 +909,8 @@ function widgetSettingsPayload() {
     layout: widgetSettings.layout,
     anchor: widgetSettings.anchor,
     gapPx: widgetSettings.gapPx,
+    showPlayerAvatar: widgetSettings.showPlayerAvatar === true,
+    showMainOrgAvatar: widgetSettings.showMainOrgAvatar === true,
     // HUD-4 correction: the arranged positions ride with the settings so
     // the overlay renderer can re-apply them on every repaint.
     positions: { ...widgetPositionBook },
@@ -1195,8 +1197,7 @@ async function enrichTagsForOverlay(tags) {
 // Collect every selected/needed catalog key from the widget fields, the
 // saved list row fields and the saved filter rules. Pure: no fetches.
 function selectedFieldKeys() {
-  const ids = [];
-  for (const f of Array.isArray(widgetSettings.fields) ? widgetSettings.fields : []) ids.push(String(f));
+  const ids = contactsSettings.selectionIds(widgetSettings);
   for (const list of Array.isArray(listsBook.lists) ? listsBook.lists : []) {
     for (const f of Array.isArray(list.fields) ? list.fields : []) ids.push(String(f));
     const walk = (group) => {
@@ -1310,6 +1311,22 @@ async function hydrateOverlayTags(tags, records, rowsById) {
           } catch { /* an avatar failure never blocks a tag */ }
         }
         tag.fields = fields;
+        // Issue #26: rebuild info lines from the hydrated catalog map so
+        // any picked field (Main org vs Affiliate, rep, intel, ...) shows.
+        tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, tag.repView || null, fields);
+        // Avatar toggles: only data: URIs (or empty). Missing avatar -> omit.
+        if (widgetSettings.showPlayerAvatar === true) {
+          const av = fields["player.avatar"];
+          tag.playerAvatar = (typeof av === "string" && av.indexOf("data:") === 0) ? av : "";
+        } else {
+          tag.playerAvatar = "";
+        }
+        if (widgetSettings.showMainOrgAvatar === true) {
+          const av = fields["mainOrg.avatar"];
+          tag.orgAvatar = (typeof av === "string" && av.indexOf("data:") === 0) ? av : "";
+        } else {
+          tag.orgAvatar = "";
+        }
         if (rowsById instanceof Map) {
           const row = rowsById.get("p:" + String(tag.repHandle || tag.display || "").trim().toLowerCase());
           if (row) row.fields = fields;
@@ -1326,9 +1343,14 @@ function citizenFieldsDisplayName(record, fallback) {
   return name || fallback;
 }
 
-function citizenInfoLines(record, fields, repView) {
+function citizenInfoLines(record, fields, repView, fieldsMap) {
   const mod = require("../renderer/citizen-fields.js");
-  return mod.infoLines({ record, fields: Array.isArray(fields) ? fields : [], repView: repView || null });
+  return mod.infoLines({
+    record,
+    fields: Array.isArray(fields) ? fields : [],
+    repView: repView || null,
+    fieldsMap: fieldsMap && typeof fieldsMap === "object" ? fieldsMap : null,
+  });
 }
 
 // --- HUD-2: reader on/off + capture rounds (ticket 1413) ---
@@ -2078,18 +2100,49 @@ ipcMain.handle("reader:state", () => ({
 
 // --- HUD-3 IPC: contacts widget settings (field picker, placement) ---
 
-ipcMain.handle("widget-settings:get", () => widgetSettingsPayload());
 
-ipcMain.handle("widget-settings:set", (_event, patchIn) => {
-  const p = patchIn && typeof patchIn === "object" ? patchIn : {};
+// Issue #26: picker invokes contacts-widgets:* (thin aliases of widget-settings:*).
+ipcMain.handle("contacts-widgets:get", () => widgetSettingsPayload());
+ipcMain.handle("contacts-widgets:set", (_e, patch) => {
+  const p = patch && typeof patch === "object" ? patch : {};
   const next = { ...widgetSettings };
   if (typeof p.enabled === "boolean") next.enabled = p.enabled;
   if (Array.isArray(p.fields)) next.fields = contactsSettings.normalizeFields(p.fields);
-  if (p.layout === "inline" || p.layout === "stacked") next.layout = p.layout;
-  if (typeof p.anchor === "string" && contactsSettings.ANCHORS.indexOf(p.anchor) !== -1) next.anchor = p.anchor;
-  if (Number.isFinite(Number(p.gapPx))) {
-    next.gapPx = Math.min(contactsSettings.GAP_MAX, Math.max(contactsSettings.GAP_MIN, Math.trunc(Number(p.gapPx))));
+  if (typeof p.layout === "string") next.layout = p.layout;
+  if (typeof p.anchor === "string") next.anchor = p.anchor;
+  if (p.gapPx !== undefined) next.gapPx = p.gapPx;
+  if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
+  if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
+  widgetSettings = contactsSettings.normalizeContactsWidgets(next);
+  if (settingsStore) {
+    try { settingsStore.patch({ [contactsSettings.SETTINGS_KEY]: widgetSettings }); } catch { /* live change still applies */ }
   }
+  pushWidgetSettingsToOverlay();
+  if (lastTags.length) pushEnrichedTagsToOverlay(lastTags);
+  return widgetSettingsPayload();
+});
+ipcMain.handle("contacts-widgets:reset", () => {
+  widgetSettings = contactsSettings.normalizeContactsWidgets(null);
+  if (settingsStore) {
+    try { settingsStore.resetContactsWidgets(); } catch { /* live reset still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  if (lastTags.length) pushEnrichedTagsToOverlay(lastTags);
+  return widgetSettingsPayload();
+});
+
+ipcMain.handle("widget-settings:get", () => widgetSettingsPayload());
+
+ipcMain.handle("widget-settings:set", (_e, patch) => {
+  const p = patch && typeof patch === "object" ? patch : {};
+  const next = { ...widgetSettings };
+  if (typeof p.enabled === "boolean") next.enabled = p.enabled;
+  if (Array.isArray(p.fields)) next.fields = contactsSettings.normalizeFields(p.fields);
+  if (typeof p.layout === "string") next.layout = p.layout;
+  if (typeof p.anchor === "string") next.anchor = p.anchor;
+  if (p.gapPx !== undefined) next.gapPx = p.gapPx;
+  if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
+  if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   // Persist (a failed write never blocks the live change).
   if (settingsStore) {
@@ -2136,66 +2189,18 @@ ipcMain.handle("hud:widget-move", (_event, entryIn) => {
 // really returns). Static, but served through IPC so the control window
 // never hard-codes the list.
 ipcMain.handle("widget-field-catalog", () => ({
-  fields: contactsSettings.FIELD_FIELDS.map((f) => ({ id: f.id, label: f.label })),
-  // v0.1.6 (issue #25): the canonical catalog so the control window can
-  // offer every SENTRY-API field (and the v0.1.6 field issues grow from
-  // here). Pure payload; no secrets, no player data.
+  fields: contactsSettings.FIELD_FIELDS.map((f) => ({
+    id: f.id, label: f.label, group: f.group, type: f.type, auth: Boolean(f.auth), legacy: Boolean(f.legacy),
+  })),
+  anchors: contactsSettings.ANCHORS.slice(),
+  groupLabels: { ...contactsSettings.GROUP_LABELS },
   catalog: fieldCatalog.allEntries().map((e) => ({
-    key: e.key, label: e.label, group: e.group, type: e.type, auth: e.auth,
+    key: e.key, label: e.label, group: e.group, type: e.type, source: e.source, auth: Boolean(e.auth),
   })),
   aliases: Object.fromEntries(
     Object.entries(fieldCatalog.ALIASES).map(([id, keys]) => [id, Array.isArray(keys) ? keys.slice() : [keys]]),
   ),
 }));
-
-// --- HUD-8: filtered contact lists (ticket 1419) ---
-//
-// The control window edits the saved lists through this surface; the rows
-// are built in the main process from the contacts book and pushed to the
-// overlay over hud:contact-lists. The renderer never does network.
-
-ipcMain.handle("contact-lists:get", () => contactListsPayload());
-
-// The full saved book (every list, shown or not, with its filter rules and
-// cross-view rule) for the control-window editor. The overlay payload
-// (contact-lists:get) is the display shape; this is the editing shape.
-ipcMain.handle("contact-lists:book", () => ({
-  lists: listsBook.lists.map((v) => ({ ...v, fields: v.fields.slice() })),
-  selected: listsBook.selected,
-  overlayLayout: listsBook.overlayLayout || "per-list",
-  defaultFallOffMinutes: Number(listsBook.defaultFallOffMinutes) || contactLists.DEFAULT_FALL_OFF_MINUTES,
-}));
-
-// Catalog for the rule editor: the row fields + their operators and the
-// default values (the same labels the Overlay's contact views use).
-ipcMain.handle("contact-lists:catalog", () => ({
-  props: Object.keys(contactLists.PROPS).map((f) => ({
-    f,
-    label: contactLists.PROPS[f][0],
-    kind: contactLists.PROPS[f][1],
-    ops: Object.keys(contactLists.testOps(f)).map((op) => ({ op, label: contactLists.testOps(f)[op] })),
-  })),
-  fallOffSteps: contactLists.FALL_OFF_STEPS_MINUTES.slice(),
-  overlayLayouts: contactLists.OVERLAY_LIST_LAYOUTS.slice(),
-  // v0.1.6 (issue #25): the canonical field catalog for the row-field and
-  // filter pickers (same payload as widget-field-catalog's catalog field).
-  catalog: fieldCatalog.allEntries().map((e) => ({
-    key: e.key, label: e.label, group: e.group, type: e.type, auth: e.auth,
-  })),
-}));
-
-// Replace the whole book (one list at a time is the caller's job; the
-// normalizer rejects an invalid set as a unit). Persists, rebuilds the
-// rows and pushes the payload.
-ipcMain.handle("contact-lists:set", async (_event, bookIn) => {
-  const book = contactLists.normalizeContactLists(bookIn);
-  listsBook = book;
-  if (settingsStore) {
-    try { settingsStore.saveLists(book); } catch { /* live change still applies */ }
-  }
-  await refreshContactLists();
-  return contactListsPayload();
-});
 
 // Rebuild the row book from the contacts book and push (manual refresh +
 // after a contacts change).

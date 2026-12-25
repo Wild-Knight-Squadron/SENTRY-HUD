@@ -494,8 +494,12 @@
         const state = ["ready", "looking", "not_found", "error"].indexOf(t.state) !== -1 ? t.state : "ready";
         const lines = (Array.isArray(t.lines) ? t.lines : [])
           .filter((l) => l && typeof l === "object" && String(l.text || "").trim())
-          .slice(0, 6)
+          .slice(0, 8)
           .map((l) => ({ text: String(l.text).trim().slice(0, 80), tone: String(l.tone || "neutral") }));
+        const dataUri = (v) => {
+          const s = typeof v === "string" ? v.trim() : "";
+          return s.indexOf("data:image/") === 0 ? s : "";
+        };
         return {
           id: String(t.id == null ? t.display : t.id),
           display: t.display,
@@ -503,6 +507,8 @@
           y: Number(t.y),
           state,
           lines,
+          playerAvatar: dataUri(t.playerAvatar),
+          orgAvatar: dataUri(t.orgAvatar),
         };
       });
     updateReportTarget();

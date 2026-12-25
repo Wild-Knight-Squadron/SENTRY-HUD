@@ -105,8 +105,12 @@
     if (x < 0 || x > 1 || y < 0 || y > 1) return null;
     const lines = (Array.isArray(t.lines) ? t.lines : [])
       .filter((l) => l && typeof l === "object" && String(l.text || "").trim())
-      .slice(0, 6)
+      .slice(0, 8)
       .map((l) => ({ text: String(l.text).trim().slice(0, 80), tone: toneOf(l.tone) }));
+    const dataUri = (v) => {
+      const s = typeof v === "string" ? v.trim() : "";
+      return s.indexOf("data:image/") === 0 ? s : "";
+    };
     return {
       id: String(t.id == null ? name : t.id),
       name: name.slice(0, TAG_NAME_MAX_CHARS),
@@ -114,6 +118,8 @@
       y: clamp(y, 0, 1),
       tone: toneOf(t.tone),
       lines,
+      playerAvatar: dataUri(t.playerAvatar),
+      orgAvatar: dataUri(t.orgAvatar),
     };
   }
 
@@ -137,7 +143,12 @@
     const anchor = anchorOf(opts);
     const gap = gapOf(opts);
     const lines = Array.isArray(tag.lines) ? tag.lines : [];
-    const nameWidth = nameWidthOf(tag.name);
+    const AVATAR_PX = 18;
+    const AVATAR_GAP = 4;
+    const hasPlayerAv = Boolean(tag.playerAvatar);
+    const hasOrgAv = Boolean(tag.orgAvatar);
+    const avatarStrip = (hasPlayerAv ? AVATAR_PX + AVATAR_GAP : 0) + (hasOrgAv ? AVATAR_PX + AVATAR_GAP : 0);
+    const nameWidth = nameWidthOf(tag.name) + avatarStrip;
     const nameHeight = NAME_LINE_HEIGHT;
     const blockLines = layout === "inline" && lines.length
       ? [{ text: lines.map((l) => l.text).join(" · "), tone: lines[0].tone }]
@@ -190,6 +201,10 @@
       gap,
       anchor,
       layout,
+      hasPlayerAv,
+      hasOrgAv,
+      avatarPx: AVATAR_PX,
+      avatarGap: AVATAR_GAP,
     };
   }
 
@@ -204,11 +219,23 @@
         + placed.lines.map((l) => `<div class="sou-line" data-tone="${escapeHtml(l.tone)}">${escapeHtml(l.text)}</div>`).join("")
         + `</div>`
       : "";
+    // Issue #26: optional avatars left of the name. Only data: URIs (CSP
+    // img-src 'self' data:). Missing avatar -> omit the img entirely.
+    const avatars = [];
+    if (tag.playerAvatar) {
+      avatars.push(`<img class="sou-avatar sou-avatar-player" alt="" src="${escapeHtml(tag.playerAvatar)}" data-slot="0">`);
+    }
+    if (tag.orgAvatar) {
+      avatars.push(`<img class="sou-avatar sou-avatar-org" alt="" src="${escapeHtml(tag.orgAvatar)}" data-slot="${tag.playerAvatar ? 1 : 0}">`);
+    }
+    const namePad = (placed.hasPlayerAv ? placed.avatarPx + placed.avatarGap : 0)
+      + (placed.hasOrgAv ? placed.avatarPx + placed.avatarGap : 0);
     // HUD-4: in interact mode every tag is a drag handle; in play mode the
     // element stays fully inert (the window is click-through anyway).
     const dragAttr = interact ? ' data-draggable="1"' : "";
     return `<div class="sou-tag" data-id="${escapeHtml(tag.id)}" data-tone="${escapeHtml(tag.tone)}"${dragAttr}>`
-      + `<div class="sou-name">${escapeHtml(tag.name)}</div>`
+      + avatars.join("")
+      + `<div class="sou-name" data-pad-left="${namePad}">${escapeHtml(tag.name)}</div>`
       + info
       + `</div>`;
   }
@@ -239,6 +266,29 @@
       if (Number.isFinite(dataMax)) info.style.maxWidth = dataMax + "px";
     }
     return true;
+    // Issue #26: position avatars left of the name plate via CSSOM only.
+    if (query) {
+      const avatars = query(".sou-avatar");
+      const avatarPx = Number(placed.avatarPx) || 18;
+      const avatarGap = Number(placed.avatarGap) || 4;
+      for (let i = 0; i < avatars.length; i += 1) {
+        const img = avatars[i];
+        if (!img || typeof img.style !== "object") continue;
+        const slot = Number(img.getAttribute && img.getAttribute("data-slot"));
+        const slotN = Number.isFinite(slot) ? slot : i;
+        img.style.left = (slotN * (avatarPx + avatarGap)) + "px";
+        img.style.top = "0px";
+        img.style.width = avatarPx + "px";
+        img.style.height = avatarPx + "px";
+      }
+      const nameEl = query(".sou-name")[0];
+      if (nameEl && typeof nameEl.style === "object") {
+        const pad = Number(nameEl.getAttribute && nameEl.getAttribute("data-pad-left"));
+        if (Number.isFinite(pad) && pad > 0) nameEl.style.left = pad + "px";
+        else nameEl.style.left = "0px";
+      }
+    }
+
   }
 
   // HUD-4 correction: the inverse of layoutTag's point->box mapping. Given

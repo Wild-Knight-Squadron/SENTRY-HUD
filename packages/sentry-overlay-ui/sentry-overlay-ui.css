@@ -109,3 +109,18 @@
   from { opacity: 0; }
   to { opacity: 1; }
 }
+
+/* Issue #26: optional player / main-org avatars left of the name. Size and
+   position are applied through the CSSOM (CSP style-src 'self'). */
+.sou-avatar {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 2px;
+  border: 1px solid rgba(0, 180, 216, 0.7);
+  background: rgba(8, 20, 32, 0.55);
+  object-fit: cover;
+  display: block;
+}
+.sou-name[data-pad-left] {
+  /* left offset applied via CSSOM from data-pad-left */
+}

@@ -388,3 +388,20 @@ select {
   color: #9fc6d4;
   font-style: italic;
 }
+
+.cw-group {
+  list-style: none;
+  margin: 10px 0 4px;
+  padding: 0;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #7de3ff;
+  opacity: 0.85;
+}
+.cw-auth-hint {
+  font-size: 0.75rem;
+  color: #ffb74d;
+  font-style: italic;
+}
+.cw-needs-auth .cw-item-name { opacity: 0.85; }

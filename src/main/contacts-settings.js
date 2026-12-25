@@ -1,33 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
- * SENTRY-HUD: contacts widget settings model (HUD-3, ticket 1414).
+ * SENTRY-HUD: contacts widget settings model (HUD-3 + v0.1.6 issue #26).
  *
  * Pure module, no Electron, no network: normalizes the persisted settings
- * for the in-game name tags and the field picker, and is the single place
- * the defaults live. The field picker's field list (FIELD_FIELDS) is the
- * documented extension point: reputation and tags fields slot in here when
- * the public reputation work lands (a later series step); today only the
- * public citizen fields the API really returns are listed.
+ * for the in-game name tags and the field picker. The field catalog comes
+ * from src/shared/field-catalog.js (issue #25); legacy nameplate ids stay
+ * valid through the catalog aliases so saved 0.1.5 settings keep working.
  *
  * Persisted shape (settings.json):
  * {
  *   contactsWidgets: {
  *     enabled: true,
- *     fields: ["mainOrg"],          // ordered, shown on the tag
+ *     fields: ["mainOrg"],          // ordered catalog keys or legacy ids
  *     layout: "stacked"|"inline",
- *     anchor: "right",              // one of ANCHORS (eight)
- *     gapPx: 4                      // 0..24
+ *     anchor: "right",
+ *     gapPx: 4,
+ *     showPlayerAvatar: false,
+ *     showMainOrgAvatar: false
  *   }
  * }
  */
 
 "use strict";
 
+const catalog = require("../shared/field-catalog.js");
+
 const SETTINGS_KEY = "contactsWidgets";
 
-// Eight anchors (same semantics as SENTRY Overlay name tags: the anchor
-// places the name box around the detected point; the info block sits on
-// the right and falls back to the left when the right side is out of host).
 const ANCHORS = ["top", "topLeft", "topRight", "left", "right", "bottom", "bottomLeft", "bottomRight"];
 const DEFAULT_ANCHOR = "right";
 const DEFAULT_LAYOUT = "stacked";
@@ -35,26 +34,54 @@ const DEFAULT_GAP_PX = 4;
 const GAP_MIN = 0;
 const GAP_MAX = 24;
 
-// The field picker catalog: every field the public citizen lookup really
-// returns (GET /api/v1/citizens/{handle}, public SENTRY-API OpenAPI).
-// Extension point: reputation/tags fields are appended here (and mapped in
-// src/renderer/citizen-fields.js) when that work lands; nothing else needs
-// to change. Fields with no data on a record are skipped at render time.
-const FIELD_FIELDS = [
-  { id: "mainOrg", label: "Main org", source: "memberships" },
-  { id: "auxOrgs", label: "Other orgs", source: "memberships" },
-  { id: "title", label: "Title", source: "profile" },
-  { id: "enlisted", label: "Enlisted", source: "profile" },
-  { id: "location", label: "Location", source: "profile" },
-  { id: "fluency", label: "Fluency", source: "profile" },
-  // HUD-6 (ticket 1417): the public reputation extension point. These two
-  // fields are fed from the public reputation view (GET /api/v1/public/
-  // reputation/citizens/{handle}) carried on the tag payload as repView;
-  // when the API does not return them (flag off, not live) the tag simply
-  // shows no reputation line - basic lookups never depend on this.
-  { id: "reputation", label: "Reputation", source: "reputation" },
-  { id: "tags", label: "Top tags", source: "reputation" },
-];
+// Group labels for the picker UI (issue #26). Order matches the catalog.
+const GROUP_LABELS = Object.freeze({
+  player: "Player",
+  reputation: "Player reputation",
+  intel: "Private intel",
+  mainOrg: "Main org",
+  affiliateOrgs: "Affiliate orgs",
+  orgs: "Any org",
+});
+
+// Image keys are drawn via avatar toggles, not as text lines on the tag.
+const IMAGE_KEYS = new Set(
+  catalog.ENTRIES.filter((e) => e.type === "image").map((e) => e.key),
+);
+
+// The picker catalog: every non-image catalog entry, plus the legacy
+// nameplate ids for settings that still store them. Image fields are
+// controlled by the avatar toggles instead.
+const FIELD_FIELDS = (() => {
+  const out = [];
+  const seen = new Set();
+  for (const e of catalog.ENTRIES) {
+    if (e.type === "image") continue;
+    out.push({ id: e.key, label: e.label, group: e.group, type: e.type, auth: Boolean(e.auth), source: e.source });
+    seen.add(e.key);
+  }
+  // Keep legacy ids selectable too so old settings round-trip visibly.
+  for (const [id, mapped] of Object.entries(catalog.ALIASES)) {
+    if (seen.has(id)) continue;
+    const keys = Array.isArray(mapped) ? mapped : [mapped];
+    const first = catalog.entryForKey(keys[0]);
+    out.push({
+      id,
+      label: id === "mainOrg" ? "Main org"
+        : id === "auxOrgs" ? "Other orgs"
+        : id === "tags" ? "Top tags"
+        : id === "reputation" ? "Reputation"
+        : (first && first.label) || id,
+      group: first ? first.group : "player",
+      type: first ? first.type : "text",
+      auth: false,
+      source: "legacy-alias",
+      legacy: true,
+    });
+  }
+  return out;
+})();
+
 const FIELD_IDS = FIELD_FIELDS.map((f) => f.id);
 const DEFAULT_FIELDS = ["mainOrg"];
 
@@ -62,22 +89,25 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-// Normalize one field list: drop unknown/duplicate/non-string entries,
-// keep the given order. Never throws.
+// Normalize one field list: drop unknown/duplicate/non-string/image entries,
+// keep the given order. Accepts catalog keys and legacy aliases. Never throws.
 function normalizeFields(list) {
   const src = Array.isArray(list) ? list : [];
   const out = [];
   for (const f of src) {
     if (typeof f !== "string") continue;
-    if (FIELD_IDS.indexOf(f) === -1) continue;
-    if (out.indexOf(f) !== -1) continue;
-    out.push(f);
+    const id = f.trim();
+    if (!id) continue;
+    if (!catalog.isKnown(id)) continue;
+    // Image keys are toggles, not text lines.
+    const resolved = catalog.resolveKeys(id);
+    if (resolved.length && resolved.every((k) => IMAGE_KEYS.has(k))) continue;
+    if (out.indexOf(id) !== -1) continue;
+    out.push(id);
   }
   return out;
 }
 
-// Normalize the persisted block. Missing key or garbage -> defaults.
-// An explicit empty fields list is respected (the user cleared it).
 function normalizeContactsWidgets(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   const layout = src.layout === "inline" ? "inline" : DEFAULT_LAYOUT;
@@ -92,13 +122,23 @@ function normalizeContactsWidgets(raw) {
     layout,
     anchor,
     gapPx: gap,
+    showPlayerAvatar: src.showPlayerAvatar === true,
+    showMainOrgAvatar: src.showMainOrgAvatar === true,
   };
 }
 
-// Read the block out of a full settings object (missing -> defaults).
 function fromSettings(settings) {
   const s = settings && typeof settings === "object" ? settings : {};
   return normalizeContactsWidgets(s[SETTINGS_KEY]);
+}
+
+// Selections the hydration layer should fetch for (fields + avatar toggles).
+function selectionIds(widgets) {
+  const w = widgets && typeof widgets === "object" ? widgets : {};
+  const ids = Array.isArray(w.fields) ? w.fields.slice() : [];
+  if (w.showPlayerAvatar === true) ids.push("player.avatar");
+  if (w.showMainOrgAvatar === true) ids.push("mainOrg.avatar");
+  return ids;
 }
 
 module.exports = {
@@ -109,10 +149,13 @@ module.exports = {
   DEFAULT_GAP_PX,
   GAP_MIN,
   GAP_MAX,
+  GROUP_LABELS,
   FIELD_FIELDS,
   FIELD_IDS,
   DEFAULT_FIELDS,
+  IMAGE_KEYS,
   normalizeFields,
   normalizeContactsWidgets,
   fromSettings,
+  selectionIds,
 };
