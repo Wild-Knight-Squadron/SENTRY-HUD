@@ -387,7 +387,13 @@
   function orgMembers(record) {
     const rec = record && typeof record === "object" ? record : {};
     const box = rec.memberships;
-    const list = Array.isArray(box) ? box : (box && typeof box === "object" && Array.isArray(box.members) ? box.members : []);
+    let list = [];
+    if (Array.isArray(box)) {
+      list = box;
+    } else if (box && typeof box === "object") {
+      if (Array.isArray(box.members)) list = box.members;
+      else if (Array.isArray(box.rows)) list = box.rows;
+    }
     const out = [];
     for (const m of list) {
       if (!m || typeof m !== "object") continue;

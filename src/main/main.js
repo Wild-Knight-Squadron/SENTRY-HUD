@@ -75,6 +75,11 @@ const fieldCatalog = require("../shared/field-catalog.js");
 const fieldHydration = require("./field-hydration");
 const avatarCacheModule = require("./avatar-cache");
 const intelClientModule = require("./intel-client");
+// v0.1.6 (issue #29): the in-overlay SENTRY profile viewer. profile-viewer
+// is the pure shared module (click-vs-drag, history, shaping); profile-loader
+// loads one full citizen/org profile through the paced, cached clients.
+const profileViewerShared = require("../shared/profile-viewer.js");
+const profileLoaderModule = require("./profile-loader");
 
 // SENTRY-HUD-Source#21: window capture on Wayland goes through
 // xdg-desktop-portal + PipeWire. Without this Chromium feature switch
@@ -495,11 +500,23 @@ function applyAuxiliaryVisibility(visible) {
         showLookupWindow();
         continue;
       }
+      // Issue #29: the profile viewer window follows the same rule (an
+      // explicit Close clears profileOpenInInteract).
+      if (key === "profile" && !profileOpenInInteract) continue;
+      if (key === "profile") {
+        showProfileWindow();
+        continue;
+      }
       win.show();
     } else {
       if (key === "lookup") {
         if (lookupWindow && !lookupWindow.isDestroyed() && lookupWindow.isVisible()) {
           lookupOpenInInteract = true;
+        }
+      }
+      if (key === "profile") {
+        if (profileWindow && !profileWindow.isDestroyed() && profileWindow.isVisible()) {
+          profileOpenInInteract = true;
         }
       }
       win.hide();
@@ -2741,6 +2758,155 @@ function pushLookupResult(payload) {
   if (!lookupWindow || lookupWindow.isDestroyed()) return;
   lookupWindow.webContents.send("hud:lookup-result", payload);
 }
+
+// --- v0.1.6 (issue #29): the in-overlay SENTRY profile viewer -------------
+//
+// In interact mode the overlay widgets are clickable: clicking a name tag
+// or a filtered-list row opens that player's full SENTRY profile in a
+// dedicated focusable floating window placed inside the overlay (the same
+// issue-#22 pattern as the lookup window: frameless, focusable:true FROM
+// BIRTH, always on top, registered in auxiliaryWindows).
+// The window is browsable: clicking an org opens the org profile, clicking a
+// member opens that player's profile, back/forward move through the history.
+// Every request goes through the main process with the existing paced,
+// cached clients (citizen, org, public reputation, signed-in intel, avatar
+// data: URI cache). Play mode stays click-through and nothing opens.
+
+let profileWindow = null;
+// Same rule as the lookup window (issue #22): remember whether the profile
+// window was open when interact mode ended; re-entering restores it unless
+// the user explicitly clicked Close.
+let profileOpenInInteract = false;
+let profileLoader = null;
+// The floating profile window size: fits inside the overlay.
+const PROFILE_WINDOW_WIDTH = 520;
+const PROFILE_WINDOW_HEIGHT = 660;
+
+function profileLoaderInstance() {
+  if (!profileLoader) {
+    profileLoader = profileLoaderModule.createProfileLoader({
+      citizen: { lookup: (handle) => citizenLookupClient().lookup(handle) },
+      org: { lookup: (sid) => orgLookupClientInstance().lookup(sid) },
+      reputation: reputationReportsClient(),
+      intel: intelClientInstance(),
+      avatars: avatarCacheClientInstance(),
+      credential: currentApiCredential,
+    });
+  }
+  return profileLoader;
+}
+
+function profileBoundsInsideOverlay() {
+  // Place the window inside the current overlay bounds: right side inside
+  // the overlay, clamped to the overlay rect. Junk bounds fall back to the
+  // primary display area so the window is always on screen.
+  const bounds = overlayWindow && !overlayWindow.isDestroyed() && typeof overlayWindow.getBounds === "function"
+    ? overlayWindow.getBounds()
+    : null;
+  const area = (bounds && Number.isFinite(bounds.width) && Number.isFinite(bounds.height))
+    ? bounds
+    : primaryDisplayArea();
+  const width = Math.min(PROFILE_WINDOW_WIDTH, Math.max(320, area.width - 40));
+  const height = Math.min(PROFILE_WINDOW_HEIGHT, Math.max(320, area.height - 40));
+  const x = Math.max(area.x, Math.min(area.x + area.width - width - 24, area.x + area.width - width - 24));
+  const y = Math.max(area.y, Math.min(area.y + area.height - height - 24, area.y + 24));
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+}
+
+// The profile window: FOCUSABLE frameless floating window created
+// focusable:true from birth (KWin Wayland never honours a runtime
+// setFocusable flip), like the lookup window. Registered in
+// auxiliaryWindows so leaving interact mode hides it immediately;
+// profileOpenInInteract remembers it for re-entry, and an explicit Close
+// clears the flag. Created on first use; hidden (not destroyed) on close.
+function createProfileWindow() {
+  if (profileWindow && !profileWindow.isDestroyed()) return profileWindow;
+  const bounds = profileBoundsInsideOverlay();
+  profileWindow = new BrowserWindow(Object.assign({}, bounds, {
+    focusable: true,
+    frame: false,
+    resizable: false,
+    skipTaskbar: true,
+    show: false,
+    title: "SENTRY-HUD Profile",
+    backgroundColor: "#0b1420",
+    autoHideMenuBar: true,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, "..", "preload", "profile-preload.js"),
+    },
+  }));
+  profileWindow.setMenuBarVisibility(false);
+  try { profileWindow.setAlwaysOnTop(true, "screen-saver"); } catch { /* platform optional */ }
+  try { profileWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* platform optional */ }
+  // Ctrl+Shift+S and Esc work while the profile window is focused.
+  attachLocalInteractShortcut(profileWindow);
+  profileWindow.loadFile(rendererPath("profile.html"));
+  profileWindow.webContents.once("did-finish-load", () => {
+    if (auxiliaryWindowVisibility(hudMode)) showProfileWindow();
+    pushProfileAccount();
+  });
+  profileWindow.on("closed", () => { profileWindow = null; });
+  auxiliaryWindows.set("profile", profileWindow);
+  return profileWindow;
+}
+
+// Show and focus the profile window inside the current overlay bounds.
+function showProfileWindow() {
+  if (!profileWindow || profileWindow.isDestroyed()) return;
+  if (typeof profileWindow.setBounds === "function") {
+    try { profileWindow.setBounds(profileBoundsInsideOverlay()); } catch { /* platform optional */ }
+  }
+  if (typeof profileWindow.show === "function") profileWindow.show();
+  if (typeof profileWindow.focus === "function") {
+    try { profileWindow.focus(); } catch { /* platform optional */ }
+  }
+}
+
+function pushProfileAccount() {
+  if (profileWindow && !profileWindow.isDestroyed() && typeof profileWindow.webContents.send === "function") {
+    profileWindow.webContents.send("hud:profile-account", authAccountPayload());
+  }
+}
+
+// Issue #29: open one profile in the profile viewer window. Only interact
+// mode opens it (play mode stays click-through); the request is validated
+// through the shared module. Returns { ok, reason }.
+ipcMain.handle("profile:open", (_event, reqIn) => {
+  const decision = profileViewerShared.profileOpenRequest(reqIn, hudMode);
+  if (!decision.ok) return { ok: false, reason: decision.reason };
+  const win = createProfileWindow();
+  profileOpenInInteract = true;
+  showProfileWindow();
+  pushProfileAccount();
+  if (typeof win.webContents.send === "function") {
+    win.webContents.send("hud:profile-show", { kind: decision.kind, id: decision.id });
+  }
+  return { ok: true };
+});
+
+// One full profile for the viewer window (the renderer never does network).
+ipcMain.handle("profile:load", async (_event, reqIn) => {
+  const r = reqIn && typeof reqIn === "object" ? reqIn : {};
+  const kind = profileViewerShared.normalizeKind(r.kind);
+  const id = profileViewerShared.normalizeId(r.id);
+  if (!kind || !id) return { state: "error", kind, id, message: "Nothing to show for that entry." };
+  try {
+    return await profileLoaderInstance().load(kind, id);
+  } catch {
+    return { state: "error", kind, id, message: "The lookup service did not answer. Try again." };
+  }
+});
+
+ipcMain.handle("profile:close", () => {
+  // Same rule as the lookup window: an explicit Close clears the open flag
+  // so re-entering interact mode does NOT auto-restore the window.
+  profileOpenInInteract = false;
+  if (profileWindow && !profileWindow.isDestroyed()) profileWindow.hide();
+  return { ok: true };
+});
 
 // Shape one citizen answer for the window: rows from the widget field
 // model's fields (the same picks the name tags use), plus the report

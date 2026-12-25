@@ -85,6 +85,11 @@ contextBridge.exposeInMainWorld("sentryHud", {
   // auxiliary window: invisible outside interact mode). All lookups go
   // through the main process; the overlay renderer does no network.
   openLookup: () => ipcRenderer.invoke("lookup:open"),
+  // v0.1.6 (issue #29): open the in-overlay SENTRY profile viewer for one
+  // target { kind, id } (a name tag or list-row click in interact mode).
+  // The main process validates it and refuses outside interact mode; the
+  // profile window is a step-4 auxiliary window and does every network call.
+  openProfile: (target) => ipcRenderer.invoke("profile:open", target),
   // GitHub issue #14: ask the main process to take keyboard focus for the
   // overlay window. The in-page field focus alone is not enough when the
   // mode was entered from the control window (the control window keeps
