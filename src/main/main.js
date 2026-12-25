@@ -1246,6 +1246,10 @@ function stopIrisReaderInstance() {
 function readerRound(frameBytes, reply, frame) {
   const result = supervisor.round(frameBytes, reply, frame);
   readerDelayMs = result.delayMs;
+  if (typeof process !== "undefined" && process.env && process.env.HUD_READER_DEBUG && result && result.debug) {
+    const db = result.debug;
+    console.log(`[hud:reader] ${db.frameW}x${db.frameH} unchanged=${db.unchanged} delayMs=${db.delayMs} candidates=${db.candidateCount} names=${db.readNamesCount} unconfirmed=${db.unconfirmedCount} confirmed=${db.confirmedCount}`);
+  }
   if (result.tags.length) {
     // HUD-3: enrich confirmed names with public lookups before drawing.
     pushEnrichedTagsToOverlay(result.tags);
@@ -1778,7 +1782,10 @@ async function readerCaptureRound() {
       ? readerSupervisor.frameFingerprint(frame.bytes, frame.width, frame.height)
       : "";
     const unchanged = Boolean(fp) && fp === lastCapturedFingerprint;
-    if (!unchanged) {
+    // Issue #30: keep reading unchanged frames while any plate is still unconfirmed
+    // so a steady nameplate confirms within a few seconds instead of waiting on backoff.
+    const needRead = !unchanged || Boolean(typeof supervisor !== "undefined" && supervisor && supervisor.hasUnconfirmedPlates);
+    if (needRead) {
       if (fp) lastCapturedFingerprint = fp;
       const reader = ensureIrisReader();
       if (reader && typeof reader.load === "function" && typeof reader.detectAndRead === "function") {
