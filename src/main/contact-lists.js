@@ -164,6 +164,10 @@ function validGroup(g, depth = 0, count = { n: 0 }) {
 // through the shared field catalog, so legacy filter ids such as org,
 // rep and conduct survive save/reload (they used to be wiped here).
 const catalog = require("../shared/field-catalog.js");
+const listTable = require("../shared/list-table.js");
+// Expanded tables may show more rows than the compact list (issue #27).
+const TABLE_LIMIT_DEFAULT = 20;
+const TABLE_LIMIT_MAX = 24;
 const LIST_FIELD_IDS = ["mainOrg", "auxOrgs", "title", "enlisted", "location", "fluency"];
 
 function columns(arr) {
@@ -198,6 +202,14 @@ function normalizeList(v, defaultFallOff) {
     dir: v.dir === "desc" ? "desc" : "asc",
     crossView: normalizeCrossView(v.crossView),
     fallOffMinutes: normalizeFallOffMinutes(v.fallOffMinutes, defaultFallOff),
+    // v0.1.6 (issue #27): expanded table view, remembered per list.
+    expanded: v.expanded === true,
+    tableColumns: listTable.normalizeColumns(v.tableColumns),
+    tableSort: listTable.normalizeSortKey(v.tableSort),
+    tableDir: v.tableDir === "desc" ? "desc" : "asc",
+    tableLimit: bounded(v.tableLimit, 1, TABLE_LIMIT_MAX, TABLE_LIMIT_DEFAULT),
+    tablePlayerAvatar: v.tablePlayerAvatar === true,
+    tableMainOrgAvatar: v.tableMainOrgAvatar === true,
   };
 }
 
@@ -404,6 +416,8 @@ module.exports = {
   OVERLAY_LIST_LAYOUTS,
   normalizeFallOffMinutes,
   normalizeOverlayLayout,
+  TABLE_LIMIT_DEFAULT,
+  TABLE_LIMIT_MAX,
   PROPS,
   OPS,
   LIST_FIELD_IDS,
