@@ -239,6 +239,47 @@ run must read this file and continue from the "Next step" below, not restart.
 
 ### 2026-12-23 - HUD-9 step 4: Linux AppImage build (GitHub issue 1)
 
+- GitHub issue: SENTRY-HUD-Source#22 ([HUD] Cannot type into the lookup
+  text box in interact mode on KDE Plasma Wayland, v0.1.4-dev).
+- Branch: overlay-dev/p40-hud-22-lookup-window-focus, based on
+  origin/overlay-dev/hud-0.1.3-reader-tray at 4f8de50.
+- Root cause: the overlay window is created focusable:false (play mode must
+  never steal focus from Star Citizen); on KDE Plasma Wayland (Electron 31,
+  XWayland + KWin) a runtime setFocusable(true) cannot reliably make the
+  surface focusable, so an in-overlay lookup field never receives typing.
+- Fix:
+  - The lookup UI now lives in a dedicated frameless, FOCUSABLE floating
+    window created focusable:true FROM BIRTH (KWin grants real keyboard
+    focus on show and click), alwaysOnTop at screen-saver level,
+    skipTaskbar, not resizable, positioned inside the current overlay
+    bounds (upper-right, clamped).
+  - Registered in auxiliaryWindows; a lookupOpenInInteract flag remembers
+    the open state so re-entering interact mode restores it (show + focus
+    + hud:lookup-focus to focus #lk-query), and an explicit Close clears
+    the flag so it does not come back.
+  - attachLocalInteractShortcut on the lookup window (Ctrl+Shift+S / Esc
+    while typing).
+  - overlay.js "Look up citizen / org" always routes through
+    window.sentryHud.openLookup() (no in-overlay panel); the in-overlay
+    lookup panel markup and its handlers were removed from overlay.html /
+    overlay.js.
+  - applyMode keeps the mode-bound setFocusable flip BEFORE show()/focus()
+    as defensive hygiene; the overlay window stays focusable:false.
+  - lookup-preload.js gained onFocusRequest (hud:lookup-focus); lookup.js
+    focuses the query field on the request.
+- Tests: new scripts/test_hud22_lookup_window_focus.js (5 sections);
+  test_hud4_interact_mode.js sandbox retargeted (lookupWindow /
+  lookupOpenInInteract / showLookupWindow seeded, fake aux window gained
+  isVisible); test_hud7_lookup_windows.js + test_hud11 retargeted for the
+  new bridge surface and the removed in-overlay panel.
+  `node scripts/run-unit-tests.js` -> 25 passed, 1 failed, 26 files; the
+  1 failure is the PRE-EXISTING test_hud12 blank-frame failure (local
+  iris.wasm artifact; reproduces on the untouched base).
+- Status: DONE pending review. Not verified: real KDE Plasma Wayland
+  session (typing into the lookup box), Windows.
+
+### 2026-12-23 - HUD-9 step 4: Linux AppImage build (GitHub issue 1)
+
 - npm run pack:linux with the final config produced
   dist/sentry-hud-0.1.0-linux-x64.AppImage (114378099 bytes, sha256
   d2a4bc82469a2d3e79eb72d32e7d3207bbc22879897b493c4f7f821adfcdb315).
