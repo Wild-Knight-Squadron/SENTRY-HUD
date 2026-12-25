@@ -46,7 +46,8 @@ do not show one.
   window) and leave it with Esc or the Done button on the overlay. In
   interact mode the overlay takes the mouse, shows the grid and the
   "Interact mode" badge, and lets you move and arrange the contacts
-  widgets and the filtered contact lists.
+  widgets and the filtered contact lists. Citizen and org lookups also
+  open from interact mode, in their own small window.
 
 ## Name tags and contacts widgets
 
@@ -79,8 +80,9 @@ state and keeps the other filters working.
 
 ## Citizen and org lookups
 
-The overlay's "Look up citizen / org" action (interact mode) opens the
-lookup window: search, or look up a handle / organization SID directly.
+The overlay's "Look up citizen / org" action (interact mode) opens its
+own small lookup window, separate from the overlay, where you can type
+your search. Search, or look up a handle / organization SID directly.
 Results can be added to your local contacts. All lookups are public; the
 renderer does no network of its own.
 

@@ -13,19 +13,21 @@ Get the newest development release from the [Releases page](https://github.com/W
 - `sentry-hud-<version>-win-x64.zip` for Windows
 - `SHA256SUMS`, to check your download
 
-The steps below use 0.1.4 as the example. If you downloaded a newer version, use its file names instead. Please close any older copies of SENTRY HUD before you start a new one.
+The steps below use 0.1.5 as the example. If you downloaded a newer version, use its file names instead. Please close any older copies of SENTRY HUD before you start a new one.
 
 ### Linux
 
 1. Download the `.AppImage` file and `SHA256SUMS` into the same folder.
 2. Open a terminal in that folder and make the file runnable:
    ```bash
-   chmod +x sentry-hud-0.1.4-linux-x64.AppImage
+   chmod +x sentry-hud-0.1.5-linux-x64.AppImage
    ```
 3. Start it:
    ```bash
-   ./sentry-hud-0.1.4-linux-x64.AppImage
+   ./sentry-hud-0.1.5-linux-x64.AppImage
    ```
+
+On Linux Wayland (for example KDE Plasma), your desktop shows a screen-share prompt when SENTRY HUD starts and when you turn the name reader on. Pick the Star Citizen window so the name reader can see the game.
 
 ### Windows
 
@@ -50,7 +52,7 @@ Each file you downloaded should say `OK`. If you only downloaded one of the two 
 On Windows, open PowerShell in the download folder:
 
 ```powershell
-Get-FileHash .\sentry-hud-0.1.4-win-x64.zip -Algorithm SHA256
+Get-FileHash .\sentry-hud-0.1.5-win-x64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS
 ```
 
@@ -58,7 +60,7 @@ The hash from the first command should match the line for your file in `SHA256SU
 
 ## Tray icon
 
-Each running copy of SENTRY HUD puts an icon in the system tray, on Linux and on Windows. Hold the mouse over it to see which version that copy is, for example "SENTRY HUD 0.1.4". This makes an older copy left running in the background easy to spot. Right-click the icon for a menu with **Show control window** (brings that copy's control window back) and **Quit SENTRY HUD** with its version (closes only that copy). A left click also shows the control window.
+Each running copy of SENTRY HUD puts an icon in the system tray, on Linux and on Windows. Hold the mouse over it to see which version that copy is, for example "SENTRY HUD 0.1.5". This makes an older copy left running in the background easy to spot. Right-click the icon for a menu with **Show control window** (brings that copy's control window back) and **Quit SENTRY HUD** with its version (closes only that copy). A left click also shows the control window.
 
 On KDE Plasma, a new tray icon may be placed under the hidden-icons arrow of the system tray. If the tray icon can't be created, SENTRY HUD still starts. Copies from 0.1.2 and earlier don't show a tray icon.
 
