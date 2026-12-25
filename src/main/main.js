@@ -944,13 +944,17 @@ let contactRowsState = "idle"; // idle | ready | building | error
 let contactRowsTimer = null;
 const LIST_PUSH_CAP = 24;
 
-// Does any saved list use a reputation field? Only then are the public
-// reputation views fetched (the basic lists never depend on reputation).
+// Does any saved list use a public reputation field (its rules only, not
+// its grouping)? Only then are the public reputation views fetched (the
+// basic lists never depend on reputation). v0.1.6 (issue #28): catalog
+// keys count too - repScore, conductTags/playstyleTags and the org
+// reputation keys all resolve through the shared contact-lists helper, so
+// legacy ids and catalog keys behave the same here.
 function listsNeedReputation(lists) {
   const needs = (g) => {
     if (!g || typeof g !== "object") return false;
     if (Array.isArray(g.items)) return g.items.some(needs);
-    return g.f === "rep" || g.f === "conduct" || g.f === "playstyle";
+    return typeof g.f === "string" && contactLists.listUsesReputationField({ filters: g });
   };
   return (Array.isArray(lists) ? lists : []).some((v) => v && needs(v.filters));
 }
@@ -1026,7 +1030,17 @@ function mergedRowsForList(list, nowMs) {
         conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
         playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
         repAvailable: Boolean(r.repAvailable),
+        // v0.1.6 (issue #28): carry the hydrated catalog fields map so
+        // catalog-key filter rules and grouping work on observed rows too.
+        fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
       });
+    } else {
+      // A saved contact row already in the map may lack hydration; adopt
+      // the observed row's fields map when it has one (additive only).
+      const existing = byId.get(key);
+      if (existing && !existing.fields && r.fields && typeof r.fields === "object") {
+        existing.fields = { ...r.fields };
+      }
     }
   }
   return Array.from(byId.values());
@@ -1079,7 +1093,11 @@ function contactListsPayload() {
 
 function pushObservedPlayersToControl() {
   if (!controlWindow || controlWindow.isDestroyed()) return;
-  controlWindow.webContents.send("hud:observed-players", observedBook.buildTabbedPayload(listsBook, contactLists));
+  // v0.1.6 (issue #28): pass the signed-in state so tabs whose rules or
+  // grouping use private intel fields can show the short "needs sign-in"
+  // note. The payload never carries the credential itself.
+  const signedIn = Boolean(authAccountPayload().signedIn);
+  controlWindow.webContents.send("hud:observed-players", observedBook.buildTabbedPayload(listsBook, contactLists, undefined, signedIn));
 }
 
 function pushContactListsToOverlay() {
@@ -1207,6 +1225,10 @@ function selectedFieldKeys() {
       }
     };
     walk(list.filters);
+    // v0.1.6 (issue #28): the grouping field needs hydration like any
+    // filter field (grouping never changes membership, but the grouped
+    // values come from the same fields map).
+    if (typeof list.groupBy === "string" && list.groupBy) ids.push(list.groupBy);
   }
   return ids;
 }
@@ -2969,12 +2991,20 @@ ipcMain.handle("hud:set-keep-visible", (_event, enabled) => {
   return overlayStatusPayload();
 });
 
-ipcMain.handle("observed-players:get", () => observedBook.buildTabbedPayload(listsBook, contactLists));
+// v0.1.6 (issue #28): the tabbed payload needs the signed-in state so
+// lists using private intel fields can show the "needs sign-in" note.
+// The payload never carries the credential itself.
+function observedPlayersPayload() {
+  const signedIn = Boolean(authAccountPayload().signedIn);
+  return observedBook.buildTabbedPayload(listsBook, contactLists, undefined, signedIn);
+}
+
+ipcMain.handle("observed-players:get", () => observedPlayersPayload());
 
 ipcMain.handle("observed-players:clear", () => {
   observedBook.clear();
   pushObservedPlayersToControl();
-  return observedBook.buildTabbedPayload(listsBook, contactLists);
+  return observedPlayersPayload();
 });
 
 ipcMain.handle("observed-players:refresh", async () => {
@@ -2998,7 +3028,7 @@ ipcMain.handle("observed-players:refresh", async () => {
     observedBook.updateEnrichment(r.handle, enriched, rec ? "ready" : r.lookupState);
   }
   pushObservedPlayersToControl();
-  return observedBook.buildTabbedPayload(listsBook, contactLists);
+  return observedPlayersPayload();
 });
 
 ipcMain.handle("updates:check", () => updateChecker.checkForUpdates(pkg.version, { fetchImpl: fetch }));

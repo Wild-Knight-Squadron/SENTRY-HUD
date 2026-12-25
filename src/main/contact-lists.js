@@ -340,14 +340,16 @@ function fieldsMap(row) {
   return row && row.fields && typeof row.fields === "object" && !Array.isArray(row.fields) ? row.fields : null;
 }
 
-// Read one catalog key from a row: the hydrated fields map first, then
-// the legacy row property when that key has one.
+// Read one catalog key from a row: the hydrated fields map first (any
+// non-null value wins, so an explicit null in the map still falls through
+// to the legacy property), then the legacy row property when that key has
+// one. Legacy ids never read a same-named row property directly (the
+// hydration map is the only other source).
 function readKey(row, key) {
   const fields = fieldsMap(row);
   if (fields && Object.hasOwn(fields, key) && fields[key] !== null && fields[key] !== undefined) return fields[key];
   const legacy = LEGACY_FALLBACK[key];
   if (legacy && row && row[legacy] !== undefined && row[legacy] !== null) return row[legacy];
-  if (!fields && legacy === undefined && row && Object.hasOwn(row, key)) return row[key];
   return null;
 }
 
