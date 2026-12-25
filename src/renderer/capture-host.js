@@ -216,6 +216,13 @@
         video: { width: { max: 5120 }, height: { max: 2160 }, frameRate: { max: 5 } },
       });
     } catch (err) {
+      // SENTRY-HUD-Source#21: capture failures used to be swallowed with
+      // no log, which made a portal dialog that never opens invisible.
+      // Log a concise warning (error name + message only, no source data).
+      try {
+        console.warn("sentry-hud capture-host: getDisplayMedia failed",
+          (err && err.name) || "Error", (err && err.message) || "");
+      } catch { /* best effort */ }
       return null; // refused or cancelled
     }
     const track = stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
