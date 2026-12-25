@@ -8,7 +8,10 @@
  *   one resolved answer (citizen or org) or a search results list, already
  *   shaped for display by the main process (the renderer does no network),
  * - hud:lookup-account -> { method, signedIn, handle }: the renderer-safe
- *   account state (never a token or key).
+ *   account state (never a token or key),
+ * - hud:lookup-focus (issue #22): focus the query field when the window is
+ *   shown or restored in interact mode (the window is created focusable:true
+ *   from birth, so KWin Wayland grants it real keyboard focus).
  *
  * It may call these actions only:
  * - sentryHudLookup.search(query, type) -> public search results,
@@ -34,6 +37,12 @@ contextBridge.exposeInMainWorld("sentryHudLookup", {
   onAccount: (callback) => {
     if (typeof callback !== "function") return;
     ipcRenderer.on("hud:lookup-account", (_event, payload) => callback(payload));
+  },
+  // Issue #22: the main process tells the window to focus its query field
+  // when it is shown or restored in interact mode.
+  onFocusRequest: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:lookup-focus", (_event) => callback());
   },
   search: (query, type) => ipcRenderer.invoke("lookup:search", { query, type }),
   resolve: (query, kind) => ipcRenderer.invoke("lookup:resolve", { query, kind }),

@@ -83,10 +83,11 @@
   // only). It opens the lookup window (a step-4 auxiliary window, invisible
   // outside interact mode) through the main process.
   const lookupOpenEl = document.getElementById("hud-lookup-open");
-  const lookupPanelEl = document.getElementById("hud-lookup-panel");
-  const lookupCloseEl = document.getElementById("lk-close");
-  const lookupQueryEl = document.getElementById("lk-query");
-  let lookupPanelOpen = false;
+  // HUD-7 + issue #22: the lookup UI lives in the dedicated focusable
+  // floating lookup window (lookup.html, opened through the main process).
+  // The overlay window itself is created focusable:false and KWin Wayland
+  // never grants it keyboard focus, so an in-overlay lookup field can never
+  // receive typing; the overlay only has the open action.
   // HUD-8 (ticket 1419): the filtered contact lists panel. The lists are
   // arranged in interact mode; in play mode the list widgets stay visible
   // and click-through (the main process owns the window state).
@@ -421,7 +422,6 @@
     // HUD-7: the lookup action needs interact mode only (a search or a
     // direct handle/SID lookup needs no confirmed tag).
     if (lookupOpenEl) lookupOpenEl.hidden = !interact;
-    if (lookupPanelEl) lookupPanelEl.hidden = !(interact && lookupPanelOpen);
     // HUD-8: the filtered contact lists stay visible in BOTH modes: they
     // are arranged (brighter, full opacity) in interact mode and stay
     // visible but dimmed and click-through in play mode (the main process
@@ -467,26 +467,16 @@
     }
   }
 
-  // HUD-7: open the citizen/org lookup window through the main process (the
-  // window is a step-4 auxiliary window: invisible outside interact mode).
+  // HUD-7 + issue #22: open the citizen/org lookup through the main
+  // process. The lookup UI is the dedicated FOCUSABLE floating lookup
+  // window (created focusable:true from birth so KWin Wayland grants it
+  // real keyboard focus); the overlay window itself stays focusable:false
+  // and an in-overlay lookup field can never receive typing there.
   function openLookup() {
     if (mode !== "interact") return;
-    if (lookupPanelEl) {
-      lookupPanelOpen = true;
-      applyChrome(mode);
-      if (lookupQueryEl && typeof lookupQueryEl.focus === "function") {
-        try { lookupQueryEl.focus(); } catch { /* optional */ }
-      }
-      return;
-    }
     if (window.sentryHud && typeof window.sentryHud.openLookup === "function") {
       window.sentryHud.openLookup().catch(() => { /* never throw in the UI */ });
     }
-  }
-
-  function closeLookupPanel() {
-    lookupPanelOpen = false;
-    applyChrome(mode);
   }
 
   // HUD-2: the main process sends confirmed names { tags: [...] }; junk is
@@ -604,12 +594,10 @@
   if (repOpenEl && typeof repOpenEl.addEventListener === "function") {
     repOpenEl.addEventListener("click", openReport);
   }
-  // HUD-7: the "Look up citizen / org" action opens the lookup window.
+  // HUD-7: the "Look up citizen / org" action opens the focusable floating
+  // lookup window through the main process.
   if (lookupOpenEl && typeof lookupOpenEl.addEventListener === "function") {
     lookupOpenEl.addEventListener("click", openLookup);
-  }
-  if (lookupCloseEl && typeof lookupCloseEl.addEventListener === "function") {
-    lookupCloseEl.addEventListener("click", closeLookupPanel);
   }
   if (typeof window.addEventListener === "function") {
     window.addEventListener("keydown", (event) => {
