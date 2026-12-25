@@ -853,6 +853,8 @@ function startFollowing() {
 let widgetSettings = contactsSettings.fromSettings(null);
 // HUD-8: the filtered contact lists book (saved lists + the selected list).
 let listsBook = contactLists.fromSettings(null);
+// v0.1.6 (issue #27): Observed Players table columns in the control window.
+let observedTableSettings = listTable.normalizeObservedTable(null);
 let settingsStore = null;
 // HUD-4 correction: the widget positions the player arranged in interact
 // mode (dragged contacts widgets). Persisted through the settings store;
@@ -869,6 +871,7 @@ function initSettingsStore() {
     widgetSettings = contactsSettings.fromSettings(loaded);
     widgetPositionBook = widgetPositions.fromSettings(loaded);
     listsBook = contactLists.fromSettings(loaded);
+    observedTableSettings = settingsStore.loadObservedTable();
     // HUD-13: restore the persisted keep-visible choice (it used to be
     // in-memory only and came back unchecked every launch).
     keepOverlayVisible = overlayVisibility.normalizeKeepOverlayVisible(loaded[overlayVisibility.KEEP_VISIBLE_KEY]);
@@ -1029,10 +1032,31 @@ function mergedRowsForList(list, nowMs) {
         conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
         playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
         repAvailable: Boolean(r.repAvailable),
+        fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
       });
     }
   }
-  return Array.from(byId.values());
+  // v0.1.6 (issue #27/#28): every row carries its hydrated catalog map.
+  return Array.from(byId.values()).map((r) => {
+    const f = fieldsForRow(r);
+    return f ? { ...r, fields: f } : r;
+  });
+}
+
+// v0.1.6 (issue #27/#28): last hydrated catalog map per player handle
+// (lowercase). Filled by the hydration pass for overlay tags and by the
+// list-row hydration for saved contacts / observed players that are not
+// on screen as tags. Local only; never sent anywhere.
+const hydratedFieldsByHandle = new Map();
+
+function handleKeyOf(row) {
+  return String((row && (row.handle || row.name)) || "").trim().toLowerCase();
+}
+
+function fieldsForRow(row) {
+  if (row && row.fields && typeof row.fields === "object") return row.fields;
+  const hit = hydratedFieldsByHandle.get(handleKeyOf(row));
+  return hit && typeof hit === "object" ? hit : null;
 }
 
 function contactListsPayload() {
@@ -1071,7 +1095,8 @@ function contactListsPayload() {
           playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
         };
         // Hydrated catalog values (issue #25) ride along for table columns.
-        if (expanded && r.fields && typeof r.fields === "object") row.fields = { ...r.fields };
+        const rf = expanded ? fieldsForRow(r) : null;
+        if (rf) row.fields = { ...rf };
         return row;
       });
     out.push({
@@ -1103,9 +1128,22 @@ function contactListsPayload() {
   };
 }
 
+// v0.1.6 (issue #27): the observed payload carries the chosen table columns
+// and avatar toggles so the control window can draw them.
+function observedPlayersPayload() {
+  return {
+    ...observedBook.buildTabbedPayload(listsBook, contactLists),
+    observedTable: {
+      columns: observedTableSettings.columns.slice(),
+      playerAvatar: observedTableSettings.playerAvatar === true,
+      mainOrgAvatar: observedTableSettings.mainOrgAvatar === true,
+    },
+  };
+}
+
 function pushObservedPlayersToControl() {
   if (!controlWindow || controlWindow.isDestroyed()) return;
-  controlWindow.webContents.send("hud:observed-players", observedBook.buildTabbedPayload(listsBook, contactLists));
+  controlWindow.webContents.send("hud:observed-players", observedPlayersPayload());
 }
 
 function pushContactListsToOverlay() {
@@ -1118,6 +1156,7 @@ function pushContactListsToOverlay() {
 // Rebuild the rows and push (the one entry point the IPC handlers use).
 async function refreshContactLists() {
   await rebuildContactRows();
+  await hydrateListRows();
   pushContactListsToOverlay();
   return contactListsPayload();
 }
@@ -1213,6 +1252,14 @@ async function enrichTagsForOverlay(tags) {
   // in the main process; private intel only when signed in.
   await hydrateOverlayTags(out, records, rowsById);
   if (typeof observedBook !== "undefined" && observedBook) {
+    for (const tag of out) {
+      const hk = String(tag.repHandle || tag.display || "").trim().toLowerCase();
+      const f = hk ? hydratedFieldsByHandle.get(hk) : null;
+      if (f) observedBook.updateEnrichment(tag.repHandle || tag.display, { fields: f });
+    }
+  }
+  await hydrateListRows();
+  if (typeof observedBook !== "undefined" && observedBook) {
     pushObservedPlayersToControl();
   }
   return out;
@@ -1224,7 +1271,8 @@ function selectedFieldKeys() {
   const ids = contactsSettings.selectionIds(widgetSettings);
   for (const list of Array.isArray(listsBook.lists) ? listsBook.lists : []) {
     for (const f of Array.isArray(list.fields) ? list.fields : []) ids.push(String(f));
-    // v0.1.6 (issue #27): expanded table columns (and avatars) need hydration too.
+    // v0.1.6 (issue #27): an expanded table's columns (and avatars) need
+    // hydration too; a collapsed list shows none of them, so it adds none.
     if (list.expanded === true) {
       for (const f of Array.isArray(list.tableColumns) ? list.tableColumns : []) ids.push(String(f));
       if (typeof list.tableSort === "string") ids.push(list.tableSort);
@@ -1240,7 +1288,131 @@ function selectedFieldKeys() {
     };
     walk(list.filters);
   }
+  // v0.1.6 (issue #27): the control window's Observed Players table. The
+  // default columns (Org, Rep, Tags) are already served by the existing
+  // enrichment, so only columns the user added beyond them, and the avatar
+  // toggles, ask for hydration.
+  for (const f of Array.isArray(observedTableSettings.columns) ? observedTableSettings.columns : []) {
+    if (OBSERVED_LEGACY_COLUMNS.indexOf(String(f)) === -1) ids.push(String(f));
+  }
+  if (observedTableSettings.playerAvatar === true) ids.push("player.avatar");
+  if (observedTableSettings.mainOrgAvatar === true) ids.push("mainOrg.avatar");
   return ids;
+}
+
+const OBSERVED_LEGACY_COLUMNS = ["org", "rep", "tags", "mainOrg", "reputation", "conduct", "playstyle", "handle"];
+
+// v0.1.6 (issue #27/#28): hydrate saved contacts and observed players that
+// are not currently overlay tags, so expanded tables, catalog filters and
+// grouping see the same catalog map as the tags. Uses the same paced,
+// cached clients; private intel only when signed in. Skips players whose
+// cached map was built for the same selection. Never throws.
+let listRowsHydrationSig = "";
+let listRowsHydrationRunning = false;
+async function hydrateListRows() {
+  if (listRowsHydrationRunning) return;
+  try {
+    const ids = selectedFieldKeys();
+    const need = fieldHydration.keysNeeded(ids);
+    const anyNeed = need.player || need.reputation || need.orgDetails || need.orgRep || need.intel || need.avatars;
+    if (!anyNeed) return;
+    const credential = currentApiCredential();
+    const sig = JSON.stringify([ids.slice().sort(), Boolean(credential)]);
+    const handles = new Map();
+    for (const r of Array.isArray(contactRows) ? contactRows : []) {
+      const k = handleKeyOf(r);
+      if (k && !handles.has(k)) handles.set(k, r.handle);
+    }
+    if (typeof observedBook !== "undefined" && observedBook && typeof observedBook.allRows === "function") {
+      for (const r of observedBook.allRows()) {
+        const k = handleKeyOf(r);
+        if (k && !handles.has(k)) handles.set(k, r.handle);
+      }
+    }
+    const todo = [];
+    for (const [k, h] of handles) {
+      if (sig === listRowsHydrationSig && hydratedFieldsByHandle.has(k)) continue;
+      todo.push([k, h]);
+    }
+    if (!todo.length) { listRowsHydrationSig = sig; return; }
+    listRowsHydrationRunning = true;
+    const client = citizenLookupClient();
+    const recs = new Map();
+    for (const [k, h] of todo) {
+      try {
+        const res = await client.lookup(h);
+        if (res && res.state === "ready" && res.record) recs.set(k, res.record);
+      } catch { /* skip this player */ }
+    }
+    let batchedOrgRep = {};
+    if (need.orgRep) {
+      const orgTargets = [];
+      for (const rec of recs.values()) for (const sid of fieldHydration.neededOrgSids(rec)) orgTargets.push({ type: "org", id: sid });
+      if (orgTargets.length) {
+        try {
+          const res = await reputationReportsClient().publicViewsBatch(orgTargets);
+          if (res && res.views) batchedOrgRep = res.views;
+        } catch { /* optional */ }
+      }
+    }
+    for (const [k, rec] of recs) {
+      try {
+        let repView = null;
+        if (need.reputation) {
+          try {
+            const rep = await reputationReportsClient().publicView("citizen", k);
+            if (rep && rep.state === "ok") repView = rep.view;
+          } catch { repView = null; }
+        }
+        const orgDetails = {};
+        if (need.orgDetails) {
+          for (const sid of fieldHydration.neededOrgSids(rec)) {
+            try {
+              const res = await orgLookupClientInstance().lookup(sid);
+              if (res && res.state === "ready" && res.record) orgDetails[sid] = res.record;
+            } catch { /* optional */ }
+          }
+        }
+        const orgRepViews = {};
+        if (need.orgRep) {
+          for (const sid of fieldHydration.neededOrgSids(rec)) {
+            const v = batchedOrgRep["org/" + String(sid).trim().toLowerCase()];
+            if (v) orgRepViews[sid] = v;
+          }
+        }
+        let intel = null;
+        if (need.intel && credential) {
+          intel = { player: null, mainOrg: null, affiliateOrgs: {} };
+          try {
+            const res = await intelClientInstance().target("citizen", k, credential);
+            if (res && res.state === "ok") intel.player = res.intel;
+          } catch { /* unknown private fields */ }
+          const main = fieldHydration.pickMainMembership(rec);
+          for (const m of fieldHydration.visibleMemberships(rec)) {
+            const sid = String((m && (m.organization_sid || m.sid)) || "").trim();
+            if (!sid) continue;
+            try {
+              const res = await intelClientInstance().target("organization", sid, credential);
+              if (res && res.state !== "ok") continue;
+              if (m === main) intel.mainOrg = res.intel;
+              else intel.affiliateOrgs[sid] = res.intel;
+            } catch { /* optional */ }
+          }
+        }
+        const fields = fieldHydration.hydrateFields({ record: rec, repView, orgDetails, orgRepViews, intel });
+        if (need.avatars) {
+          try {
+            if (fields["player.avatar"]) fields["player.avatar"] = await avatarCacheClientInstance().get(fields["player.avatar"]);
+            if (fields["mainOrg.avatar"]) fields["mainOrg.avatar"] = await avatarCacheClientInstance().get(fields["mainOrg.avatar"]);
+          } catch { /* optional */ }
+        }
+        hydratedFieldsByHandle.set(k, fields);
+        if (typeof observedBook !== "undefined" && observedBook) observedBook.updateEnrichment(k, { fields });
+      } catch { /* one player never blocks the rest */ }
+    }
+    listRowsHydrationSig = sig;
+  } catch { /* hydration never breaks the lists */ }
+  finally { listRowsHydrationRunning = false; }
 }
 
 // Attach the flat `fields` map to the ready tags (additive only: existing
@@ -1342,6 +1514,10 @@ async function hydrateOverlayTags(tags, records, rowsById) {
           } catch { /* an avatar failure never blocks a tag */ }
         }
         tag.fields = fields;
+        {
+          const hk = String(tag.repHandle || tag.display || "").trim().toLowerCase();
+          if (hk) hydratedFieldsByHandle.set(hk, fields);
+        }
         // Issue #26: rebuild info lines from the hydrated catalog map so
         // any picked field (Main org vs Affiliate, rep, intel, ...) shows.
         tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, tag.repView || null, fields);
@@ -3074,12 +3250,31 @@ ipcMain.handle("hud:set-keep-visible", (_event, enabled) => {
   return overlayStatusPayload();
 });
 
-ipcMain.handle("observed-players:get", () => observedBook.buildTabbedPayload(listsBook, contactLists));
+ipcMain.handle("observed-players:get", () => observedPlayersPayload());
+
+// v0.1.6 (issue #27): save the Observed Players table columns. Only known
+// catalog ids and boolean avatar toggles survive; then the rows are
+// re-hydrated for the new selection and pushed back.
+ipcMain.handle("observed-players:columns-set", async (_event, changeIn) => {
+  const c = changeIn && typeof changeIn === "object" ? changeIn : {};
+  const next = { ...observedTableSettings };
+  if (Object.hasOwn(c, "columns")) next.columns = c.columns;
+  if (Object.hasOwn(c, "playerAvatar")) next.playerAvatar = c.playerAvatar === true;
+  if (Object.hasOwn(c, "mainOrgAvatar")) next.mainOrgAvatar = c.mainOrgAvatar === true;
+  observedTableSettings = listTable.normalizeObservedTable(next);
+  if (settingsStore) {
+    try { observedTableSettings = settingsStore.saveObservedTable(observedTableSettings); } catch { /* live change still applies */ }
+  }
+  try { await hydrateListRows(); } catch { /* hydration never breaks the table */ }
+  pushObservedPlayersToControl();
+  pushContactListsToOverlay();
+  return observedPlayersPayload();
+});
 
 ipcMain.handle("observed-players:clear", () => {
   observedBook.clear();
   pushObservedPlayersToControl();
-  return observedBook.buildTabbedPayload(listsBook, contactLists);
+  return observedPlayersPayload();
 });
 
 ipcMain.handle("observed-players:refresh", async () => {
@@ -3103,7 +3298,7 @@ ipcMain.handle("observed-players:refresh", async () => {
     observedBook.updateEnrichment(r.handle, enriched, rec ? "ready" : r.lookupState);
   }
   pushObservedPlayersToControl();
-  return observedBook.buildTabbedPayload(listsBook, contactLists);
+  return observedPlayersPayload();
 });
 
 ipcMain.handle("updates:check", () => updateChecker.checkForUpdates(pkg.version, { fetchImpl: fetch }));

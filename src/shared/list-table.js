@@ -13,7 +13,7 @@
   if (typeof module === "object" && module.exports) {
     module.exports = factory(require("./field-catalog.js"));
   } else {
-    root.SentryHudListTable = factory(root.SentryHudFieldCatalog);
+    root.SentryHudListTable = factory(root.SentryFieldCatalog || root.SentryHudFieldCatalog);
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function (catalog) {
   const NAME_KEYS = ["player.handle"];
@@ -196,7 +196,61 @@
     return { sort: key, dir: same && cur.dir !== "desc" ? "desc" : "asc" };
   }
 
+  // v0.1.6 (issue #27): the control window's Observed Players table.
+  // Defaults reproduce the fixed 0.1.5 columns (Player, Org, Rep, Tags,
+  // Last Seen); Last Seen always stays as the final column.
+  const OBSERVED_DEFAULT_COLUMNS = Object.freeze(["org", "rep", "tags"]);
+
+  function normalizeObservedTable(raw) {
+    const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    return {
+      columns: Object.hasOwn(src, "columns") ? normalizeColumns(src.columns) : OBSERVED_DEFAULT_COLUMNS.slice(),
+      playerAvatar: src.playerAvatar === true,
+      mainOrgAvatar: src.mainOrgAvatar === true,
+    };
+  }
+
+  // Catalog keys offered by the column pickers, grouped in catalog order.
+  // Image keys (avatars are separate toggles) and the handle are left out.
+  function columnChoices() {
+    if (!catalog || typeof catalog.allEntries !== "function") return [];
+    return catalog.allEntries()
+      .filter((e) => e && e.type !== "image" && NAME_KEYS.indexOf(e.key) === -1)
+      .map((e) => ({ key: e.key, label: e.label, group: e.group, auth: e.auth === true }));
+  }
+
+  // True when a saved column list (possibly legacy aliases) covers a key.
+  function columnsInclude(ids, key) {
+    const want = catalog ? catalog.resolveKeys(key) : [];
+    if (!want.length) return false;
+    for (const id of Array.isArray(ids) ? ids : []) {
+      const have = catalog.resolveKeys(id);
+      if (want.every((k) => have.indexOf(k) !== -1)) return true;
+    }
+    return false;
+  }
+
+  // Toggle one catalog key in a saved column list. Turning off removes
+  // every saved id (legacy aliases included) that covers the key.
+  function toggleColumn(ids, key, on) {
+    const list = Array.isArray(ids) ? ids.filter((x) => typeof x === "string") : [];
+    if (on === true) {
+      if (columnsInclude(list, key)) return normalizeColumns(list);
+      return normalizeColumns(list.concat([key]));
+    }
+    const want = catalog ? catalog.resolveKeys(key) : [];
+    return normalizeColumns(list.filter((id) => {
+      const have = catalog ? catalog.resolveKeys(id) : [];
+      return !(want.length && want.every((k) => have.indexOf(k) !== -1));
+    }));
+  }
+
   return Object.freeze({
+    OBSERVED_DEFAULT_COLUMNS,
+    normalizeObservedTable,
+    columnChoices,
+    columnsInclude,
+    toggleColumn,
     normalizeColumns,
     normalizeSortKey,
     labelFor,

@@ -36,6 +36,8 @@ const path = require("path");
 const contactsSettings = require("./contacts-settings");
 const widgetPositions = require("./widget-positions");
 const contactLists = require("./contact-lists");
+const listTable = require("../shared/list-table.js");
+const OBSERVED_TABLE_KEY = "observedTable";
 const authSession = require("./auth-session");
 const overlayVisibility = require("./overlay-visibility");
 const windowMemory = require("./window-memory");
@@ -224,6 +226,20 @@ function createSettingsStore(deps) {
     return next[contactLists.SETTINGS_KEY];
   }
 
+  // v0.1.6 (issue #27): Observed Players table columns (control window).
+  // Kept apart from the lists book so saving the lists never resets them.
+  function loadObservedTable() {
+    const raw = readRaw();
+    return listTable.normalizeObservedTable(raw[OBSERVED_TABLE_KEY]);
+  }
+
+  function saveObservedTable(value) {
+    const next = load();
+    next[OBSERVED_TABLE_KEY] = listTable.normalizeObservedTable(value);
+    writeRaw(next);
+    return next[OBSERVED_TABLE_KEY];
+  }
+
   // HUD-13: persist the "Keep overlay visible even when Star Citizen is
   // not detected" choice. Only a real boolean survives; anything else is
   // stored as false. Returns the full settings object after the write.
@@ -283,6 +299,7 @@ function createSettingsStore(deps) {
     load, patch, setPosition, resetContactsWidgets, loadAuth, saveAuth, clearAuth,
     loadContacts, addContact, removeContact, loadLists, saveLists, setKeepOverlayVisible, file,
     loadRememberedWindow, saveRememberedWindow, clearRememberedWindow,
+    loadObservedTable, saveObservedTable,
   };
 }
 

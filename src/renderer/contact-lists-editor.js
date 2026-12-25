@@ -379,7 +379,124 @@
     }
     wrap.appendChild(fieldList);
 
+    // v0.1.6 (issue #27): columns of this list's expanded table view.
+    wrap.appendChild(tableColumnsEditor(list));
+
     return wrap;
+  }
+
+  // --- v0.1.6 (issue #27): expanded table column picker ---
+
+  const TABLE_GROUP_ORDER = ["player", "reputation", "intel", "mainOrg", "affiliateOrgs", "orgs"];
+  const TABLE_GROUP_LABELS = {
+    player: "Player",
+    reputation: "Player reputation",
+    intel: "Private intel (signed in)",
+    mainOrg: "Main org",
+    affiliateOrgs: "Affiliate orgs",
+    orgs: "Any org",
+  };
+
+  function tableColumnChoices() {
+    const lt = window.SentryHudListTable;
+    if (lt && typeof lt.columnChoices === "function") return lt.columnChoices();
+    const entries = Array.isArray(catalog.catalog) ? catalog.catalog : [];
+    return entries
+      .filter((e) => e && e.key && e.type !== "image" && e.key !== "player.handle")
+      .map((e) => ({ key: e.key, label: e.label || e.key, group: e.group || "player", auth: e.auth === true }));
+  }
+
+  function tableColumnsEditor(list) {
+    const lt = window.SentryHudListTable || null;
+    const box = document.createElement("div");
+    box.className = "cl-table-columns";
+
+    const head = document.createElement("h3");
+    head.textContent = "Expanded table columns";
+    box.appendChild(head);
+
+    const note = document.createElement("p");
+    note.className = "cl-note";
+    note.textContent = "The player name is always the first column. Use Expand on the list widget (interact mode) to show the table.";
+    box.appendChild(note);
+
+    const chosen = Array.isArray(list.tableColumns) ? list.tableColumns : [];
+    const choices = tableColumnChoices();
+    for (const group of TABLE_GROUP_ORDER) {
+      const inGroup = choices.filter((c) => c.group === group);
+      if (!inGroup.length) continue;
+      const gHead = document.createElement("div");
+      gHead.className = "cl-table-group";
+      gHead.textContent = TABLE_GROUP_LABELS[group] || group;
+      box.appendChild(gHead);
+      const ul = document.createElement("ul");
+      ul.className = "cl-fields cl-table-fields";
+      for (const c of inGroup) {
+        const li = document.createElement("li");
+        li.className = "cl-field-item cl-table-col";
+        li.setAttribute("data-key", c.key);
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = lt && typeof lt.columnsInclude === "function"
+          ? lt.columnsInclude(chosen, c.key)
+          : chosen.indexOf(c.key) !== -1;
+        cb.addEventListener("change", () => {
+          const cur = Array.isArray(list.tableColumns) ? list.tableColumns : [];
+          if (lt && typeof lt.toggleColumn === "function") {
+            list.tableColumns = lt.toggleColumn(cur, c.key, cb.checked);
+          } else {
+            const next = cur.slice();
+            const i = next.indexOf(c.key);
+            if (cb.checked && i === -1) next.push(c.key);
+            if (!cb.checked && i !== -1) next.splice(i, 1);
+            list.tableColumns = next;
+          }
+        });
+        li.appendChild(cb);
+        const lab = document.createElement("span");
+        lab.textContent = " " + c.label;
+        li.appendChild(lab);
+        ul.appendChild(li);
+      }
+      box.appendChild(ul);
+    }
+
+    const avatarRow = (cls, text, prop) => {
+      const row = document.createElement("label");
+      row.className = "cl-row " + cls;
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = list[prop] === true;
+      cb.addEventListener("change", () => { list[prop] = cb.checked; });
+      row.appendChild(cb);
+      const t = document.createElement("span");
+      t.textContent = " " + text;
+      row.appendChild(t);
+      return row;
+    };
+    box.appendChild(avatarRow("cl-table-player-avatar", "Show the player avatar left of the name", "tablePlayerAvatar"));
+    box.appendChild(avatarRow("cl-table-org-avatar", "Show the main org avatar left of the name", "tableMainOrgAvatar"));
+
+    const limitRow = document.createElement("div");
+    limitRow.className = "cl-row";
+    const limitLab = document.createElement("span");
+    limitLab.className = "cl-label";
+    limitLab.textContent = "Rows in expanded table";
+    limitRow.appendChild(limitLab);
+    const limitInput = document.createElement("input");
+    limitInput.type = "number";
+    limitInput.className = "cl-table-limit";
+    limitInput.min = "1";
+    limitInput.max = "24";
+    limitInput.value = String(Number(list.tableLimit) || 20);
+    limitInput.addEventListener("change", () => {
+      const n = Number(limitInput.value);
+      if (Number.isInteger(n)) list.tableLimit = n;
+    });
+    limitRow.appendChild(limitInput);
+    box.appendChild(limitRow);
+
+    return box;
   }
 
   function render() {

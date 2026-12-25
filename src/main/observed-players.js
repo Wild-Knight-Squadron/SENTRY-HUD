@@ -95,6 +95,8 @@ function createObservedPlayersBook(opts) {
       if (typeof row.repAvailable === "boolean") prev.repAvailable = row.repAvailable;
       if (Array.isArray(row.conduct)) prev.conduct = row.conduct.slice();
       if (Array.isArray(row.playstyle)) prev.playstyle = row.playstyle.slice();
+      // v0.1.6 (issue #27): the hydrated catalog map rides along when given.
+      if (row.fields && typeof row.fields === "object") prev.fields = { ...row.fields };
     }
     if (typeof lookupState === "string" && lookupState) {
       prev.lookupState = lookupState;
@@ -120,6 +122,7 @@ function createObservedPlayersBook(opts) {
         conduct: r.conduct.slice(),
         playstyle: r.playstyle.slice(),
         lookupState: r.lookupState,
+        fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
         firstSeenAt: r.firstSeenAt,
         lastSeenAt: r.lastSeenAt,
         seenCount: r.seenCount,
@@ -135,6 +138,7 @@ function createObservedPlayersBook(opts) {
       conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
       playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
       lookupState: r.lookupState || "ready",
+      fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
       firstSeenAt: r.firstSeenAt || 0,
       lastSeenAt: r.lastSeenAt || 0,
       seenCount: r.seenCount || 1,

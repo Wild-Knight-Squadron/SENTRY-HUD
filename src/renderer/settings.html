@@ -78,6 +78,10 @@
             <button type="button" id="observed-clear">Clear</button>
           </div>
         </div>
+        <details id="observed-columns" class="observed-columns">
+          <summary>Table columns</summary>
+          <div id="observed-columns-body" class="observed-columns-body"></div>
+        </details>
         <div id="observed-tabs" class="subtab-bar" role="tablist" aria-label="Observed player filter tabs"></div>
         <p id="observed-note" class="info-note" hidden></p>
         <div id="observed-body" class="observed-body" aria-live="polite"></div>
@@ -173,6 +177,8 @@
   <!-- Loaded after the reader elements (#reader-status / #reader-notice)
        exist so the script finds them at load time; settings.js also defers
        to DOMContentLoaded when they are still missing. -->
+  <script src="../shared/field-catalog.js"></script>
+  <script src="../shared/list-table.js"></script>
   <script src="settings.js"></script>
   <script src="auth-state.js"></script>
   <script src="contacts-widget-picker.js"></script>

@@ -117,7 +117,7 @@ const lt = require(path.join(root, "src", "shared", "list-table.js"));
 
   function render(mode, payload) {
     const panel = makeEl("div");
-    const byId = { "hud-lists": panel };
+    const byId = { "hud-lists": panel, "hud-stage": makeEl("div") };
     const handlers = {};
     const sent = [];
     const documentStub = {
@@ -129,6 +129,7 @@ const lt = require(path.join(root, "src", "shared", "list-table.js"));
       querySelectorAll: () => [],
     };
     const win = {
+      SentryOverlayUi: { create: () => ({ render: () => 0 }) },
       innerWidth: 3440, innerHeight: 1440,
       sentryHud: {
         onTags() {}, onWidgetSettings() {},
@@ -139,13 +140,20 @@ const lt = require(path.join(root, "src", "shared", "list-table.js"));
       },
       addEventListener() {},
     };
-    const sandbox = { window: win, document: documentStub, console, setTimeout, clearTimeout };
+    // Browser scripts see window === globalThis, so the UMD shared modules
+    // attach their globals where overlay.js reads them.
+
+    Object.assign(win, { document: documentStub, console, setTimeout, clearTimeout });
+    win.window = win;
+    win.globalThis = win;
+    const sandbox = win;
+    sandbox.SentryHudAuth = require(path.join(root, "src", "renderer", "auth-state.js"));
     sandbox.globalThis = sandbox;
     vm.createContext(sandbox);
     vm.runInContext(catalogSrc, sandbox);
     vm.runInContext(ltSrc, sandbox);
     vm.runInContext(overlaySrc, sandbox);
-    if (handlers.mode) handlers.mode({ mode });
+    if (handlers.mode) handlers.mode(mode);
     assert.ok(handlers.lists, "overlay listens for hud:contact-lists");
     handlers.lists(payload);
     return { panel, sent };
