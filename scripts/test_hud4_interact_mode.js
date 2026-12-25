@@ -218,7 +218,7 @@ const root = path.join(__dirname, "..");
   // HUD-5 correction added onDeviceSignIn (hud:device-signin); HUD-6/7
   // added openReport/openLookup and HUD-8 added onContactLists; GitHub
   // issue #14 added requestOverlayKeyboard (hud:overlay-keyboard).
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "requestOverlayKeyboard", "onContactLists"]);
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "setListTableView", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "requestOverlayKeyboard", "onContactLists"]);
   exposed.api.onTags(() => {});
   exposed.api.onWidgetSettings(() => {});
   exposed.api.onMode(() => {});

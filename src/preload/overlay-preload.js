@@ -64,6 +64,8 @@ contextBridge.exposeInMainWorld("sentryHud", {
   // it, so no drag can reach the renderer there). The payload is
   // { id, x, y } with 0..1 fractions of the game window.
   moveWidget: (entry) => ipcRenderer.invoke("hud:widget-move", entry),
+  // v0.1.6 (issue #27): expand/collapse and column sort for one list.
+  setListTableView: (change) => ipcRenderer.invoke("contact-lists:table-view", change),
   // HUD-5 (ticket 1416): the account status channel. Read-only in the
   // overlay: the sign-in actions stay in the control window.
   onAccount: (callback) => {

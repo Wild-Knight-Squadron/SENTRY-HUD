@@ -104,7 +104,7 @@ const root = path.join(__dirname, "..");
   // the HUD-4 correction added moveWidget (hud:widget-move); HUD-5 added
   // onAccount (hud:account, read-only status) and the HUD-5 correction
   // added onDeviceSignIn (hud:device-signin).
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "requestOverlayKeyboard", "onContactLists"]);
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "setListTableView", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "requestOverlayKeyboard", "onContactLists"]);
   // The onTags callback registers exactly one listener, on hud:tags.
   assert.deepStrictEqual(channels, []); // nothing registers until onTags runs
   exposed.api.onTags(() => {});

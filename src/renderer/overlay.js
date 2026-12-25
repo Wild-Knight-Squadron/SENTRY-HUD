@@ -300,16 +300,149 @@
     node.addEventListener("pointerup", endDrag);
   }
 
+  // v0.1.6 (issue #27): expanded table view helpers (pure module loaded by
+  // overlay.html). Missing module -> compact view only.
+  const listTable = window.SentryHudListTable || null;
+
+  function sendTableView(change) {
+    if (mode !== "interact") return;
+    if (window.sentryHud && typeof window.sentryHud.setListTableView === "function") {
+      window.sentryHud.setListTableView(change).catch(() => {});
+    }
+  }
+
+  function stopDragStart(el) {
+    el.addEventListener("pointerdown", (ev) => { if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation(); });
+  }
+
+  // Expand/collapse toggle, interact mode only (the overlay is click-through
+  // in play mode). The expanded state itself stays visible in play mode.
+  function appendExpandToggle(v, container) {
+    if (mode !== "interact") return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "overlay-lists-expand";
+    const expanded = v.expanded === true;
+    btn.textContent = expanded ? "Collapse" : "Expand";
+    btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+    btn.setAttribute("aria-label", (expanded ? "Collapse " : "Expand ") + String(v.name == null ? v.id : v.name));
+    stopDragStart(btn);
+    btn.addEventListener("click", (ev) => {
+      if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+      sendTableView({ id: String(v.id == null ? "" : v.id), expanded: !expanded });
+    });
+    container.appendChild(btn);
+  }
+
+  function avatarImg(kind, src) {
+    const img = document.createElement("img");
+    img.className = kind === "org" ? "overlay-lists-avatar overlay-lists-org-avatar" : "overlay-lists-avatar overlay-lists-player-avatar";
+    img.setAttribute("src", src);
+    img.setAttribute("alt", "");
+    img.setAttribute("aria-hidden", "true");
+    return img;
+  }
+
+  function buildTableContent(v, container) {
+    const wrap = document.createElement("div");
+    wrap.className = "overlay-lists-table-wrap";
+    const table = document.createElement("table");
+    table.className = "overlay-lists-table";
+    const cols = listTable.columnsFor(Array.isArray(v.tableColumns) ? v.tableColumns : []);
+    const sortKey = listTable.normalizeSortKey(v.tableSort);
+    const dir = v.tableDir === "desc" ? "desc" : "asc";
+    const showAvatars = v.tablePlayerAvatar === true || v.tableMainOrgAvatar === true;
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    const headers = [{ id: "player.handle", label: "Player" }].concat(cols);
+    for (const c of headers) {
+      const th = document.createElement("th");
+      th.setAttribute("scope", "col");
+      const active = sortKey === c.id || (c.id === "player.handle" && sortKey === "player.handle");
+      if (active) th.setAttribute("aria-sort", dir === "desc" ? "descending" : "ascending");
+      const label = c.label + (active ? (dir === "desc" ? " \u25bc" : " \u25b2") : "");
+      if (mode === "interact") {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "overlay-lists-sort";
+        b.textContent = label;
+        stopDragStart(b);
+        b.addEventListener("click", (ev) => {
+          if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+          const next = listTable.nextSort({ sort: sortKey, dir }, c.id);
+          sendTableView({ id: String(v.id == null ? "" : v.id), tableSort: next.sort, tableDir: next.dir });
+        });
+        th.appendChild(b);
+      } else {
+        th.textContent = label;
+      }
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    const tbody = document.createElement("tbody");
+    const rows = Array.isArray(v.rows) ? v.rows : [];
+    for (const r of rows) {
+      if (!r || typeof r !== "object") continue;
+      const tr = document.createElement("tr");
+      tr.className = "overlay-lists-trow";
+      const nameTd = document.createElement("td");
+      nameTd.className = "overlay-lists-handle";
+      if (showAvatars) {
+        // Only data: URIs pass; a missing avatar is simply omitted.
+        const avs = listTable.avatarsFor(r, { player: v.tablePlayerAvatar === true, mainOrg: v.tableMainOrgAvatar === true });
+        for (const a of avs) nameTd.appendChild(avatarImg(a.kind, a.src));
+      }
+      const nm = document.createElement("span");
+      nm.textContent = String(r.name == null ? "" : r.name);
+      nameTd.appendChild(nm);
+      tr.appendChild(nameTd);
+      for (const c of cols) {
+        const td = document.createElement("td");
+        td.textContent = listTable.cellText(r, c.id);
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    if (!rows.length && !v.repUnavailable) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.className = "overlay-lists-empty";
+      td.setAttribute("colspan", String(headers.length));
+      td.textContent = "No matching players yet.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    container.appendChild(wrap);
+    // Scroll inside the widget through the CSSOM only (no style attribute).
+    if (wrap.style) {
+      wrap.style.maxHeight = "320px";
+      wrap.style.overflow = "auto";
+    }
+  }
+
   function buildListContent(v, container) {
     const head = document.createElement("h3");
     head.className = "overlay-lists-name";
     head.textContent = String(v.name == null ? v.id : v.name);
     container.appendChild(head);
+    appendExpandToggle(v, container);
     if (v.repUnavailable) {
       const note = document.createElement("p");
       note.className = "overlay-lists-note";
       note.textContent = "Reputation not available yet";
       container.appendChild(note);
+    }
+    if (v.expanded === true && listTable) {
+      buildTableContent(v, container);
+      const tcount = document.createElement("p");
+      tcount.className = "overlay-lists-count";
+      const ttotal = Number(v.total);
+      tcount.textContent = Number.isFinite(ttotal) ? String(ttotal) + " player" + (ttotal === 1 ? "" : "s") : "";
+      container.appendChild(tcount);
+      return;
     }
     const ul = document.createElement("ul");
     ul.className = "overlay-lists-rows";

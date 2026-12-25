@@ -72,6 +72,7 @@ const hudTray = require("./tray");
 // hydration pass, the avatar image cache and the signed-in-only intel
 // client. All pure modules; the clients are singletons below.
 const fieldCatalog = require("../shared/field-catalog.js");
+const listTable = require("../shared/list-table.js");
 const fieldHydration = require("./field-hydration");
 const avatarCacheModule = require("./avatar-cache");
 const intelClientModule = require("./intel-client");
@@ -1049,15 +1050,30 @@ function contactListsPayload() {
     const lists = contactLists.withRowLists(listsBook.lists, pool);
     const repUnavailable = !anyRep && listsNeedReputation([v]);
     const selectedRows = contactLists.selectIn(v, pool, lists);
-    const rows = selectedRows.slice(0, Math.min(LIST_PUSH_CAP, v.limit || 8))
-      .map((r) => ({
-        id: r.id,
-        name: r.handle,
-        org: r.org,
-        rep: r.rep,
-        conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
-        playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
-      }));
+    // v0.1.6 (issue #27): an expanded table may show more rows (up to
+    // tableLimit, capped by LIST_PUSH_CAP); the compact view keeps v.limit.
+    const expanded = v.expanded === true;
+    const rowCap = expanded
+      ? Math.min(LIST_PUSH_CAP, Number(v.tableLimit) || contactLists.TABLE_LIMIT_DEFAULT)
+      : Math.min(LIST_PUSH_CAP, v.limit || 8);
+    let orderedRows = selectedRows;
+    if (expanded) {
+      orderedRows = listTable.sortRows(selectedRows.map((r) => ({ ...r, name: r.handle })), v.tableSort, v.tableDir);
+    }
+    const rows = orderedRows.slice(0, rowCap)
+      .map((r) => {
+        const row = {
+          id: r.id,
+          name: r.handle,
+          org: r.org,
+          rep: r.rep,
+          conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
+          playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+        };
+        // Hydrated catalog values (issue #25) ride along for table columns.
+        if (expanded && r.fields && typeof r.fields === "object") row.fields = { ...r.fields };
+        return row;
+      });
     out.push({
       id: v.id,
       name: v.name,
@@ -1067,6 +1083,14 @@ function contactListsPayload() {
       fields: v.fields.slice(),
       rows,
       total: selectedRows.length,
+      // v0.1.6 (issue #27): expanded table view state, remembered per list.
+      expanded,
+      tableColumns: Array.isArray(v.tableColumns) ? v.tableColumns.slice() : [],
+      tableSort: typeof v.tableSort === "string" ? v.tableSort : "player.handle",
+      tableDir: v.tableDir === "desc" ? "desc" : "asc",
+      tableLimit: Number(v.tableLimit) || contactLists.TABLE_LIMIT_DEFAULT,
+      tablePlayerAvatar: v.tablePlayerAvatar === true,
+      tableMainOrgAvatar: v.tableMainOrgAvatar === true,
     });
   }
   return {
@@ -1200,6 +1224,13 @@ function selectedFieldKeys() {
   const ids = contactsSettings.selectionIds(widgetSettings);
   for (const list of Array.isArray(listsBook.lists) ? listsBook.lists : []) {
     for (const f of Array.isArray(list.fields) ? list.fields : []) ids.push(String(f));
+    // v0.1.6 (issue #27): expanded table columns (and avatars) need hydration too.
+    if (list.expanded === true) {
+      for (const f of Array.isArray(list.tableColumns) ? list.tableColumns : []) ids.push(String(f));
+      if (typeof list.tableSort === "string") ids.push(list.tableSort);
+      if (list.tablePlayerAvatar === true) ids.push("player.avatar");
+      if (list.tableMainOrgAvatar === true) ids.push("mainOrg.avatar");
+    }
     const walk = (group) => {
       if (!group || typeof group !== "object" || !Array.isArray(group.items)) return;
       for (const item of group.items) {
@@ -2251,6 +2282,26 @@ ipcMain.handle("contact-lists:set", async (_event, bookIn) => {
   }
   await refreshContactLists();
   return contactListsPayload();
+});
+
+// v0.1.6 (issue #27): the overlay changes one list's expanded table state
+// (expand/collapse, column sort) in interact mode. Only those view keys are
+// accepted; the rest of the saved list is kept as is. Persists and pushes.
+const TABLE_VIEW_KEYS = ["expanded", "tableSort", "tableDir"];
+ipcMain.handle("contact-lists:table-view", (_event, changeIn) => {
+  const c = changeIn && typeof changeIn === "object" ? changeIn : {};
+  const id = typeof c.id === "string" ? c.id : "";
+  const idx = listsBook.lists.findIndex((v) => v && v.id === id);
+  if (idx === -1) return { ok: false };
+  const patch = {};
+  for (const k of TABLE_VIEW_KEYS) if (Object.hasOwn(c, k)) patch[k] = c[k];
+  const next = { ...listsBook, lists: listsBook.lists.map((v, i) => (i === idx ? { ...v, ...patch } : v)) };
+  listsBook = contactLists.normalizeContactLists(next);
+  if (settingsStore) {
+    try { settingsStore.saveLists(listsBook); } catch { /* live change still applies */ }
+  }
+  pushContactListsToOverlay();
+  return { ok: true };
 });
 
 // Rebuild the row book from the contacts book and push (manual refresh +

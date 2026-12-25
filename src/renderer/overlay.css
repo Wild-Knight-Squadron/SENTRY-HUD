@@ -422,3 +422,49 @@ body[data-mode="interact"] .overlay-lists-combined[data-draggable="1"] {
   position: fixed;
   z-index: 5;
 }
+
+/* v0.1.6 (issue #27): expanded table view of the observed list widgets. */
+.overlay-lists-expand {
+  pointer-events: auto;
+  font: inherit;
+  font-size: 11px;
+  margin: 0 0 4px 6px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.overlay-lists-table-wrap {
+  max-width: 100%;
+}
+.overlay-lists-table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.overlay-lists-table th,
+.overlay-lists-table td {
+  text-align: left;
+  padding: 1px 6px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.overlay-lists-sort {
+  pointer-events: auto;
+  font: inherit;
+  font-weight: 600;
+  background: none;
+  border: 0;
+  color: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+.overlay-lists-avatar,
+.overlay-lists-player-avatar,
+.overlay-lists-org-avatar {
+  width: 16px;
+  height: 16px;
+  margin-right: 4px;
+  vertical-align: middle;
+  object-fit: cover;
+}
+.overlay-lists-trow {
+  vertical-align: middle;
+}
