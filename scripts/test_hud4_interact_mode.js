@@ -89,7 +89,16 @@ const root = path.join(__dirname, "..");
   };
   // Two fake auxiliary (lookup/report) windows for the visibility rule.
   function fakeAuxWindow() {
-    return { shown: 0, hidden: 0, isDestroyed: () => false, show() { this.shown += 1; }, hide() { this.hidden += 1; } };
+    return {
+      shown: 0,
+      hidden: 0,
+      isDestroyed: () => false,
+      show() { this.shown += 1; },
+      hide() { this.hidden += 1; },
+      // Issue #22: applyAuxiliaryVisibility reads isVisible() when leaving
+      // interact mode to remember whether the lookup window was open.
+      isVisible() { return this.shown > this.hidden; },
+    };
   }
   const auxA = fakeAuxWindow();
   const auxB = fakeAuxWindow();
@@ -106,6 +115,12 @@ const root = path.join(__dirname, "..");
     hudMode: policy.MODE_PLAY,
     lastHotkeyTriggerAt: null,
     auxiliaryWindows,
+    // Issue #22: applyAuxiliaryVisibility reads the lookup window state
+    // (lookupWindow / lookupOpenInInteract / showLookupWindow); seed the
+    // module-scope bindings the slice touches.
+    lookupWindow: auxA,
+    lookupOpenInInteract: true,
+    showLookupWindow: () => { auxA.show(); auxA.focus && auxA.focus(); },
     console,
   };
   vm.createContext(sandbox);
@@ -115,6 +130,8 @@ const root = path.join(__dirname, "..");
   // Play mode (the default): click-through, auxiliary windows hidden.
   assert.strictEqual(sandbox.hudMode, "play");
   sandbox.syncAuxiliaryWindows();
+  // Issue #22: leaving interact mode marks an open lookup window and
+  // hides it; the lookup window only returns when it was open.
   assert.strictEqual(auxA.hidden, 1);
   assert.strictEqual(auxB.hidden, 1);
   assert.strictEqual(auxA.shown, 0);
