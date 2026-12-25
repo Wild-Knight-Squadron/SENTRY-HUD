@@ -3,7 +3,46 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-## Current ticket: SENTRY-HUD-Source#21 (Wayland screen-share dialog never opens; name reader captures zero frames, v0.1.4)
+## Current ticket: SENTRY-HUD-Source#23 (Combine #21 and #22 onto v0.1.4-dev and package v0.1.5-dev)
+
+- GitHub issue: SENTRY-HUD-Source#23 ([HUD] Combine #21 and #22 onto
+  v0.1.4-dev and package v0.1.5-dev; feature, p1; do NOT open/merge a
+  PR, tag, or publish/replace any release or build; push only the
+  working branch; HESK is not involved).
+- Branch: release/0.1.5-dev
+- Base: origin/main at 8c1853e (== a247857, the v0.1.4-dev line).
+- Combine:
+  1. Merged #21 (overlay-dev/p40-hud-21-wayland-pipewire-capture at
+     de049fb) directly onto the base (clean; it is a direct child of
+     a247857).
+  2. Merged #22 (overlay-dev/p40-hud-22-lookup-window-focus at
+     0508571) with a 3-way merge (merge base 4f8de50); resolved the two
+     conflicts:
+     - src/renderer/overlay.js: took the #22 side (the in-overlay lookup
+       panel is gone; "Look up citizen / org" always routes through
+       window.sentryHud.openLookup() to the dedicated focusable
+       floating lookup window).
+     - HUD-CHECKPOINT.md: kept both work-log entries in order.
+  3. Issue #23 guard: takeOverlayKeyboardNow() (the #14 machinery) now
+     applies setFocusable(true) BEFORE show()/focus() (KWin only grants
+     focus to surfaces focusable at map time).
+  4. Retargeted scripts/test_hud14_lookup_field_focus.js: it asserted
+     the removed in-overlay panel; it now covers the dedicated lookup
+     window routing, the interact-mode-only keyboard take, and the
+     setFocusable-before-show/focus order.
+- Tests: node scripts/run-unit-tests.js -> 31 passed, 1 failed, 32
+  files. The 1 failure is the PRE-EXISTING test_hud12 blank-frame
+  failure: the local src/renderer/iris-reader/iris.wasm build artifact
+  (gitignored, sha256 39eec0dc..., not the expected e031e6ba...) yields
+  1 item on a blank frame; it reproduces on the untouched base and is
+  unrelated to this combine. iris.wasm was left untouched per the issue.
+- Version: package.json bumped to 0.1.5 (same convention as the 0.1.4
+  bump commit a247857: package.json only).
+- UNVERIFIED: real KDE Plasma Wayland session, Windows build/launch,
+  in-game overlay; the packaged Linux AppImage / Windows zip are NOT
+  built here (no publication; packaging is a separate local step).
+
+## Previous ticket: SENTRY-HUD-Source#21 (Wayland screen-share dialog never opens; name reader captures zero frames, v0.1.4)
 
 - GitHub issue: SENTRY-HUD-Source#21 ([HUD] Wayland screen-share dialog
   never opens on launch or reader toggle; name reader captures zero
