@@ -62,7 +62,7 @@ function makeSupervisor() {
     backoff: capturePolicy,
     now: () => nowMs,
   });
-  sup.advance = () => { nowMs += 200; };
+  sup.advance = (ms) => { nowMs += (typeof ms === 'number' ? ms : 200); };
   return sup;
 }
 
@@ -113,10 +113,13 @@ function makeSupervisor() {
     out.push(sup.round(frameAt(r), plateReply("SynthPilotC", 700, 300), { width: FRAME_W, height: FRAME_H }));
   }
   assert.deepStrictEqual(namesOf(out[3]), ["synthpilotc"], "confirmed before it leaves");
-  // Retention must not leak: once the reader no longer sees the plate, the
-  // name comes out of the overlay output.
+  // Retention must not leak: a single missed frame holds briefly (#24),
+  // and once the hold window elapses without seeing the plate, it clears.
   sup.advance();
-  const gone = sup.round(frameAt(9), { type: "result", items: [] }, { width: FRAME_W, height: FRAME_H });
+  const held = sup.round(frameAt(9), { type: "result", items: [] }, { width: FRAME_W, height: FRAME_H });
+  assert.deepStrictEqual(namesOf(held), ["synthpilotc"], "single missed frame holds callout (#24)");
+  sup.advance(supervisor.DEFAULT_HOLD_MS + 500);
+  const gone = sup.round(frameAt(10), { type: "result", items: [] }, { width: FRAME_W, height: FRAME_H });
   assert.deepStrictEqual(namesOf(gone), [], "plate that left the screen must clear from output");
   console.log("supervisor: plate that leaves is cleared from output: ok");
 }
@@ -218,10 +221,14 @@ function makeSupervisor() {
   sup.advance();
   const back = sup.round(frameAt(20), plateReply("SynthPilotI", 600, 350), { width: FRAME_W, height: FRAME_H });
   assert.deepStrictEqual(namesOf(back), ["synthpiloti"], "name survives the picture changing again");
-  // But a changed picture that no longer shows the plate DOES clear it.
+  // Issue #24: a single missed changed frame within the hold window keeps the callout;
+  // once the hold window elapses without seeing the plate, it clears cleanly.
   sup.advance();
-  const gone = sup.round(frameAt(21), { type: "result", items: [] }, { width: FRAME_W, height: FRAME_H });
-  assert.deepStrictEqual(namesOf(gone), [], "a changed frame without the plate still clears it");
+  const held = sup.round(frameAt(21), { type: "result", items: [] }, { width: FRAME_W, height: FRAME_H });
+  assert.deepStrictEqual(namesOf(held), ["synthpiloti"], "single missed frame holds confirmed callout");
+  sup.advance(supervisor.DEFAULT_HOLD_MS + 500);
+  const gone = sup.round(frameAt(22), { type: "result", items: [] }, { width: FRAME_W, height: FRAME_H });
+  assert.deepStrictEqual(namesOf(gone), [], "a changed frame without the plate clears it after hold window");
   console.log("supervisor: unchanged frame keeps confirmed names: ok");
 }
 

@@ -56,8 +56,9 @@
 .sou-info {
   position: absolute;
   pointer-events: none;
+  box-sizing: border-box;
   min-width: 64px;
-  max-width: 220px;
+  max-width: 260px;
   padding: 2px 6px;
   border-radius: 2px;
   border: 1px solid rgba(0, 180, 216, 0.7);

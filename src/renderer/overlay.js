@@ -233,6 +233,7 @@
 
   function renderCfg() {
     return {
+      enabled: widgetCfg.enabled !== false,
       layout: widgetCfg.layout,
       anchor: widgetCfg.anchor,
       gapPx: widgetCfg.gapPx,
@@ -402,7 +403,8 @@
   }
 
   function repaint() {
-    ui.render(stage, { mode: mode, tags: tags }, hostSize(), renderCfg());
+    const shownTags = widgetCfg.enabled === false ? [] : tags;
+    ui.render(stage, { mode: mode, tags: shownTags }, hostSize(), renderCfg());
   }
 
   // HUD-4: show the interact-mode visuals only in interact mode (grid,
