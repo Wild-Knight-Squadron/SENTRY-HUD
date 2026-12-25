@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <title>SENTRY-HUD Profile</title>
+  <link rel="stylesheet" href="profile.css">
+</head>
+<body>
+  <!-- v0.1.6 (SENTRY-HUD-Source issue #29): the browsable in-overlay SENTRY
+       profile viewer. A dedicated focusable floating window placed inside
+       the overlay (like the lookup window, issue #22). Back/forward move
+       through the browsing history; clicking an org opens the org profile
+       and clicking a member opens that player's profile. All data comes
+       from the main process; avatars are cached data: URIs. -->
+  <header class="pv-bar">
+    <button type="button" id="pv-back" class="pv-nav" title="Back" aria-label="Back" disabled>&larr;</button>
+    <button type="button" id="pv-forward" class="pv-nav" title="Forward" aria-label="Forward" disabled>&rarr;</button>
+    <span id="pv-crumb" class="pv-crumb">SENTRY profile</span>
+    <button type="button" id="pv-close" class="pv-close" title="Close" aria-label="Close">Close</button>
+  </header>
+  <main id="pv-body" class="pv-body" aria-live="polite"></main>
+  <script src="../shared/field-catalog.js"><\/script>
+  <script src="../shared/profile-viewer.js"><\/script>
+  <script src="profile.js"><\/script>
+</body>
+</html>
