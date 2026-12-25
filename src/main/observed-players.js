@@ -26,6 +26,19 @@ function listUsesReputation(list) {
   return Boolean(list && needs(list.filters));
 }
 
+// v0.1.6 (issue #28): shape grouped rows for the control window. `shape`
+// maps one row to its display shape; groups keep label + count.
+function shapeGroups(groups, shape) {
+  if (!Array.isArray(groups)) return null;
+  return groups.map((g) => ({
+    key: g.key,
+    label: g.label,
+    count: g.count,
+    noValue: g.noValue === true,
+    rows: (Array.isArray(g.rows) ? g.rows : []).map(shape),
+  }));
+}
+
 function createObservedPlayersBook(opts) {
   const o = opts && typeof opts === "object" ? opts : {};
   const maxEntries = Number.isFinite(Number(o.maxEntries)) && Number(o.maxEntries) > 0
@@ -68,6 +81,7 @@ function createObservedPlayersBook(opts) {
           repAvailable: false,
           conduct: [],
           playstyle: [],
+          fields: null,
           lookupState: typeof tag.state === "string" && tag.state ? tag.state : "looking",
           firstSeenAt: now,
           lastSeenAt: now,
@@ -95,6 +109,11 @@ function createObservedPlayersBook(opts) {
       if (typeof row.repAvailable === "boolean") prev.repAvailable = row.repAvailable;
       if (Array.isArray(row.conduct)) prev.conduct = row.conduct.slice();
       if (Array.isArray(row.playstyle)) prev.playstyle = row.playstyle.slice();
+      // v0.1.6 (issue #28): keep the hydrated catalog fields map so filter
+      // rules and grouping can use any SENTRY-API field.
+      if (row.fields && typeof row.fields === "object" && !Array.isArray(row.fields)) {
+        prev.fields = { ...row.fields };
+      }
     }
     if (typeof lookupState === "string" && lookupState) {
       prev.lookupState = lookupState;
@@ -119,6 +138,7 @@ function createObservedPlayersBook(opts) {
         repAvailable: Boolean(r.repAvailable),
         conduct: r.conduct.slice(),
         playstyle: r.playstyle.slice(),
+        fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
         lookupState: r.lookupState,
         firstSeenAt: r.firstSeenAt,
         lastSeenAt: r.lastSeenAt,
@@ -134,6 +154,7 @@ function createObservedPlayersBook(opts) {
       rep: r.rep,
       conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
       playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+      fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
       lookupState: r.lookupState || "ready",
       firstSeenAt: r.firstSeenAt || 0,
       lastSeenAt: r.lastSeenAt || 0,
@@ -180,12 +201,23 @@ function createObservedPlayersBook(opts) {
         const freshRows = rows.filter((r) => withinFallOff(r, fallOffMinutes, now, explicitNow));
         const rowLists = contactListsMod.withRowLists(savedLists, freshRows);
         const matched = contactListsMod.selectIn(list, freshRows, rowLists);
+        // v0.1.6 (issue #28): optional grouping by any catalog field.
+        const groupBy = typeof list.groupBy === "string" ? list.groupBy : "";
+        const grouped = groupBy && typeof contactListsMod.groupRows === "function"
+          ? contactListsMod.groupRows(matched, groupBy)
+          : null;
+        const signedIn = !(listsBook && listsBook.signedIn === false);
+        const needsSignIn = !signedIn && typeof contactListsMod.listUsesPrivate === "function"
+          && contactListsMod.listUsesPrivate(list);
         tabs.push({
           id: list.id,
           name: list.name || "Untitled list",
           isAll: false,
           repUnavailable: !anyRep && listUsesReputation(list),
+          needsSignIn: Boolean(needsSignIn),
           fallOffMinutes,
+          groupBy,
+          groups: shapeGroups(grouped, shapeRow),
           total: matched.length,
           rows: matched.map(shapeRow),
         });

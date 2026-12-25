@@ -74,12 +74,86 @@ const OPS = {
   set: { has: "has", miss: "lacks", one: "has any of", every: "has all of" },
 };
 
+// v0.1.6 (issue #28): a rule may use any canonical catalog key (or a
+// legacy alias). The operator family follows the catalog field type:
+// num -> numeric comparisons, set -> tag matching, text/date/image ->
+// text matching, bool -> is / is not. Every field also gets
+// "has a value" / "is unknown".
+const catalog = require("../shared/field-catalog.js");
+
+const BOOL_OPS = { eq: "is", neq: "is not" };
+
+const GROUP_LABELS = Object.freeze({
+  player: "Player",
+  reputation: "Player reputation",
+  intel: "Private intel",
+  mainOrg: "Main org",
+  affiliateOrgs: "Affiliate orgs",
+  orgs: "Any org membership",
+});
+
+// The catalog keys one rule field stands for ([] when unknown).
+function fieldKeys(f) {
+  return typeof f === "string" ? catalog.resolveKeys(f) : [];
+}
+
+function fieldKnown(f) {
+  return fieldKeys(f).length > 0;
+}
+
+// Operator family for one rule field: text | num | set | bool.
+function fieldKind(f) {
+  if (typeof f === "string" && Object.hasOwn(PROPS, f)) return PROPS[f][1];
+  const keys = fieldKeys(f);
+  if (!keys.length) return null;
+  if (keys.length > 1) return "set"; // "tags" = conduct + playstyle
+  const e = catalog.entryForKey(keys[0]);
+  if (!e) return null;
+  if (e.type === "num") return "num";
+  if (e.type === "set") return "set";
+  if (e.type === "bool") return "bool";
+  return "text"; // text, date, image
+}
+
+function isAffiliateField(f) {
+  const keys = fieldKeys(f);
+  if (keys.length !== 1) return false;
+  const e = catalog.entryForKey(keys[0]);
+  return Boolean(e && e.group === "affiliateOrgs");
+}
+
+function isAuthField(f) {
+  return fieldKeys(f).some((k) => {
+    const e = catalog.entryForKey(k);
+    return Boolean(e && e.auth);
+  });
+}
+
 function testOps(f) {
-  return { ...OPS[PROPS[f][1]], known: "has a value", unknown: "is unknown" };
+  const kind = fieldKind(f);
+  const base = kind === "bool" ? BOOL_OPS : (kind && OPS[kind]) || {};
+  return { ...base, known: "has a value", unknown: "is unknown" };
 }
 
 function defaultValue(f) {
-  return ({ rep: "50" })[f] || "";
+  if (f === "rep" || f === "player.repScore" || f === "reputation") return "50";
+  if (fieldKind(f) === "bool") return "true";
+  return "";
+}
+
+// The rule-editor field menu: every catalog key, grouped by catalog group.
+function filterFieldCatalog() {
+  return catalog.allEntries().map((e) => ({
+    f: e.key,
+    key: e.key,
+    label: e.label,
+    group: e.group,
+    groupLabel: GROUP_LABELS[e.group] || e.group,
+    kind: fieldKind(e.key),
+    type: e.type,
+    auth: e.auth === true,
+    ops: Object.keys(testOps(e.key)).map((op) => ({ op, label: testOps(e.key)[op] })),
+  }));
 }
 
 function rule(f = "handle", op = Object.keys(testOps(f))[0], value = defaultValue(f)) {
@@ -101,6 +175,7 @@ function baseList(id, name, filters, fields, show = false, fallOffMinutes = DEFA
     sort: "handle",
     dir: "asc",
     fallOffMinutes: normalizeFallOffMinutes(fallOffMinutes, DEFAULT_FALL_OFF_MINUTES),
+    groupBy: "",
   };
 }
 
@@ -146,16 +221,20 @@ function normalizeCrossView(x) {
 function validGroup(g, depth = 0, count = { n: 0 }) {
   if (depth > 5 || !g || !["all", "any"].includes(g.join) || !Array.isArray(g.items)
     || (depth > 0 && !g.items.length)) return false;
-  return g.items.every((r) => r && ++count.n <= 64 && (r.items
-    ? validGroup(r, depth + 1, count)
-    : typeof r.f === "string"
-      && Object.hasOwn(PROPS, r.f)
-      && typeof r.op === "string"
-      && Object.hasOwn(testOps(r.f), r.op)
-      && typeof r.value === "string"
-      && r.value.length <= 120
-      && (["known", "unknown"].includes(r.op)
-        || (r.value.trim() !== "" && (PROPS[r.f][1] !== "num" || Number.isFinite(Number(r.value)))))));
+  return g.items.every((r) => {
+    if (!r || ++count.n > 64) return false;
+    if (r.items) return validGroup(r, depth + 1, count);
+    if (typeof r.f !== "string" || !fieldKnown(r.f)) return false;
+    if (typeof r.op !== "string" || !Object.hasOwn(testOps(r.f), r.op)) return false;
+    if (typeof r.value !== "string" || r.value.length > 120) return false;
+    if (["known", "unknown"].includes(r.op)) return true;
+    const v = r.value.trim();
+    if (v === "") return false;
+    const kind = fieldKind(r.f);
+    if (kind === "num" && !Number.isFinite(Number(v))) return false;
+    if (kind === "bool" && !["true", "false"].includes(v.toLowerCase())) return false;
+    return true;
+  });
 }
 
 // Only the widget fields the public citizen lookup really returns (the
@@ -163,7 +242,6 @@ function validGroup(g, depth = 0, count = { n: 0 }) {
 // here, not tag fields). v0.1.6 (issue #25): saved choices are validated
 // through the shared field catalog, so legacy filter ids such as org,
 // rep and conduct survive save/reload (they used to be wiped here).
-const catalog = require("../shared/field-catalog.js");
 const LIST_FIELD_IDS = ["mainOrg", "auxOrgs", "title", "enlisted", "location", "fluency"];
 
 function columns(arr) {
@@ -198,7 +276,18 @@ function normalizeList(v, defaultFallOff) {
     dir: v.dir === "desc" ? "desc" : "asc",
     crossView: normalizeCrossView(v.crossView),
     fallOffMinutes: normalizeFallOffMinutes(v.fallOffMinutes, defaultFallOff),
+    // v0.1.6 (issue #28): optional per-list grouping field (catalog key or
+    // ""). An unknown value only clears the grouping; it never drops the
+    // list (the filters decide membership).
+    groupBy: normalizeGroupBy(v.groupBy),
   };
+}
+
+function normalizeGroupBy(value) {
+  if (typeof value !== "string") return "";
+  const raw = value.trim();
+  if (!raw || !catalog.isKnown(raw)) return "";
+  return raw;
 }
 
 // Normalize the persisted block. Missing key or garbage -> defaults. An
@@ -237,9 +326,154 @@ function fromSettings(settings) {
 const empty = (x) => x == null || x === "" || (Array.isArray(x) && !x.length);
 const low = (x) => String(x).trim().toLowerCase();
 
+// Reverse legacy fallbacks: a canonical key can read the legacy row
+// property while the hydrated fields map is missing or not filled yet.
+const LEGACY_FALLBACK = {
+  "player.handle": "handle",
+  "mainOrg.sid": "org",
+  "player.repScore": "rep",
+  "player.conductTags": "conduct",
+  "player.playstyleTags": "playstyle",
+};
+
+function fieldsMap(row) {
+  return row && row.fields && typeof row.fields === "object" && !Array.isArray(row.fields) ? row.fields : null;
+}
+
+// Read one catalog key from a row: the hydrated fields map first, then
+// the legacy row property when that key has one.
+function readKey(row, key) {
+  const fields = fieldsMap(row);
+  if (fields && Object.hasOwn(fields, key) && fields[key] !== null && fields[key] !== undefined) return fields[key];
+  const legacy = LEGACY_FALLBACK[key];
+  if (legacy && row && row[legacy] !== undefined && row[legacy] !== null) return row[legacy];
+  if (!fields && legacy === undefined && row && Object.hasOwn(row, key)) return row[key];
+  return null;
+}
+
+// The value a rule field tests on one row. Legacy ids read their legacy
+// row property first (saved 0.1.5 lists behave exactly as before), then
+// the hydrated fields map. "tags" is the union of conduct + playstyle.
+function fieldValue(row, f) {
+  if (!row || typeof row !== "object") return null;
+  if (typeof f === "string" && Object.hasOwn(PROPS, f)) {
+    if (row[f] !== undefined && row[f] !== null) return row[f];
+    const keys = fieldKeys(f);
+    return keys.length === 1 ? readKey(row, keys[0]) : null;
+  }
+  const keys = fieldKeys(f);
+  if (!keys.length) return null;
+  if (keys.length === 1) return readKey(row, keys[0]);
+  const out = [];
+  let any = false;
+  for (const k of keys) {
+    const v = readKey(row, k);
+    if (v === null || v === undefined) continue;
+    any = true;
+    for (const item of Array.isArray(v) ? v : [v]) if (item !== null && item !== undefined) out.push(item);
+  }
+  return any ? out : null;
+}
+
+// Flatten one level of nested affiliate lists (e.g. activities per
+// affiliate org) into single values; drops null/empty entries.
+function flatValues(x) {
+  if (x === null || x === undefined || x === "") return [];
+  if (!Array.isArray(x)) return [x];
+  const out = [];
+  for (const item of x) {
+    if (Array.isArray(item)) {
+      for (const inner of item) if (inner !== null && inner !== undefined && inner !== "") out.push(inner);
+    } else if (item !== null && item !== undefined && item !== "") {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function asBool(x) {
+  if (x === true || x === false) return x;
+  if (typeof x === "number") return x === 1 ? true : x === 0 ? false : null;
+  if (typeof x === "string") {
+    const v = x.trim().toLowerCase();
+    if (v === "true" || v === "1" || v === "yes") return true;
+    if (v === "false" || v === "0" || v === "no") return false;
+  }
+  return null;
+}
+
+// Positive counterpart of a negative operator (affiliate "any" matching:
+// a negative test passes only when NO affiliate org matches the positive).
+const NEGATIVE_OF = { neq: "eq", lacks: "contains", miss: "has" };
+
+// One scalar/flat value against one operator (the original 0.1.5 logic).
+function testValue(kind, x, op, n) {
+  if (kind === "bool") {
+    const a = asBool(x);
+    const b = asBool(n);
+    if (a === null || b === null) return false;
+    return op === "eq" ? a === b : op === "neq" ? a !== b : false;
+  }
+  if (kind === "num") {
+    const a = Number(x), b = Number(n);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+    return { gt: a > b, lt: a < b, gte: a >= b, lte: a <= b, eq: a === b, neq: a !== b }[op] === true;
+  }
+  const val = low(x);
+  const terms = n.split(",").map(low).filter(Boolean);
+  const all = Array.isArray(x) ? flatValues(x).map(low) : [val];
+  if (op === "one" || op === "every") {
+    return !!terms.length && (op === "one" ? terms.some((t) => all.includes(t)) : terms.every((t) => all.includes(t)));
+  }
+  return {
+    eq: val === n,
+    neq: val !== n,
+    contains: val.includes(n),
+    lacks: !val.includes(n),
+    has: all.includes(n),
+    miss: !all.includes(n),
+  }[op] === true;
+}
+
+// Affiliate org fields match when ANY affiliate org matches. Values are
+// lists (one per affiliate org; nested for per-org tag lists). Negative
+// operators pass only when no affiliate org matches their positive form.
+function testAffiliate(kind, x, op, n) {
+  const list = Array.isArray(x) ? x : [x];
+  const candidates = [];
+  for (const item of list) {
+    if (item === null || item === undefined || item === "") continue;
+    if (Array.isArray(item) && !item.length) continue;
+    candidates.push(item);
+  }
+  if (!candidates.length) return false;
+  if (Object.hasOwn(NEGATIVE_OF, op)) {
+    const pos = NEGATIVE_OF[op];
+    return !candidates.some((c) => testAffiliatePositive(kind, c, pos, n));
+  }
+  return candidates.some((c) => testAffiliatePositive(kind, c, op, n));
+}
+
+function testAffiliatePositive(kind, c, op, n) {
+  if (kind === "num") return testValue("num", c, op, n);
+  if (kind === "bool") return testValue("bool", c, op, n);
+  // Text/set: a per-org value may itself be a list (activities, tags).
+  const vals = Array.isArray(c) ? flatValues(c).map(low) : [low(c)];
+  const terms = n.split(",").map(low).filter(Boolean);
+  switch (op) {
+    case "eq": return vals.some((v) => v === n);
+    case "contains": return vals.some((v) => v.includes(n));
+    case "has": return vals.includes(n);
+    case "one": return !!terms.length && terms.some((t) => vals.includes(t));
+    case "every": return !!terms.length && terms.every((t) => vals.includes(t));
+    default: return false;
+  }
+}
+
 // One rule against one row. Reputation fields are null until the public
 // reputation view answers for that handle: an "unknown" test passes, every
-// other test fails (the row simply does not match yet). Never throws.
+// other test fails (the row simply does not match yet). Private intel
+// fields behave the same while signed out. Never throws.
 function matches(r, row) {
   try {
     if (r.items) {
@@ -248,32 +482,90 @@ function matches(r, row) {
         ? r.items.every((child) => matches(child, row))
         : r.items.some((child) => matches(child, row));
     }
-    const x = row[r.f], n = low(r.value), op = r.op;
+    const kind = fieldKind(r.f);
+    if (!kind) return false;
+    const x = fieldValue(row, r.f), n = low(r.value), op = r.op;
     if (op === "unknown") return empty(x);
     if (op === "known") return !empty(x);
     if (empty(x) || !n) return false;
-    if (PROPS[r.f][1] === "num") {
-      const a = Number(x), b = Number(n);
-      if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
-      return { gt: a > b, lt: a < b, gte: a >= b, lte: a <= b, eq: a === b, neq: a !== b }[op] === true;
+    if (isAffiliateField(r.f)) return testAffiliate(kind, x, op, n);
+    if (kind === "set" && Array.isArray(x) && x.some((v) => Array.isArray(v))) {
+      return testValue("set", flatValues(x), op, n);
     }
-    const val = low(x);
-    const terms = n.split(",").map(low).filter(Boolean);
-    const all = Array.isArray(x) ? x.map(low) : [val];
-    if (op === "one" || op === "every") {
-      return !!terms.length && (op === "one" ? terms.some((t) => all.includes(t)) : terms.every((t) => all.includes(t)));
-    }
-    return {
-      eq: val === n,
-      neq: val !== n,
-      contains: val.includes(n),
-      lacks: !val.includes(n),
-      has: all.includes(n),
-      miss: !all.includes(n),
-    }[op] === true;
+    return testValue(kind, x, op, n);
   } catch {
     return false;
   }
+}
+
+// --- grouping (issue #28) --------------------------------------------------
+
+const NO_VALUE_LABEL = "No value";
+
+function displayValue(v) {
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  return String(v).trim();
+}
+
+// Group already-matched rows by one catalog field. Returns null when no
+// grouping is set. A row with several values (set fields, affiliate orgs)
+// appears under each of its values; rows with no value go in "No value"
+// (last). Grouping never changes which rows are in the list.
+function groupRows(rows, groupBy) {
+  const key = normalizeGroupBy(groupBy);
+  if (!key) return null;
+  const list = Array.isArray(rows) ? rows : [];
+  const buckets = new Map();
+  const none = [];
+  for (const row of list) {
+    const raw = fieldValue(row, key);
+    const vals = [];
+    const seen = new Set();
+    for (const v of flatValues(raw)) {
+      if (typeof v === "object") continue;
+      const label = displayValue(v);
+      if (!label) continue;
+      const id = label.toLowerCase();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      vals.push([id, label]);
+    }
+    if (!vals.length) { none.push(row); continue; }
+    for (const [id, label] of vals) {
+      if (!buckets.has(id)) buckets.set(id, { key: id, label, rows: [] });
+      buckets.get(id).rows.push(row);
+    }
+  }
+  const groups = Array.from(buckets.values()).sort((a, b) =>
+    a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" }));
+  if (none.length) groups.push({ key: "", label: NO_VALUE_LABEL, rows: none, noValue: true });
+  return groups.map((g) => ({ key: g.key, label: g.label, count: g.rows.length, rows: g.rows, noValue: g.noValue === true }));
+}
+
+// True when a list's rules (or its grouping) use a signed-in-only field.
+function listUsesPrivate(list) {
+  const walk = (g) => {
+    if (!g || typeof g !== "object") return false;
+    if (Array.isArray(g.items)) return g.items.some(walk);
+    return typeof g.f === "string" && isAuthField(g.f);
+  };
+  if (!list || typeof list !== "object") return false;
+  return walk(list.filters) || (typeof list.groupBy === "string" && list.groupBy !== "" && isAuthField(list.groupBy));
+}
+
+// True when a list's rules or grouping use a public reputation field.
+function listUsesReputationField(list) {
+  const isRep = (f) => fieldKeys(f).some((k) => {
+    const e = catalog.entryForKey(k);
+    return Boolean(e && !e.auth && (e.group === "reputation" || /rep|conductTags|playstyleTags/i.test(k)));
+  });
+  const walk = (g) => {
+    if (!g || typeof g !== "object") return false;
+    if (Array.isArray(g.items)) return g.items.some(walk);
+    return typeof g.f === "string" && isRep(g.f);
+  };
+  if (!list || typeof list !== "object") return false;
+  return walk(list.filters) || (typeof list.groupBy === "string" && list.groupBy !== "" && isRep(list.groupBy));
 }
 
 // Base membership: the list's own rules only (no cross-view). This is the
@@ -428,4 +720,17 @@ module.exports = {
   withRowLists,
   rowFromCitizen,
   mainOrgSid,
+  fieldKeys,
+  fieldKind,
+  fieldKnown,
+  fieldValue,
+  isAffiliateField,
+  isAuthField,
+  filterFieldCatalog,
+  normalizeGroupBy,
+  groupRows,
+  listUsesPrivate,
+  listUsesReputationField,
+  GROUP_LABELS,
+  NO_VALUE_LABEL,
 };
