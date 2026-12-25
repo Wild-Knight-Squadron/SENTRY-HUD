@@ -368,6 +368,12 @@
   // v0.1.6 (issue #27): expanded table view helpers (pure module loaded by
   // overlay.html). Missing module -> compact view only.
   const listTable = window.SentryHudListTable || null;
+  // Issue #31 (v0.1.6 combine): the expanded table is a view for the current
+  // interact session. It only draws in interact mode; when interact mode
+  // ends the widget falls back to the compact rows. The persisted expanded
+  // flag is never touched by the mode change, so re-entering interact mode
+  // shows the expanded table again (issue #27: the state survives leaving
+  // interact mode and restarting).
 
   function sendTableView(change) {
     if (mode !== "interact") return;
@@ -500,7 +506,8 @@
       note.textContent = "Reputation not available yet";
       container.appendChild(note);
     }
-    if (v.expanded === true && listTable) {
+    const viewExpanded = v.expanded === true && mode === "interact";
+    if (viewExpanded && listTable) {
       buildTableContent(v, container);
       const tcount = document.createElement("p");
       tcount.className = "overlay-lists-count";

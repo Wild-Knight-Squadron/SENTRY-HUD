@@ -5,7 +5,9 @@
  * Covers: per-list expanded state + table settings normalization (including
  * legacy ids), column normalization, sorting, avatar fallback, and the
  * overlay renderer drawing the expand toggle (interact mode only) and the
- * table while expanded (also in play mode).
+ * table while expanded; issue #31 (v0.1.6 combine): the expanded table is a
+ * view state for the current interact session and collapses when interact
+ * mode ends (the persisted expanded flag is untouched).
  */
 "use strict";
 
@@ -203,8 +205,58 @@ const lt = require(path.join(root, "src", "shared", "list-table.js"));
   const play = render("play", payload);
   const playAll = walk(play.panel);
   assert.strictEqual(playAll.filter((e) => e.className === "overlay-lists-expand").length, 0, "no toggle in play mode");
-  assert.strictEqual(playAll.filter((e) => e.tagName === "table").length, 1, "expanded table stays visible in play mode");
+  // Issue #31: a fresh play-mode render (no interact session yet) shows the
+  // compact rows; the expanded table only draws inside an interact session.
+  assert.strictEqual(playAll.filter((e) => e.tagName === "table").length, 0, "no expanded table before an interact session");
   assert.strictEqual(playAll.filter((e) => e.className === "overlay-lists-sort").length, 0, "no sort buttons in play mode");
+
+  // Issue #31 regression: leaving interact mode collapses the expanded table
+  // (view-only), and the collapse never changes the persisted state.
+  {
+    const panel = makeEl("div");
+    const byId = { "hud-lists": panel, "hud-stage": makeEl("div") };
+    const handlers = {};
+    const sent = [];
+    const documentStub = {
+      body: makeEl("body"),
+      getElementById: (id) => byId[id] || null,
+      createElement: (t) => makeEl(t),
+      addEventListener() {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    const win = {
+      SentryOverlayUi: { create: () => ({ render: () => 0 }) },
+      innerWidth: 3440, innerHeight: 1440,
+      sentryHud: {
+        onTags() {}, onWidgetSettings() {},
+        onMode: (cb) => { handlers.mode = cb; },
+        onContactLists: (cb) => { handlers.lists = cb; },
+        setListTableView: (c) => { sent.push(c); return Promise.resolve({ ok: true }); },
+        moveWidget: () => Promise.resolve({}),
+      },
+      addEventListener() {},
+    };
+    Object.assign(win, { document: documentStub, console, setTimeout, clearTimeout });
+    win.window = win;
+    const sandbox = win;
+    sandbox.SentryHudAuth = require(path.join(root, "src", "renderer", "auth-state.js"));
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(catalogSrc, sandbox);
+    vm.runInContext(ltSrc, sandbox);
+    vm.runInContext(overlaySrc, sandbox);
+    handlers.mode("interact");
+    handlers.lists(payload);
+    assert.strictEqual(walk(panel).filter((e) => e.tagName === "table").length, 1, "interact mode draws the expanded table");
+    handlers.mode("play");
+    const afterExit = walk(panel);
+    assert.strictEqual(afterExit.filter((e) => e.tagName === "table").length, 0, "leaving interact mode collapses the expanded table");
+    assert.strictEqual(afterExit.filter((e) => e.className === "overlay-lists-row").length >= 1, true, "compact rows are drawn after the collapse");
+    assert.deepStrictEqual(sent, [], "the mode change never writes the persisted table state");
+    handlers.mode("interact");
+    assert.strictEqual(walk(panel).filter((e) => e.tagName === "table").length, 1, "re-entering interact mode restores the expanded table (the persisted state survives, issue #27)");
+  }
   console.log("overlay.js: expand toggle + table rendering: ok");
 }
 
