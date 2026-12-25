@@ -3,7 +3,90 @@
 Record of the SENTRY-HUD build state for a stopped or resumed run. A resumed
 run must read this file and continue from the "Next step" below, not restart.
 
-## Current ticket: SENTRY-HUD-Source#19 (restart case: overlay visible again after Star Citizen fully exits and restarts)
+## Current ticket: SENTRY-HUD-Source#23 (Combine #21 and #22 onto v0.1.4-dev and package v0.1.5-dev)
+
+- GitHub issue: SENTRY-HUD-Source#23 ([HUD] Combine #21 and #22 onto
+  v0.1.4-dev and package v0.1.5-dev; feature, p1; do NOT open/merge a
+  PR, tag, or publish/replace any release or build; push only the
+  working branch; HESK is not involved).
+- Branch: release/0.1.5-dev
+- Base: origin/main at 8c1853e (== a247857, the v0.1.4-dev line).
+- Combine:
+  1. Merged #21 (overlay-dev/p40-hud-21-wayland-pipewire-capture at
+     de049fb) directly onto the base (clean; it is a direct child of
+     a247857).
+  2. Merged #22 (overlay-dev/p40-hud-22-lookup-window-focus at
+     0508571) with a 3-way merge (merge base 4f8de50); resolved the two
+     conflicts:
+     - src/renderer/overlay.js: took the #22 side (the in-overlay lookup
+       panel is gone; "Look up citizen / org" always routes through
+       window.sentryHud.openLookup() to the dedicated focusable
+       floating lookup window).
+     - HUD-CHECKPOINT.md: kept both work-log entries in order.
+  3. Issue #23 guard: takeOverlayKeyboardNow() (the #14 machinery) now
+     applies setFocusable(true) BEFORE show()/focus() (KWin only grants
+     focus to surfaces focusable at map time).
+  4. Retargeted scripts/test_hud14_lookup_field_focus.js: it asserted
+     the removed in-overlay panel; it now covers the dedicated lookup
+     window routing, the interact-mode-only keyboard take, and the
+     setFocusable-before-show/focus order.
+- Tests: node scripts/run-unit-tests.js -> 31 passed, 1 failed, 32
+  files. The 1 failure is the PRE-EXISTING test_hud12 blank-frame
+  failure: the local src/renderer/iris-reader/iris.wasm build artifact
+  (gitignored, sha256 39eec0dc..., not the expected e031e6ba...) yields
+  1 item on a blank frame; it reproduces on the untouched base and is
+  unrelated to this combine. iris.wasm was left untouched per the issue.
+- Version: package.json bumped to 0.1.5 (same convention as the 0.1.4
+  bump commit a247857: package.json only).
+- UNVERIFIED: real KDE Plasma Wayland session, Windows build/launch,
+  in-game overlay; the packaged Linux AppImage / Windows zip are NOT
+  built here (no publication; packaging is a separate local step).
+
+## Previous ticket: SENTRY-HUD-Source#21 (Wayland screen-share dialog never opens; name reader captures zero frames, v0.1.4)
+
+- GitHub issue: SENTRY-HUD-Source#21 ([HUD] Wayland screen-share dialog
+  never opens on launch or reader toggle; name reader captures zero
+  frames; bug, p1; 5080>P40 routing, worked on the P40 lane per Joe's
+  Dec 23 note; do not merge/tag/publish a release).
+- Branch: overlay-dev/p40-hud-21-wayland-pipewire-capture
+- Base: origin/release/0.1.4-dev at a247857 (the 0.1.4-dev line that
+  contains the issue #16/#18/#19 code the issue's root cause cites;
+  the dispatch's fallback base hud-0.1.3-reader-tray at 4f8de50 does
+  NOT contain installWaylandDisplayMediaHandler/portal sentinel at all,
+  so the cited lines 1555/1584-1593 only exist on the 0.1.4-dev line).
+- Fix (main.js):
+  1. Linux startup enables the Chromium WebRTCPipeWireCapturer feature
+     switch before app.whenReady() (same switch as the sister overlay).
+  2. installWaylandDisplayMediaHandler() now hands Chromium a VALID
+     numeric DesktopMediaID placeholder (window:0:0) instead of the
+     internal portal sentinel "window:portal:0" (which fails
+     DesktopMediaID::Parse and made getDisplayMedia reject immediately,
+     so the portal dialog never opened). The sentinel stays the internal
+     main.js<->capture-host.js marker only.
+  3. reader:set-enabled toggled back ON now clears the capture-host
+     denial memory (new clearCaptureHostDenial helper) in addition to
+     waylandPromptBlocked, so a reader off/on always gets a clean prompt
+     attempt. stopCaptureStream routes through the same helper (and
+     still stops the kept-alive stream via __sentryStopCapture).
+  4. capture-host.js openPortalStream() logs a concise warning with the
+     error name + message when getDisplayMedia fails (no source data).
+- Issue #16 invariants preserved: one portal dialog (no getSources on
+  Wayland), no prompt loop after cancel/refusal, whole-desktop (monitor)
+  picks still rejected in capture-host.js, remembered pick unchanged.
+- Tests: new scripts/test_hud21_wayland_pipewire_capture.js (4 blocks:
+  feature switch on Linux before whenReady + not on other platforms;
+  display-media handler passes a numeric DesktopMediaID and never the
+  sentinel, system picker off, nothing installed outside Wayland;
+  reader off/on clears waylandPromptBlocked + __sentryClearDenial;
+  getDisplayMedia failure is logged with name+message). Proven red by
+  stashing the fix (first assertion fails on the unfixed code).
+- Suite: see the hand-in note on GitHub issue #21.
+- Next step: none on this host. NAVCOM-Manager reviews and runs the
+  live Wayland checks (the portal dialog actually opening is only
+  verifiable on a real KDE Plasma Wayland session).
+- UNVERIFIED: real KDE Plasma Wayland portal dialog, Windows.
+
+## Previous ticket: SENTRY-HUD-Source#19 (restart case: overlay visible again after Star Citizen fully exits and restarts)
 
 - GitHub issue: SENTRY-HUD-Source#19 ([HUD] Show the overlay again after
   Star Citizen fully exits and starts again; bug, p1; follow-up noted in
@@ -192,6 +275,47 @@ run must read this file and continue from the "Next step" below, not restart.
   Windows build and launch (this host is Linux-only), real in-game
   overlay, live public reputation endpoints (tests use mocked clients).
 - Commit state: step 1 committed; checkpoint pushed with it.
+
+### 2026-12-23 - HUD-9 step 4: Linux AppImage build (GitHub issue 1)
+
+- GitHub issue: SENTRY-HUD-Source#22 ([HUD] Cannot type into the lookup
+  text box in interact mode on KDE Plasma Wayland, v0.1.4-dev).
+- Branch: overlay-dev/p40-hud-22-lookup-window-focus, based on
+  origin/overlay-dev/hud-0.1.3-reader-tray at 4f8de50.
+- Root cause: the overlay window is created focusable:false (play mode must
+  never steal focus from Star Citizen); on KDE Plasma Wayland (Electron 31,
+  XWayland + KWin) a runtime setFocusable(true) cannot reliably make the
+  surface focusable, so an in-overlay lookup field never receives typing.
+- Fix:
+  - The lookup UI now lives in a dedicated frameless, FOCUSABLE floating
+    window created focusable:true FROM BIRTH (KWin grants real keyboard
+    focus on show and click), alwaysOnTop at screen-saver level,
+    skipTaskbar, not resizable, positioned inside the current overlay
+    bounds (upper-right, clamped).
+  - Registered in auxiliaryWindows; a lookupOpenInInteract flag remembers
+    the open state so re-entering interact mode restores it (show + focus
+    + hud:lookup-focus to focus #lk-query), and an explicit Close clears
+    the flag so it does not come back.
+  - attachLocalInteractShortcut on the lookup window (Ctrl+Shift+S / Esc
+    while typing).
+  - overlay.js "Look up citizen / org" always routes through
+    window.sentryHud.openLookup() (no in-overlay panel); the in-overlay
+    lookup panel markup and its handlers were removed from overlay.html /
+    overlay.js.
+  - applyMode keeps the mode-bound setFocusable flip BEFORE show()/focus()
+    as defensive hygiene; the overlay window stays focusable:false.
+  - lookup-preload.js gained onFocusRequest (hud:lookup-focus); lookup.js
+    focuses the query field on the request.
+- Tests: new scripts/test_hud22_lookup_window_focus.js (5 sections);
+  test_hud4_interact_mode.js sandbox retargeted (lookupWindow /
+  lookupOpenInInteract / showLookupWindow seeded, fake aux window gained
+  isVisible); test_hud7_lookup_windows.js + test_hud11 retargeted for the
+  new bridge surface and the removed in-overlay panel.
+  `node scripts/run-unit-tests.js` -> 25 passed, 1 failed, 26 files; the
+  1 failure is the PRE-EXISTING test_hud12 blank-frame failure (local
+  iris.wasm artifact; reproduces on the untouched base).
+- Status: DONE pending review. Not verified: real KDE Plasma Wayland
+  session (typing into the lookup box), Windows.
 
 ### 2026-12-23 - HUD-9 step 4: Linux AppImage build (GitHub issue 1)
 

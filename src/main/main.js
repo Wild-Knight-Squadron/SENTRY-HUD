@@ -69,6 +69,17 @@ const publicSearchModule = require("./public-search");
 const pkg = require("../../package.json");
 const hudTray = require("./tray");
 
+// SENTRY-HUD-Source#21: window capture on Wayland goes through
+// xdg-desktop-portal + PipeWire. Without this Chromium feature switch
+// (Electron 31) the PipeWire / xdg-desktop-portal ScreenCast capturer
+// backend is never enabled, so the portal share dialog never opens and
+// the name reader captures zero frames. Same switch as the sister
+// SENTRY Overlay reader (SENTRY-Overlay-Source main.js), enabled before
+// app.whenReady().
+if (process.platform === "linux") {
+  try { app.commandLine.appendSwitch("enable-features", "WebRTCPipeWireCapturer"); } catch { /* ignore */ }
+}
+
 const FOLLOW_POLL_MS = 1500;
 const READER_POLL_MS = 1000;
 // The overlay window's title, as reported by wmctrl/xprop. The overlay is
@@ -356,12 +367,11 @@ function takeOverlayKeyboardNow() {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   if (hudMode !== MODE_INTERACT) return;
   try {
+    // Issue #23: setFocusable(true) MUST be applied BEFORE show()/focus()
+    // (KWin only grants focus to surfaces that are focusable at map time).
+    if (typeof overlayWindow.setFocusable === "function") overlayWindow.setFocusable(true);
     if (typeof overlayWindow.show === "function") overlayWindow.show();
     if (typeof overlayWindow.focus === "function") overlayWindow.focus();
-    // Re-assert focusability: the window was created focusable:false and
-    // some paths (older compositors, the did-finish-load startup path) may
-    // not have re-applied it. Interact mode always takes the mouse anyway.
-    if (typeof overlayWindow.setFocusable === "function") overlayWindow.setFocusable(true);
   } catch { /* platform optional */ }
 }
 
@@ -375,6 +385,12 @@ function applyMode(mode) {
   hudMode = normalizeMode(mode);
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     const isInteract = hudMode === MODE_INTERACT;
+    // Issue #22 (defensive hygiene only): if the platform ever honours a
+    // runtime setFocusable(true), it MUST be applied before show()/focus(),
+    // never after. The overlay window is created focusable:false and on
+    // KDE Plasma Wayland a runtime flip is unreliable (KWin keeps treating
+    // the surface as non-focusable), so keyboard input lives in the
+    // dedicated focusable lookup window, not here.
     if (typeof overlayWindow.setFocusable === "function") {
       try { overlayWindow.setFocusable(isInteract); } catch { /* platform optional */ }
     }
@@ -461,10 +477,26 @@ function auxiliaryWindowVisibility(mode) {
 }
 
 function applyAuxiliaryVisibility(visible) {
-  for (const win of auxiliaryWindows.values()) {
+  for (const [key, win] of auxiliaryWindows.entries()) {
     if (!win || win.isDestroyed()) continue;
-    if (visible) win.show();
-    else win.hide();
+    if (visible) {
+      // Issue #22: the lookup window only returns on re-entering interact
+      // mode when it was still open (not explicitly closed). It is also the
+      // keyboard-focus carrier: show + focus it and focus the query field.
+      if (key === "lookup" && !lookupOpenInInteract) continue;
+      if (key === "lookup") {
+        showLookupWindow();
+        continue;
+      }
+      win.show();
+    } else {
+      if (key === "lookup") {
+        if (lookupWindow && !lookupWindow.isDestroyed() && lookupWindow.isVisible()) {
+          lookupOpenInInteract = true;
+        }
+      }
+      win.hide();
+    }
   }
 }
 
@@ -1498,18 +1530,27 @@ const captureDeps = {
 function stopCaptureStream() {
   readerSourceId = null;
   captureStreamLive = false;
+  // SENTRY-HUD-Source#21: the capture host's denial memory is host-wide
+  // (its sentinel id is the same every attempt), so EVERY stop/retry
+  // re-arms the chooser here - not only the explicit stop/retry paths.
+  clearCaptureHostDenial();
   // HUD-13 review correction 5: stopping the stream does NOT clear the gone
   // proof. Only a fresh successful grab or a new approved stream (the
   // successful-grab path in readerCaptureRound) proves the window is back.
   // Clearing it here would let a leftover process with no game window show
   // the overlay again when the reader is turned off (the process-only row
   // would fall back to counting with no evidence).
+}
+
+// SENTRY-HUD-Source#21: clear the capture host's single-chooser denial
+// memory (issue #16) so the next attempt gets a clean chooser.
+function clearCaptureHostDenial() {
   if (captureHostWindow && !captureHostWindow.isDestroyed() && captureHostWindow.webContents) {
     try {
       captureHostWindow.webContents.executeJavaScript(
-        "window.__sentryStopCapture && window.__sentryStopCapture();" +
         // Issue #16: an explicit stop/retry re-arms the chooser: the denial
         // memory must not block the next explicit approval attempt.
+        "window.__sentryStopCapture && window.__sentryStopCapture();" +
         "window.__sentryClearDenial && window.__sentryClearDenial();", true
       ).catch(() => {});
     } catch { /* best effort */ }
@@ -1554,6 +1595,16 @@ function restoreRememberedWindow(sources) {
 // session.
 const WAYLAND_PORTAL_SOURCE_ID = "window:portal:0";
 
+// SENTRY-HUD-Source#21: the display-media handler must hand Chromium a
+// VALID numeric DesktopMediaID placeholder, not the portal sentinel above.
+// Chromium's DesktopMediaID::Parse() requires <type>:<int64>:<int64>;
+// "window:portal:0" fails to parse (TYPE_NONE) so getDisplayMedia rejects
+// immediately and the portal dialog never opens. "window:0:0" is the
+// window-only placeholder (the overlay's proven screen:0:0 alternative
+// keeps the no-whole-desktop rule in the capture host, which rejects
+// displaySurface === "monitor" picks).
+const WAYLAND_DISPLAY_MEDIA_PLACEHOLDER_ID = "window:0:0";
+
 // Issue #16 (v2): stop Chromium from opening its own picker for the
 // getDisplayMedia request (that would be a second dialog). It returns the
 // portal placeholder; the portal itself chooses the window in the single
@@ -1585,7 +1636,7 @@ function installWaylandDisplayMediaHandler() {
       ses.setDisplayMediaRequestHandler(
         (request, callback) => {
           try {
-            callback({ video: { id: WAYLAND_PORTAL_SOURCE_ID, name: "Window picked in share dialog" } });
+            callback({ video: { id: WAYLAND_DISPLAY_MEDIA_PLACEHOLDER_ID, name: "Window picked in share dialog" } });
           } catch { /* best effort */ }
         },
         { useSystemPicker: false },
@@ -1839,6 +1890,10 @@ ipcMain.handle("reader:set-enabled", (_event, enabled) => {
   waylandPromptBlocked = false;
   readerCaptureNotice = null;
   if (!readerEnabled) stopCaptureStream();
+  // SENTRY-HUD-Source#21: re-enabling the reader must always get a clean
+  // prompt attempt: clear any stale capture-host denial (the off path only
+  // clears it through stopCaptureStream when a host exists yet).
+  if (readerEnabled) clearCaptureHostDenial();
   const decision = applyReaderDecision();
   return { readerEnabled, state: decision.state, notice: decision.notice || readerCaptureNotice };
 });
@@ -2340,6 +2395,14 @@ ipcMain.handle("rep:cancel", () => {
 // write) and, for signed-in players, the step-6 reputation report.
 
 let lookupWindow = null;
+// Issue #22: remember whether the lookup window was open when the user left
+// interact mode, so re-entering interact mode restores it (unless the user
+// explicitly clicked Close). The lookup window is a step-4 auxiliary window:
+// hidden immediately when interact mode ends.
+let lookupOpenInInteract = false;
+// The floating lookup window size (issue #22): fits inside the overlay.
+const LOOKUP_WINDOW_WIDTH = 460;
+const LOOKUP_WINDOW_HEIGHT = 620;
 let orgLookupClient = null;
 let publicSearchClient = null;
 const lookupModel = require("../renderer/lookup-model.js");
@@ -2364,29 +2427,63 @@ function publicSearchClientInstance() {
   return publicSearchClient;
 }
 
-// The lookup window: a small auxiliary window (step-4 rule: visible only
-// in interact mode). Created on first use; hidden (not destroyed) when the
-// user closes it, so a reopen keeps the same window.
+// The lookup window: the citizen/org lookup UI window (issue #22). It is a
+// FRAMELESS, FOCUSABLE floating window created focusable:true FROM BIRTH so
+// KWin Wayland grants it real keyboard focus on show and click without any
+// setFocusable workaround (the overlay window is created focusable:false and
+// a runtime flip is unreliable there). It is registered in auxiliaryWindows
+// so leaving interact mode hides it immediately (the step-4 rule); a
+// lookupOpenInInteract flag remembers whether the user had it open so
+// re-entering interact mode restores it, and an explicit Close clears the
+// flag so it does not come back. Created on first use; hidden (not
+// destroyed) when the user closes it, so a reopen keeps the same window.
+function lookupBoundsInsideOverlay() {
+  // Place the window inside the current overlay bounds: upper-right inside
+  // the overlay, clamped to the overlay rect. Junk bounds fall back to a
+  // sane default so the window is always on screen.
+  const bounds = overlayWindow && !overlayWindow.isDestroyed() && typeof overlayWindow.getBounds === "function"
+    ? overlayWindow.getBounds()
+    : null;
+  const area = (bounds && Number.isFinite(bounds.width) && Number.isFinite(bounds.height))
+    ? bounds
+    : primaryDisplayArea();
+  const width = Math.min(LOOKUP_WINDOW_WIDTH, Math.max(320, area.width - 40));
+  const height = Math.min(LOOKUP_WINDOW_HEIGHT, Math.max(320, area.height - 40));
+  const x = Math.max(area.x, Math.min(area.x + area.width - width - 24, area.x + area.width - width - 24));
+  const y = Math.max(area.y, Math.min(area.y + area.height - height - 24, area.y + 24));
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+}
+
 function createLookupWindow() {
   if (lookupWindow && !lookupWindow.isDestroyed()) return lookupWindow;
-  lookupWindow = new BrowserWindow({
-    width: 460,
-    height: 620,
+  const bounds = lookupBoundsInsideOverlay();
+  lookupWindow = new BrowserWindow(Object.assign({}, bounds, {
+    // Issue #22: focusable from birth. A window created focusable:false
+    // can never receive keyboard focus reliably on KDE Plasma Wayland,
+    // so the lookup UI lives in this window instead of the overlay.
+    focusable: true,
+    frame: false,
+    resizable: false,
+    skipTaskbar: true,
+    show: false,
     title: "SENTRY-HUD Lookup",
     backgroundColor: "#0b1420",
     autoHideMenuBar: true,
-    show: false,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
       preload: path.join(__dirname, "..", "preload", "lookup-preload.js"),
     },
-  });
+  }));
   lookupWindow.setMenuBarVisibility(false);
+  try { lookupWindow.setAlwaysOnTop(true, "screen-saver"); } catch { /* platform optional */ }
+  try { lookupWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* platform optional */ }
+  // Ctrl+Shift+S and Esc work while typing in the lookup box.
+  attachLocalInteractShortcut(lookupWindow);
   lookupWindow.loadFile(rendererPath("lookup.html"));
   lookupWindow.webContents.once("did-finish-load", () => {
-    if (auxiliaryWindowVisibility(hudMode)) lookupWindow.show();
+    if (auxiliaryWindowVisibility(hudMode)) showLookupWindow();
     pushLookupAccount();
   });
   lookupWindow.on("closed", () => { lookupWindow = null; });
@@ -2394,6 +2491,25 @@ function createLookupWindow() {
   // outside interact mode automatically.
   auxiliaryWindows.set("lookup", lookupWindow);
   return lookupWindow;
+}
+
+// Show and focus the lookup window (the keyboard-focus carrier for the
+// lookup UI). Positions it inside the current overlay bounds first so it
+// never covers the whole screen.
+function showLookupWindow() {
+  if (!lookupWindow || lookupWindow.isDestroyed()) return;
+  if (typeof lookupWindow.setBounds === "function") {
+    try { lookupWindow.setBounds(lookupBoundsInsideOverlay()); } catch { /* platform optional */ }
+  }
+  if (typeof lookupWindow.show === "function") lookupWindow.show();
+  if (typeof lookupWindow.focus === "function") {
+    try { lookupWindow.focus(); } catch { /* platform optional */ }
+  }
+  // Focus the query field inside the window so typing starts immediately
+  // (the window is focusable:true from birth, so KWin grants real focus).
+  if (typeof lookupWindow.webContents.send === "function") {
+    lookupWindow.webContents.send("hud:lookup-focus");
+  }
 }
 
 function pushLookupAccount() {
@@ -2572,14 +2688,22 @@ ipcMain.handle("lookup:report", (_event, targetIn) => {
 });
 
 ipcMain.handle("lookup:close", () => {
+  // Issue #22: an explicit Close clears the open flag so re-entering
+  // interact mode does NOT auto-restore the lookup window.
+  lookupOpenInInteract = false;
   if (lookupWindow && !lookupWindow.isDestroyed()) lookupWindow.hide();
   return { ok: true };
 });
 
-// HUD-7: the overlay's interact-mode action opens the lookup window.
+// HUD-7 + issue #22: the overlay's interact-mode action opens the focusable
+// floating lookup window (created focusable:true from birth, so KWin Wayland
+// grants it real keyboard focus for the query field).
 ipcMain.handle("lookup:open", () => {
   const win = createLookupWindow();
-  if (auxiliaryWindowVisibility(hudMode)) win.show();
+  if (auxiliaryWindowVisibility(hudMode)) {
+    lookupOpenInInteract = true;
+    showLookupWindow();
+  }
   pushLookupAccount();
   return { ok: true };
 });

@@ -170,8 +170,9 @@ async function main() {
     console.log("observed-players.js: per-list fall-off expiration: ok");
   }
 
-  // 6. overlay.js: in-overlay lookup panel hides on play mode and returns on interact mode,
-  //    plus combined vs per-list overlay widget rendering
+  // 6. overlay.js: the lookup action opens the focusable floating lookup
+  //    window through the main process (issue #22), plus combined vs
+  //    per-list overlay widget rendering
   {
     const overlaySrc = fs.readFileSync(path.join(root, "src", "renderer", "overlay.js"), "utf8");
     function makeEl(id) {
@@ -200,14 +201,11 @@ async function main() {
       "hud-account": makeEl("hud-account"),
       "hud-rep-open": makeEl("hud-rep-open"),
       "hud-lookup-open": makeEl("hud-lookup-open"),
-      "hud-lookup-panel": makeEl("hud-lookup-panel"),
-      "lk-close": makeEl("lk-close"),
-      "lk-query": makeEl("lk-query"),
       "hud-lists": makeEl("hud-lists"),
     };
     let modeHandler = null;
     let listsHandler = null;
-    let externalOpens = 0;
+    let opens = 0;
     const sandbox = {
       window: {
         SentryOverlayUi: { create: () => ({ render: () => 0 }) },
@@ -218,7 +216,7 @@ async function main() {
           onAccount: () => {},
           onContactLists: (cb) => { listsHandler = cb; },
           exitInteract: () => Promise.resolve({ mode: "play" }),
-          openLookup: () => { externalOpens += 1; return Promise.resolve({ ok: true }); },
+          openLookup: () => { opens += 1; return Promise.resolve({ ok: true }); },
         },
         innerWidth: 1920,
         innerHeight: 1080,
@@ -235,24 +233,21 @@ async function main() {
     vm.createContext(sandbox);
     vm.runInContext(overlaySrc, sandbox);
 
+    // Issue #22: the action ALWAYS routes through the main process to the
+    // focusable floating lookup window; the overlay window is created
+    // focusable:false and KWin Wayland never grants it keyboard focus.
     modeHandler("interact");
-    assert.strictEqual(els["hud-lookup-panel"].hidden, true);
     els["hud-lookup-open"].fire("click");
-    assert.strictEqual(externalOpens, 0, "in-overlay lookup must not spawn external window");
-    assert.strictEqual(els["hud-lookup-panel"].hidden, false, "in-overlay lookup panel opens");
-
-    // Leave interact mode -> hides; re-enter -> returns!
-    modeHandler("play");
-    assert.strictEqual(els["hud-lookup-panel"].hidden, true, "hides on play mode");
-    modeHandler("interact");
-    assert.strictEqual(els["hud-lookup-panel"].hidden, false, "returns when re-entering interact mode");
-
-    // Explicit close -> stays hidden on next interact mode
-    els["lk-close"].fire("click");
-    assert.strictEqual(els["hud-lookup-panel"].hidden, true);
-    modeHandler("play");
-    modeHandler("interact");
-    assert.strictEqual(els["hud-lookup-panel"].hidden, true);
+    assert.strictEqual(opens, 1, "the lookup action opens the floating lookup window through the main process");
+    els["hud-lookup-open"].fire("click");
+    assert.strictEqual(opens, 2, "every click opens (focuses) the window through the main process");
+    // The overlay markup must not carry an in-overlay lookup panel any
+    // more: it can never receive keyboard focus in the non-focusable
+    // overlay window (issue #22 root cause).
+    const overlayHtml = fs.readFileSync(path.join(root, "src", "renderer", "overlay.html"), "utf8");
+    assert.ok(!overlayHtml.includes('id="hud-lookup-panel"'), "no in-overlay lookup panel markup (issue #22)");
+    assert.ok(!overlayHtml.includes('id="lk-query"'), "no in-overlay query field markup (issue #22)");
+    assert.ok(!overlaySrc.includes('getElementById("lk-query")'), "overlay.js must not read an in-overlay query field");
 
     // Combined vs per-list overlay widgets
     listsHandler({

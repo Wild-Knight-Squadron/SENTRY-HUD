@@ -342,6 +342,15 @@
   const b = bridge();
   if (b && typeof b.onResult === "function") b.onResult(applyPayload);
   if (b && typeof b.onAccount === "function") b.onAccount(applyAccount);
+  // Issue #22: when the main process shows or restores this focusable
+  // window in interact mode, focus the query field so typing starts.
+  if (b && typeof b.onFocusRequest === "function") {
+    b.onFocusRequest(() => {
+      if (queryEl && typeof queryEl.focus === "function") {
+        try { queryEl.focus(); } catch { /* optional */ }
+      }
+    });
+  }
 
   // Initial state: nothing resolved yet.
   applyAccount({ method: "none", signedIn: false, handle: "" });
