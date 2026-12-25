@@ -2202,6 +2202,57 @@ ipcMain.handle("widget-field-catalog", () => ({
   ),
 }));
 
+// --- HUD-8: filtered contact lists (ticket 1419) ---
+//
+// The control window edits the saved lists through this surface; the rows
+// are built in the main process from the contacts book and pushed to the
+// overlay over hud:contact-lists. The renderer never does network.
+// Keep these four handlers registered: the settings preload invokes
+// contact-lists:get / :book / :catalog / :set for the list editor.
+
+ipcMain.handle("contact-lists:get", () => contactListsPayload());
+
+// The full saved book (every list, shown or not, with its filter rules and
+// cross-view rule) for the control-window editor. The overlay payload
+// (contact-lists:get) is the display shape; this is the editing shape.
+ipcMain.handle("contact-lists:book", () => ({
+  lists: listsBook.lists.map((v) => ({ ...v, fields: v.fields.slice() })),
+  selected: listsBook.selected,
+  overlayLayout: listsBook.overlayLayout || "per-list",
+  defaultFallOffMinutes: Number(listsBook.defaultFallOffMinutes) || contactLists.DEFAULT_FALL_OFF_MINUTES,
+}));
+
+// Catalog for the rule editor: the row fields + their operators and the
+// default values (the same labels the Overlay's contact views use).
+ipcMain.handle("contact-lists:catalog", () => ({
+  props: Object.keys(contactLists.PROPS).map((f) => ({
+    f,
+    label: contactLists.PROPS[f][0],
+    kind: contactLists.PROPS[f][1],
+    ops: Object.keys(contactLists.testOps(f)).map((op) => ({ op, label: contactLists.testOps(f)[op] })),
+  })),
+  fallOffSteps: contactLists.FALL_OFF_STEPS_MINUTES.slice(),
+  overlayLayouts: contactLists.OVERLAY_LIST_LAYOUTS.slice(),
+  // v0.1.6 (issue #25): the canonical field catalog for the row-field and
+  // filter pickers (same payload as widget-field-catalog's catalog field).
+  catalog: fieldCatalog.allEntries().map((e) => ({
+    key: e.key, label: e.label, group: e.group, type: e.type, auth: e.auth,
+  })),
+}));
+
+// Replace the whole book (one list at a time is the caller's job; the
+// normalizer rejects an invalid set as a unit). Persists, rebuilds the
+// rows and pushes the payload.
+ipcMain.handle("contact-lists:set", async (_event, bookIn) => {
+  const book = contactLists.normalizeContactLists(bookIn);
+  listsBook = book;
+  if (settingsStore) {
+    try { settingsStore.saveLists(book); } catch { /* live change still applies */ }
+  }
+  await refreshContactLists();
+  return contactListsPayload();
+});
+
 // Rebuild the row book from the contacts book and push (manual refresh +
 // after a contacts change).
 ipcMain.handle("contact-lists:refresh", async () => refreshContactLists());
