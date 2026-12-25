@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/*
+ * SENTRY-HUD-Source issue #25: canonical field catalog, field hydration,
+ * avatar cache and intel client regression tests. Pure modules, no
+ * Electron, no network: every fetch is injected.
+ */
+"use strict";
+
+const assert = require("assert");
+
+const root = require("path").join(__dirname, "..");
+const catalog = require(root + "/src/shared/field-catalog.js");
+const hydration = require(root + "/src/main/field-hydration.js");
+const avatarCache = require(root + "/src/main/avatar-cache.js");
+const intelClient = require(root + "/src/main/intel-client.js");
+
+async function main() {
+  // --- 1. catalog shape ----------------------------------------------------
+  {
+    const keys = catalog.KEYS;
+    assert.ok(keys.length >= 40, "catalog must be a real field catalog");
+    const seen = new Set();
+    for (const entry of catalog.allEntries()) {
+      assert.ok(catalog.TYPES.includes(entry.type), "type known: " + entry.key);
+      assert.ok(catalog.GROUPS.includes(entry.group), "group known: " + entry.key);
+      assert.ok(typeof entry.label === "string" && entry.label, "label: " + entry.key);
+      assert.ok(typeof entry.source === "string" && entry.source, "source: " + entry.key);
+      assert.strictEqual(typeof entry.auth, "boolean", "auth flag: " + entry.key);
+      assert.ok(!seen.has(entry.key), "unique keys: " + entry.key);
+      seen.add(entry.key);
+    }
+    // Main org and affiliate org fields are separate groups.
+    assert.ok(keys.includes("mainOrg.name"));
+    assert.ok(keys.includes("affiliateOrgs.names"));
+    assert.ok(!keys.includes("org.name"), "no shared org name key");
+    // Private intel keys are marked auth.
+    for (const k of catalog.authKeys()) assert.strictEqual(catalog.BY_KEY[k].auth, true, k + " is auth");
+    assert.ok(catalog.authKeys().length > 0, "private intel keys exist");
+    console.log("confirm: catalog shape: ok (" + keys.length + " keys, " + catalog.authKeys().length + " auth)");
+  }
+
+  // --- 2. legacy aliases keep saved settings working -------------------------
+  {
+    assert.deepStrictEqual(catalog.resolveKeys("rep"), ["player.repScore"]);
+    assert.deepStrictEqual(catalog.resolveKeys("org"), ["mainOrg.sid"]);
+    assert.deepStrictEqual(catalog.resolveKeys("mainOrg"), ["mainOrg.sid"]);
+    assert.deepStrictEqual(catalog.resolveKeys("auxOrgs"), ["affiliateOrgs.sids"]);
+    assert.deepStrictEqual(catalog.resolveKeys("conduct"), ["player.conductTags"]);
+    assert.deepStrictEqual(catalog.resolveKeys("tags"), ["player.conductTags", "player.playstyleTags"]);
+    assert.deepStrictEqual(catalog.resolveKeys("player.repScore"), ["player.repScore"]);
+    assert.deepStrictEqual(catalog.resolveKeys("bogus.field"), []);
+    assert.strictEqual(catalog.isKnown("rep"), true);
+    assert.strictEqual(catalog.isKnown("bogus"), false);
+    for (const f of catalog.FILTER_FIELDS) {
+      assert.ok(catalog.isKnown(f), "filter field resolves: " + f);
+    }
+    console.log("confirm: legacy aliases: ok");
+  }
+
+  // --- 3. hydration: main org separate from affiliate orgs --------------------
+  {
+    const record = {
+      profile: {
+        handle: "SynthPilotA", display_name: "Synth Pilot A", title: "Cadet",
+        avatar_url: "https://robertsspaceindustries.com/media/x.png",
+        bio: "o7",
+      },
+      metadata: { first_added: "2025-01-01T00:00:00Z", is_archived: false },
+      renamed_from: [{ handle: "OldA" }],
+      memberships: [
+        { organization_sid: "sid-main", member_rank: "FC", rank_number: 3, is_main: true },
+        { organization_sid: "sid-b", member_rank: "Member", rank_number: 1 },
+        { organization_sid: "sid-c", member_rank: "Member", rank_number: 1 },
+      ],
+    };
+    const repView = { score: 77, quorumMet: true, conduct: [{ label: "Helpful" }], playstyle: [{ label: "PvP-focused" }], summary: "Solid" };
+    const orgDetails = {
+      "sid-main": { profile: { name: "WKS", primary_activity: "pvp", member_count: 42, avatar_url: "https://robertsspaceindustries.com/media/org.png" } },
+      "sid-b": { profile: { name: "Other" } },
+      "sid-c": { profile: { name: "Third" } },
+    };
+    const orgRepViews = { "sid-main": { score: 60, conduct: [{ label: "Reliable" }] } };
+    const fields = hydration.hydrateFields({ record, repView, orgDetails, orgRepViews });
+    assert.strictEqual(fields["player.handle"], "SynthPilotA");
+    assert.strictEqual(fields["player.orgCount"], 3);
+    assert.strictEqual(fields["mainOrg.sid"], "sid-main");
+    assert.strictEqual(fields["mainOrg.name"], "WKS");
+    assert.strictEqual(fields["mainOrg.rank"], "FC");
+    assert.strictEqual(fields["mainOrg.memberCount"], 42);
+    assert.strictEqual(fields["mainOrg.repScore"], 60);
+    assert.deepStrictEqual(fields["mainOrg.conductTags"], ["Reliable"]);
+    assert.deepStrictEqual(fields["affiliateOrgs.sids"], ["sid-b", "sid-c"]);
+    assert.deepStrictEqual(fields["affiliateOrgs.names"], ["Other", "Third"]);
+    assert.deepStrictEqual(fields["affiliateOrgs.repScores"], [null, null]);
+    assert.deepStrictEqual(fields["orgs.sids"], ["sid-main", "sid-b", "sid-c"]);
+    assert.strictEqual(fields["player.repScore"], 77);
+    assert.deepStrictEqual(fields["player.conductTags"], ["Helpful"]);
+    // Every catalog key is present (missing = null), so tabulation is total.
+    for (const k of catalog.KEYS) assert.ok(Object.hasOwn(fields, k), "key present: " + k);
+    // No intel input: private keys stay null, not errors.
+    assert.strictEqual(fields["player.privateTags"], null);
+    assert.strictEqual(fields["mainOrg.privateTags"], null);
+    console.log("confirm: hydration main vs affiliate: ok");
+  }
+
+  // --- 3b. hidden/redacted memberships never enter the contract ----------------
+  {
+    const record = {
+      profile: { handle: "SynthPilotB" },
+      memberships: [
+        { organization_sid: "[HIDDEN]", member_rank: "FC", is_main: true },
+        { organization_sid: "sid-visible", member_rank: "Member" },
+      ],
+    };
+    const fields = hydration.hydrateFields({ record });
+    assert.deepStrictEqual(fields["orgs.sids"], ["sid-visible"]);
+    assert.strictEqual(fields["player.orgCount"], 1);
+    console.log("confirm: hidden memberships excluded: ok");
+  }
+
+  // --- 3c. keysNeeded: fetch only what the selections need ---------------------
+  {
+    const none = hydration.keysNeeded([]);
+    assert.strictEqual(none.intel, false);
+    assert.strictEqual(none.orgDetails, false);
+    assert.strictEqual(none.reputation, false);
+    const rep = hydration.keysNeeded(["rep"]);
+    assert.strictEqual(rep.reputation, true);
+    const org = hydration.keysNeeded(["mainOrg"]);
+    assert.strictEqual(org.orgDetails, true);
+    const tags = hydration.keysNeeded(["tags"]);
+    assert.strictEqual(tags.reputation, true);
+    const intel = hydration.keysNeeded(["player.privateTags"]);
+    assert.strictEqual(intel.intel, true);
+    const legacy = hydration.keysNeeded(["conduct", "org"]);
+    assert.strictEqual(legacy.reputation, true);
+    assert.strictEqual(legacy.orgDetails, true);
+    console.log("confirm: keysNeeded: ok");
+  }
+
+  // --- 4. avatar cache: allowlist, size, type, LRU -----------------------------
+  {
+    assert.strictEqual(avatarCache.isAllowedAvatarUrl("https://robertsspaceindustries.com/media/x.png"), true);
+    assert.strictEqual(avatarCache.isAllowedAvatarUrl("https://sub.robertsspaceindustries.com/a.png"), true);
+    assert.strictEqual(avatarCache.isAllowedAvatarUrl("http://robertsspaceindustries.com/a.png"), false);
+    assert.strictEqual(avatarCache.isAllowedAvatarUrl("https://evil.example.com/a.png"), false);
+    assert.strictEqual(avatarCache.isAllowedAvatarUrl("https://user:pw@robertsspaceindustries.com/a.png"), false);
+    assert.strictEqual(avatarCache.isAllowedAvatarUrl(""), false);
+
+    const png = Buffer.from("89504e470d0a1a0a", "hex");
+    let fetchCalls = 0;
+    const cache = avatarCache.createAvatarCache({
+      fetchImage: async () => {
+        fetchCalls += 1;
+        return { status: 200, headers: { get: (n) => (n === "content-type" ? "image/png" : null) }, body: png };
+      },
+    });
+    const first = await cache.get("https://robertsspaceindustries.com/media/x.png");
+    assert.ok(first && first.startsWith("data:image/png;base64,"), "png data URI");
+    // Second get is cached: no second fetch.
+    const b = await cache.get("https://robertsspaceindustries.com/media/x.png");
+    assert.strictEqual(b, first);
+    assert.strictEqual(fetchCalls, 1, "cached, no refetch");
+    // Disallowed host: null, no fetch.
+    assert.strictEqual(await cache.get("https://evil.example.com/x.png"), null);
+    // Wrong type: null.
+    const badType = avatarCache.createAvatarCache({
+      fetchImage: async () => ({ status: 200, headers: { get: () => "image/gif" }, body: png }),
+    });
+    assert.strictEqual(await badType.get("https://robertsspaceindustries.com/media/x.gif"), null);
+    // Oversized: null.
+    const tiny = avatarCache.createAvatarCache({
+      maxBytes: 4,
+      fetchImage: async () => ({ status: 200, headers: { get: () => "image/png" }, body: png }),
+    });
+    assert.strictEqual(await tiny.get("https://robertsspaceindustries.com/media/x.png"), null);
+    // 404: null, never throws.
+    const notFound = avatarCache.createAvatarCache({
+      fetchImage: async () => ({ status: 404, headers: { get: () => null }, body: null }),
+    });
+    assert.strictEqual(await notFound.get("https://robertsspaceindustries.com/media/x.png"), null);
+    // LRU eviction keeps the cache bounded.
+    let calls = 0;
+    const lru = avatarCache.createAvatarCache({
+      maxEntries: 2,
+      fetchImage: async () => { calls += 1; return { status: 200, headers: { get: () => "image/png" }, body: png }; },
+    });
+    await lru.get("https://robertsspaceindustries.com/1.png");
+    await lru.get("https://robertsspaceindustries.com/2.png");
+    await lru.get("https://robertsspaceindustries.com/3.png");
+    assert.ok(lru._cache.size <= 2, "LRU bounded");
+    console.log("confirm: avatar cache: ok");
+  }
+
+  // --- 5. intel client: signed-in only, 401/403 unknown, paced -----------------
+  {
+    let intelCalls = 0;
+    const sleepLog = [];
+    let clock = 100000;
+    const intel = intelClient.createIntelClient({
+      base: "https://api.example.invalid",
+      version: "0.1.6-test",
+      now: () => clock,
+      sleep: async (ms) => { sleepLog.push(ms); clock += ms; },
+      rand: () => 0.5,
+      fetch: async (url, init) => {
+        intelCalls += 1;
+        assert.ok(init.headers.Authorization.startsWith("Bearer "), "bearer credential");
+        return {
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({
+            own: { tags: ["own-one"] },
+            incoming: { tags: [{ tag: "shared-one" }] },
+            org: { tags: [{ tag: "org-one" }] },
+            summary: { effective_reputation: { score: 5 }, note_count: 3 },
+          }),
+        };
+      },
+    });
+    // Signed out (no credential): zero requests, unknown state.
+    const noCred = await intel.target("citizen", "SynthPilotA", "");
+    assert.strictEqual(noCred.state, "no-credential");
+    assert.strictEqual(intelCalls, 0, "zero requests when signed out");
+    // Signed in: parsed intel.
+    const ok = await intel.target("citizen", "SynthPilotA", "cred-token");
+    assert.strictEqual(ok.state, "ok");
+    assert.deepStrictEqual(ok.intel.privateTags, ["own-one", "shared-one", "org-one"]);
+    assert.deepStrictEqual(ok.intel.privateOwnTags, ["own-one"]);
+    assert.strictEqual(ok.intel.privateRep, 5);
+    assert.strictEqual(ok.intel.privateNoteCount, 3);
+    // Cached: no second request for the same target.
+    const again = await intel.target("citizen", "SynthPilotA", "cred-token");
+    assert.strictEqual(intelCalls, 1, "cached");
+    assert.deepStrictEqual(again.intel.privateTags, ["own-one", "shared-one", "org-one"]);
+    // Pacing: the second target waited ~1s.
+    await intel.target("citizen", "SynthPilotB", "cred-token");
+    assert.ok(sleepLog.some((ms) => ms >= 500), "paced between requests");
+    // 401: unauthorized, private fields stay unknown, no throw.
+    const refused = intelClient.createIntelClient({
+      base: "https://api.example.invalid",
+      fetch: async () => ({ status: 401, headers: { get: () => null }, json: async () => ({}) }),
+      sleep: async () => {},
+    });
+    const un = await refused.target("citizen", "SynthPilotA", "cred-token");
+    assert.strictEqual(un.state, "unauthorized");
+    assert.strictEqual(un.intel, null);
+    // classifyOutcome is pure.
+    assert.strictEqual(intelClient.classifyOutcome(429, null, { get: () => "2" }).retryAfterMs, 2000);
+    assert.strictEqual(intelClient.classifyOutcome(500, null, null).kind, "retry");
+    assert.strictEqual(intelClient.classifyOutcome(404, null, null).kind, "error");
+    console.log("confirm: intel client: ok");
+  }
+
+  console.log("# done " + __filename.split(/[\\/]/).pop());
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
