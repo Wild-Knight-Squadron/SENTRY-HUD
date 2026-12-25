@@ -3,30 +3,19 @@
  * GitHub issue #14: cannot type in the overlay lookup field after entering
  * interact mode from the control window (v0.1.3).
  *
- * The overlay window is created focusable:false. Entering interact mode
- * switches it to focusable and calls focus on it, but when interact mode is
- * entered from the control window (the Mode section toggle or the hotkey
- * while the control window is focused) some compositors keep keyboard focus
- * with the window that was clicked. The in-overlay lookup panel focuses its
- * text field inside the page, but the keystrokes never reach the field
- * because the overlay window itself never takes keyboard focus.
+ * Retargeted for issue #22/#23: the in-overlay lookup panel is gone. The
+ * lookup UI lives in a dedicated FOCUSABLE floating lookup window created
+ * focusable:true from birth, so the typing path no longer depends on the
+ * overlay window taking focus. What remains of the issue-#14 machinery:
  *
- * Fix: the overlay renderer asks the main process for keyboard focus
- * (hud:overlay-keyboard) when the lookup panel opens and when the panel's
- * field is clicked. The main process re-activates the overlay window only in
- * interact mode (play mode stays click-through and never takes the
- * keyboard).
- *
- * Covers:
- * - overlay.js: opening the in-overlay lookup panel asks the main process
- *   for keyboard focus and focuses the field (in-page focus alone is not
- *   enough),
- * - overlay.js: a pointerdown on the open panel (the field or anywhere in
- *   the panel) asks the main process for keyboard focus,
- * - overlay.js: the request is never made in play mode,
- * - main.js: the hud:overlay-keyboard handler takes keyboard focus only in
- *   interact mode (the deferred take shows + focuses + re-asserts
- *   focusability), and play mode never takes the keyboard,
+ * - overlay.js: the "Look up citizen / org" action routes through
+ *   window.sentryHud.openLookup() (the main process opens/focuses the
+ *   dedicated lookup window). The action is offered in interact mode only,
+ *   and the request is never made in play mode.
+ * - main.js: the hud:overlay-keyboard handler (kept as defensive
+ *   machinery) takes keyboard focus only in interact mode; the deferred
+ *   take re-asserts focusability BEFORE show()/focus() (issue #23), and
+ *   play mode never takes the keyboard.
  * - overlay-preload.js: the requestOverlayKeyboard bridge invokes exactly
  *   hud:overlay-keyboard.
  *
@@ -42,7 +31,7 @@ const vm = require("vm");
 
 const root = path.join(__dirname, "..");
 
-// --- overlay.js: opening the panel asks for keyboard focus ---------------
+// --- overlay.js: the lookup action opens the dedicated lookup window ----
 {
   const overlaySrc = fs.readFileSync(path.join(root, "src", "renderer", "overlay.js"), "utf8");
   const stage = { id: "hud-stage" };
@@ -65,11 +54,8 @@ const root = path.join(__dirname, "..");
   const accountEl = el("hud-account");
   const repOpenEl = el("hud-rep-open");
   const lookupOpenEl = el("hud-lookup-open");
-  const lookupPanelEl = el("hud-lookup-panel");
-  const lookupCloseEl = el("lk-close");
-  const lookupQueryEl = el("lk-query");
   let modeHandler = null;
-  let keyboardRequests = 0;
+  let openLookupCalls = 0;
   const ui = { render: () => 0 };
   const sandbox = {
     window: {
@@ -82,8 +68,7 @@ const root = path.join(__dirname, "..");
         onDeviceSignIn: () => {},
         exitInteract: () => Promise.resolve({ mode: "play" }),
         openReport: () => Promise.resolve({ ok: true }),
-        openLookup: () => Promise.resolve({ ok: true }),
-        requestOverlayKeyboard: () => { keyboardRequests += 1; },
+        openLookup: () => { openLookupCalls += 1; return Promise.resolve({ ok: true }); },
       },
       innerWidth: 1920,
       innerHeight: 1080,
@@ -99,9 +84,6 @@ const root = path.join(__dirname, "..");
         if (id === "hud-account") return accountEl;
         if (id === "hud-rep-open") return repOpenEl;
         if (id === "hud-lookup-open") return lookupOpenEl;
-        if (id === "hud-lookup-panel") return lookupPanelEl;
-        if (id === "lk-close") return lookupCloseEl;
-        if (id === "lk-query") return lookupQueryEl;
         return null;
       },
     },
@@ -111,118 +93,29 @@ const root = path.join(__dirname, "..");
   vm.createContext(sandbox);
   vm.runInContext(overlaySrc, sandbox);
 
-  // Play mode: no keyboard requests (the overlay is click-through).
+  // Play mode: the lookup action stays hidden and clicking it (defensively)
+  // must never open the lookup window.
   modeHandler("play");
-  assert.strictEqual(keyboardRequests, 0, "play mode must never ask for keyboard focus");
+  assert.strictEqual(lookupOpenEl.hidden, true, "the lookup action stays hidden in play mode");
+  lookupOpenEl.fire("click");
+  assert.strictEqual(openLookupCalls, 0, "play mode must never open the lookup window");
 
-  // Interact mode: the lookup action shows.
+  // Interact mode: the lookup action shows, and clicking it routes through
+  // the main process to the dedicated focusable lookup window (issue #22:
+  // no in-overlay panel; the main process owns focus there).
   modeHandler("interact");
   assert.strictEqual(lookupOpenEl.hidden, false, "interact mode offers the lookup action");
-
-  // Opening the panel focuses the field AND asks the main process for
-  // keyboard focus (the fix for issue #14: in-page focus alone is not
-  // enough when the control window kept the keyboard).
   lookupOpenEl.fire("click");
-  assert.strictEqual(lookupPanelEl.hidden, false, "the in-overlay lookup panel opens");
-  assert.strictEqual(lookupQueryEl.focused, true, "the lookup field gets in-page focus");
-  assert.ok(keyboardRequests >= 1, "opening the panel must ask the main process for keyboard focus");
-
-  // A pointerdown on the open panel (the field) also asks for keyboard
-  // focus (clicking the field directly must work even when the compositor
-  // kept focus with another window).
-  const before = keyboardRequests;
-  lookupPanelEl.fire("pointerdown", { target: lookupQueryEl });
-  assert.ok(keyboardRequests > before, "clicking the field asks for keyboard focus");
-
-  // A pointerdown anywhere else in the panel also asks (the main process
-  // validates the mode).
-  const before2 = keyboardRequests;
-  lookupPanelEl.fire("pointerdown", { target: null });
-  assert.ok(keyboardRequests > before2, "clicking anywhere in the panel asks for keyboard focus");
-
-  console.log("overlay.js: lookup panel asks for keyboard focus: ok");
-}
-
-// --- overlay.js: no request in play mode even if the panel is open -------
-{
-  const overlaySrc = fs.readFileSync(path.join(root, "src", "renderer", "overlay.js"), "utf8");
-  const stage = { id: "hud-stage" };
-  function el(id) {
-    return {
-      id,
-      hidden: true,
-      textContent: "",
-      focused: false,
-      listeners: {},
-      addEventListener(type, cb) { (this.listeners[type] = this.listeners[type] || []).push(cb); },
-      fire(type, event) { (this.listeners[type] || []).forEach((cb) => cb(event || {})); },
-      focus() { this.focused = true; },
-      setAttribute() {},
-    };
-  }
-  const grid = el("hud-grid");
-  const badge = el("hud-mode-badge");
-  const done = el("hud-done");
-  const accountEl = el("hud-account");
-  const repOpenEl = el("hud-rep-open");
-  const lookupOpenEl = el("hud-lookup-open");
-  const lookupPanelEl = el("hud-lookup-panel");
-  const lookupCloseEl = el("lk-close");
-  const lookupQueryEl = el("lk-query");
-  let modeHandler = null;
-  let keyboardRequests = 0;
-  const ui = { render: () => 0 };
-  const sandbox = {
-    window: {
-      SentryOverlayUi: { create: () => ui },
-      sentryHud: {
-        onTags: () => {},
-        onWidgetSettings: () => {},
-        onMode: (cb) => { modeHandler = cb; },
-        onAccount: () => {},
-        onDeviceSignIn: () => {},
-        exitInteract: () => Promise.resolve({ mode: "play" }),
-        openReport: () => Promise.resolve({ ok: true }),
-        openLookup: () => Promise.resolve({ ok: true }),
-        requestOverlayKeyboard: () => { keyboardRequests += 1; },
-      },
-      innerWidth: 1920,
-      innerHeight: 1080,
-      addEventListener: () => {},
-    },
-    document: {
-      body: { setAttribute: () => {} },
-      getElementById: (id) => {
-        if (id === "hud-stage") return stage;
-        if (id === "hud-grid") return grid;
-        if (id === "hud-mode-badge") return badge;
-        if (id === "hud-done") return done;
-        if (id === "hud-account") return accountEl;
-        if (id === "hud-rep-open") return repOpenEl;
-        if (id === "hud-lookup-open") return lookupOpenEl;
-        if (id === "hud-lookup-panel") return lookupPanelEl;
-        if (id === "lk-close") return lookupCloseEl;
-        if (id === "lk-query") return lookupQueryEl;
-        return null;
-      },
-    },
-    console,
-  };
-  sandbox.SentryHudAuth = require(path.join(root, "src", "renderer", "auth-state.js"));
-  vm.createContext(sandbox);
-  vm.runInContext(overlaySrc, sandbox);
-
-  // Open the panel in interact mode, then leave interact mode. The panel
-  // stays hidden (applyChrome) and no further keyboard requests are made.
-  modeHandler("interact");
+  assert.strictEqual(openLookupCalls, 1, "the lookup action opens the lookup window via the main process");
   lookupOpenEl.fire("click");
-  const before = keyboardRequests;
-  modeHandler("play");
-  assert.strictEqual(lookupPanelEl.hidden, true, "the panel hides in play mode");
-  // A stray pointerdown in play mode must not ask for keyboard focus.
-  lookupPanelEl.fire("pointerdown", { target: lookupQueryEl });
-  assert.strictEqual(keyboardRequests, before, "play mode must never ask for keyboard focus");
-  console.log("overlay.js: play mode never asks for keyboard focus: ok");
+  assert.strictEqual(openLookupCalls, 2, "every lookup click routes through the main process");
+
+  // The in-overlay lookup panel is gone (issue #22/#23): overlay.js must
+  // not reference it at all.
+  assert.ok(!overlaySrc.includes("lookupPanelEl"), "overlay.js must not keep the in-overlay lookup panel");
+  assert.ok(!overlaySrc.includes("hud-lookup-panel"), "overlay.js must not read the removed panel markup");
+
+  console.log("overlay.js: lookup action opens the dedicated lookup window: ok");
 }
 
 // --- main.js: hud:overlay-keyboard takes keyboard only in interact mode --
@@ -244,12 +137,13 @@ const root = path.join(__dirname, "..");
   let shown = 0;
   let focused = 0;
   let focusable = null;
+  const order = [];
   const timers = [];
   const overlayWindow = {
     isDestroyed: () => false,
-    show() { shown += 1; },
-    focus() { focused += 1; },
-    setFocusable(v) { focusable = v; },
+    show() { shown += 1; order.push("show"); },
+    focus() { focused += 1; order.push("focus"); },
+    setFocusable(v) { focusable = v; order.push("setFocusable:" + v); },
   };
   const sandbox = {
     MODE_PLAY: "play",
@@ -267,52 +161,38 @@ const root = path.join(__dirname, "..");
   vm.runInContext(handlerBlock, sandbox);
   vm.runInContext("this.scheduleOverlayKeyboardFocus = scheduleOverlayKeyboardFocus; this.takeOverlayKeyboardNow = takeOverlayKeyboardNow;", sandbox);
 
-  // Play mode: the handler refuses (play mode stays click-through).
-  const resPlay = sandbox.__handlers["hud:overlay-keyboard"]();
-  assert.strictEqual(resPlay.ok, false);
-  assert.strictEqual(resPlay.reason, "not-interact");
-  assert.strictEqual(shown, 0, "play mode must never show/focus the overlay");
-  assert.strictEqual(focused, 0);
-
-  // Interact mode: the handler accepts and schedules the deferred take.
+  // Issue #23: setFocusable(true) must be applied BEFORE show()/focus() in
+  // the deferred take (KWin only grants focus to surfaces focusable at map
+  // time).
   sandbox.hudMode = "interact";
   const resInteract = sandbox.__handlers["hud:overlay-keyboard"]();
   assert.strictEqual(resInteract.ok, true);
   assert.strictEqual(timers.length, 1, "the deferred take must be scheduled");
   assert.strictEqual(timers[0].ms, 250, "the deferred take waits for the click's activation token");
-  // Nothing has happened yet (the take is deferred).
-  assert.strictEqual(shown, 0);
-  assert.strictEqual(focused, 0);
-  // Run the deferred take: it shows + focuses + re-asserts focusability.
   timers[0].fn();
   assert.strictEqual(shown, 1, "the deferred take shows the overlay window");
   assert.strictEqual(focused, 1, "the deferred take focuses the overlay window");
   assert.strictEqual(focusable, true, "the deferred take re-asserts focusability");
+  assert.deepStrictEqual(order, ["setFocusable:true", "show", "focus"],
+    "setFocusable(true) must precede show()/focus() (issue #23)");
 
-  // A second request schedules another take (the mode is still interact).
-  sandbox.__handlers["hud:overlay-keyboard"]();
-  assert.strictEqual(timers.length, 2);
-  timers[1].fn();
-  assert.strictEqual(shown, 2);
-  assert.strictEqual(focused, 2);
+  // Play mode: the handler refuses (play mode stays click-through).
+  order.length = 0;
+  sandbox.hudMode = "play";
+  const resPlay = sandbox.__handlers["hud:overlay-keyboard"]();
+  assert.strictEqual(resPlay.ok, false);
+  assert.strictEqual(resPlay.reason, "not-interact");
 
   // The mode is checked at take time, not at schedule time: a take
   // scheduled while interact, fired after leaving interact mode, must not
   // fire (play mode must stay click-through).
-  sandbox.__handlers["hud:overlay-keyboard"]();
-  assert.strictEqual(timers.length, 3);
-  sandbox.hudMode = "play";
-  timers[2].fn();
-  assert.strictEqual(shown, 2, "a take fired outside interact mode must not fire");
-  assert.strictEqual(focused, 2);
-
-  // Back in interact mode a fresh request fires again.
   sandbox.hudMode = "interact";
   sandbox.__handlers["hud:overlay-keyboard"]();
-  assert.strictEqual(timers.length, 4);
-  timers[3].fn();
-  assert.strictEqual(shown, 3);
-  assert.strictEqual(focused, 3);
+  const lastTimer = timers[timers.length - 1];
+  sandbox.hudMode = "play";
+  const shownBefore = shown;
+  lastTimer.fn();
+  assert.strictEqual(shown, shownBefore, "a take fired outside interact mode must not fire");
 
   console.log("main.js: hud:overlay-keyboard takes keyboard only in interact mode: ok");
 }

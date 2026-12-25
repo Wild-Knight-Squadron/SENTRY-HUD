@@ -340,7 +340,7 @@ function orgRecord(sid, extra) {
   vm.createContext(sandbox);
   vm.runInContext(preloadSrc, sandbox);
   assert.ok(exposed && typeof exposed.search === "function");
-  assert.deepStrictEqual(Object.keys(exposed), ["onResult", "onAccount", "search", "resolve", "addContact", "report", "close"]);
+  assert.deepStrictEqual(Object.keys(exposed), ["onResult", "onAccount", "onFocusRequest", "search", "resolve", "addContact", "report", "close"]);
   exposed.search("synth", "");
   exposed.resolve("SynthPilotA", "");
   exposed.addContact({ type: "citizen", id: "SynthPilotA" });
@@ -349,7 +349,8 @@ function orgRecord(sid, extra) {
   assert.deepStrictEqual(invokes.map((i) => i[0]), ["lookup:search", "lookup:resolve", "lookup:add-contact", "lookup:report", "lookup:close"]);
   exposed.onResult(() => {});
   exposed.onAccount(() => {});
-  assert.deepStrictEqual(subs.map((s) => s[0]), ["hud:lookup-result", "hud:lookup-account"]);
+  exposed.onFocusRequest(() => {});
+  assert.deepStrictEqual(subs.map((s) => s[0]), ["hud:lookup-result", "hud:lookup-account", "hud:lookup-focus"]);
   console.log("lookup-preload.js: narrow bridge: ok");
 }
 
@@ -370,6 +371,7 @@ function orgRecord(sid, extra) {
       fire(type, event) { (this.listeners[type] || []).forEach((cb) => cb(event)); },
       appendChild(child) { this.children.push(child); },
       replaceChildren() { this.children.length = 0; },
+      focus() { this.focused = true; },
     };
   }
   const ids = ["lk-query", "lk-look-up", "lk-search", "lk-status", "lk-results-section", "lk-results",
@@ -378,6 +380,7 @@ function orgRecord(sid, extra) {
   for (const id of ids) els[id] = el(id);
   let resultHandler = null;
   let accountHandler = null;
+  let focusHandler = null;
   let resolves = [];
   let searches = [];
   let contactAdds = [];
@@ -389,6 +392,7 @@ function orgRecord(sid, extra) {
       sentryHudLookup: {
         onResult: (cb) => { resultHandler = cb; },
         onAccount: (cb) => { accountHandler = cb; },
+        onFocusRequest: (cb) => { focusHandler = cb; },
         search: (q, t) => { searches.push([q, t]); return Promise.resolve({ state: "short", results: [] }); },
         resolve: (q, k) => { resolves.push([q, k]); return Promise.resolve({ state: "error", message: "stub" }); },
         addContact: (t) => { contactAdds.push(t); return Promise.resolve({ ok: true, message: "Saved to contacts." }); },
@@ -470,6 +474,14 @@ function orgRecord(sid, extra) {
         // Close routes through the bridge.
         els["lk-close"].fire("click");
         assert.strictEqual(closes, 1);
+
+        // Issue #22: the focus request from the main process focuses the
+        // query field (the window is focusable:true from birth, so KWin
+        // Wayland grants real keyboard focus and typing reaches the field).
+        els["lk-query"].focused = false;
+        assert.strictEqual(typeof focusHandler, "function", "the focus-request channel must be wired");
+        focusHandler();
+        assert.strictEqual(els["lk-query"].focused, true, "the focus request focuses the query field");
         console.log("lookup.js: window logic: ok");
       });
     });

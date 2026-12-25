@@ -84,10 +84,11 @@
   // only). It opens the lookup window (a step-4 auxiliary window, invisible
   // outside interact mode) through the main process.
   const lookupOpenEl = document.getElementById("hud-lookup-open");
-  const lookupPanelEl = document.getElementById("hud-lookup-panel");
-  const lookupCloseEl = document.getElementById("lk-close");
-  const lookupQueryEl = document.getElementById("lk-query");
-  let lookupPanelOpen = false;
+  // HUD-7 + issue #22: the lookup UI lives in the dedicated focusable
+  // floating lookup window (lookup.html, opened through the main process).
+  // The overlay window itself is created focusable:false and KWin Wayland
+  // never grants it keyboard focus, so an in-overlay lookup field can never
+  // receive typing; the overlay only has the open action.
   // HUD-8 (ticket 1419): the filtered contact lists panel. The lists are
   // arranged in interact mode; in play mode the list widgets stay visible
   // and click-through (the main process owns the window state).
@@ -422,7 +423,6 @@
     // HUD-7: the lookup action needs interact mode only (a search or a
     // direct handle/SID lookup needs no confirmed tag).
     if (lookupOpenEl) lookupOpenEl.hidden = !interact;
-    if (lookupPanelEl) lookupPanelEl.hidden = !(interact && lookupPanelOpen);
     // HUD-8: the filtered contact lists stay visible in BOTH modes: they
     // are arranged (brighter, full opacity) in interact mode and stay
     // visible but dimmed and click-through in play mode (the main process
@@ -468,47 +468,16 @@
     }
   }
 
-  // HUD-7: open the citizen/org lookup window through the main process (the
-  // window is a step-4 auxiliary window: invisible outside interact mode).
+  // HUD-7 + issue #22: open the citizen/org lookup through the main
+  // process. The lookup UI is the dedicated FOCUSABLE floating lookup
+  // window (created focusable:true from birth so KWin Wayland grants it
+  // real keyboard focus); the overlay window itself stays focusable:false
+  // and an in-overlay lookup field can never receive typing there.
   function openLookup() {
     if (mode !== "interact") return;
-    if (lookupPanelEl) {
-      openLookupPanel();
-      return;
-    }
     if (window.sentryHud && typeof window.sentryHud.openLookup === "function") {
       window.sentryHud.openLookup().catch(() => { /* never throw in the UI */ });
     }
-  }
-
-  // GitHub issue #14: open the in-overlay lookup panel and make the field
-  // ready for typing. Focus the field inside the page, and ask the main
-  // process to take keyboard focus for the overlay window too: when
-  // interact mode was entered from the control window, some compositors
-  // keep keyboard focus with the window that was clicked, so the in-page
-  // field focus alone never receives keystrokes.
-  function openLookupPanel() {
-    lookupPanelOpen = true;
-    applyChrome(mode);
-    if (lookupQueryEl && typeof lookupQueryEl.focus === "function") {
-      try { lookupQueryEl.focus(); } catch { /* optional */ }
-    }
-    requestOverlayKeyboard();
-  }
-
-  // GitHub issue #14: ask the main process to take keyboard focus for the
-  // overlay window. The main process validates the request (interact mode
-  // only) and re-activates the overlay window after a short delay, so the
-  // in-page field focus actually receives typing.
-  function requestOverlayKeyboard() {
-    if (window.sentryHud && typeof window.sentryHud.requestOverlayKeyboard === "function") {
-      try { window.sentryHud.requestOverlayKeyboard(); } catch { /* never throw in the UI */ }
-    }
-  }
-
-  function closeLookupPanel() {
-    lookupPanelOpen = false;
-    applyChrome(mode);
   }
 
   // HUD-2: the main process sends confirmed names { tags: [...] }; junk is
@@ -626,24 +595,10 @@
   if (repOpenEl && typeof repOpenEl.addEventListener === "function") {
     repOpenEl.addEventListener("click", openReport);
   }
-  // HUD-7: the "Look up citizen / org" action opens the lookup window.
+  // HUD-7: the "Look up citizen / org" action opens the focusable floating
+  // lookup window through the main process.
   if (lookupOpenEl && typeof lookupOpenEl.addEventListener === "function") {
     lookupOpenEl.addEventListener("click", openLookup);
-  }
-  if (lookupCloseEl && typeof lookupCloseEl.addEventListener === "function") {
-    lookupCloseEl.addEventListener("click", closeLookupPanel);
-  }
-  // GitHub issue #14: clicking the lookup field (or anywhere in the open
-  // panel) gives the page a chance to take keyboard focus through the main
-  // process. The main process ignores the request outside interact mode.
-  if (lookupPanelEl && typeof lookupPanelEl.addEventListener === "function") {
-    lookupPanelEl.addEventListener("pointerdown", (event) => {
-      if (mode !== "interact") return;
-      if (event && event.target === lookupQueryEl && lookupQueryEl && typeof lookupQueryEl.focus === "function") {
-        try { lookupQueryEl.focus(); } catch { /* optional */ }
-      }
-      requestOverlayKeyboard();
-    });
   }
   if (typeof window.addEventListener === "function") {
     window.addEventListener("keydown", (event) => {
