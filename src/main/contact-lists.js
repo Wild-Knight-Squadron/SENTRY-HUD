@@ -160,13 +160,26 @@ function validGroup(g, depth = 0, count = { n: 0 }) {
 
 // Only the widget fields the public citizen lookup really returns (the
 // HUD-3 catalog minus the reputation widget fields, which are filters
-// here, not tag fields).
+// here, not tag fields). v0.1.6 (issue #25): saved choices are validated
+// through the shared field catalog, so legacy filter ids such as org,
+// rep and conduct survive save/reload (they used to be wiped here).
+const catalog = require("../shared/field-catalog.js");
 const LIST_FIELD_IDS = ["mainOrg", "auxOrgs", "title", "enlisted", "location", "fluency"];
 
 function columns(arr) {
-  return [...new Set((Array.isArray(arr) ? arr : []).filter(
-    (f) => typeof f === "string" && LIST_FIELD_IDS.indexOf(f) !== -1,
-  ))];
+  const seen = new Set();
+  const out = [];
+  for (const f of Array.isArray(arr) ? arr : []) {
+    if (typeof f !== "string") continue;
+    const id = f.trim();
+    if (!id || !catalog.isKnown(id)) continue;
+    // Keep the saved id itself when it is a valid catalog key or known
+    // alias (saved settings keep working unchanged); deduplicate by id.
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
 }
 
 function normalizeList(v, defaultFallOff) {

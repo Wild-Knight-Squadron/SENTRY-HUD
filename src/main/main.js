@@ -68,6 +68,13 @@ const orgLookupModule = require("./org-lookup");
 const publicSearchModule = require("./public-search");
 const pkg = require("../../package.json");
 const hudTray = require("./tray");
+// v0.1.6 foundation (issue #25): the shared field catalog, the field
+// hydration pass, the avatar image cache and the signed-in-only intel
+// client. All pure modules; the clients are singletons below.
+const fieldCatalog = require("../shared/field-catalog.js");
+const fieldHydration = require("./field-hydration");
+const avatarCacheModule = require("./avatar-cache");
+const intelClientModule = require("./intel-client");
 
 // SENTRY-HUD-Source#21: window capture on Wayland goes through
 // xdg-desktop-portal + PipeWire. Without this Chromium feature switch
@@ -1108,6 +1115,9 @@ async function enrichTagsForOverlay(tags) {
   // The citizen record is kept per tag so the reputation pass below can
   // rebuild the info lines with the repView attached.
   const records = new Map();
+  // v0.1.6 (issue #25): enrichment rows by id so the hydration pass can
+  // attach the fields map to observed/list rows as well (additive only).
+  const rowsById = new Map();
   for (const tag of base) {
     if (!tag.display) { out.push(tag); continue; }
     let res;
@@ -1159,11 +1169,124 @@ async function enrichTagsForOverlay(tags) {
     for (const tag of out) {
       const rec = records.get(tag.id) || null;
       const row = rec ? contactLists.rowFromCitizen(tag.repHandle || tag.display, rec, tag.repView || null) : null;
+      if (row) rowsById.set(row.id, row);
       observedBook.updateEnrichment(tag.repHandle || tag.display, row, tag.state);
     }
     pushObservedPlayersToControl();
   }
+  // v0.1.6 (issue #25): opt-in full field hydration. Only when something
+  // selected (widget fields, list row fields or filter fields) needs a
+  // catalog key beyond the legacy ids does this run, so the default
+  // behavior and request counts stay as today. Extra data is loaded only
+  // where keysNeeded says it is needed; avatars become cached data: URIs
+  // in the main process; private intel only when signed in.
+  await hydrateOverlayTags(out, records);
   return out;
+}
+
+// Collect every selected/needed catalog key from the widget fields, the
+// saved list row fields and the saved filter rules. Pure: no fetches.
+function selectedFieldKeys() {
+  const ids = [];
+  for (const f of Array.isArray(widgetSettings.fields) ? widgetSettings.fields : []) ids.push(String(f));
+  for (const list of Array.isArray(listsBook.lists) ? listsBook.lists : []) {
+    for (const f of Array.isArray(list.fields) ? list.fields : []) ids.push(String(f));
+    const walk = (group) => {
+      if (!group || typeof group !== "object" || !Array.isArray(group.items)) return;
+      for (const item of group.items) {
+        if (item && item.items) { walk(item); continue; }
+        if (item && typeof item.f === "string") ids.push(item.f);
+      }
+    };
+    walk(list.filters);
+  }
+  return ids;
+}
+
+// Attach the flat `fields` map to the ready tags (additive only: existing
+// properties stay). Never throws; a failure leaves the tags untouched.
+async function hydrateOverlayTags(tags, records) {
+  try {
+    const ids = selectedFieldKeys();
+    const need = fieldHydration.keysNeeded(ids);
+    const anyNeed = need.player || need.reputation || need.orgDetails || need.orgRep || need.intel;
+    if (!anyNeed) return;
+    const credential = currentApiCredential();
+    for (const tag of Array.isArray(tags) ? tags : []) {
+      const rec = records instanceof Map ? records.get(tag.id) : null;
+      if (!rec || tag.state !== "ready") continue;
+      try {
+        // Org details: only the orgs this player is actually in (capped),
+        // through the cached org lookup client.
+        const orgDetails = {};
+        if (need.orgDetails || need.orgRep) {
+          for (const sid of fieldHydration.neededOrgSids(rec)) {
+            try {
+              const res = await orgLookupClientInstance().lookup(sid);
+              if (res && res.state === "ready" && res.record) orgDetails[sid] = res.record;
+            } catch { /* a missing org detail never blocks hydration */ }
+          }
+        }
+        // Org public reputation views.
+        const orgRepViews = {};
+        if (need.orgRep) {
+          for (const sid of Object.keys(orgDetails)) {
+            try {
+              const res = await reputationReportsClient().publicView("org", sid);
+              if (res && res.state === "ok" && res.view) orgRepViews[sid] = res.view;
+            } catch { /* same */ }
+          }
+        }
+        // Private intel: only when signed in AND a selected key needs it.
+        let intel = null;
+        if (need.intel && credential) {
+          intel = { player: null, mainOrg: null, affiliateOrgs: {} };
+          try {
+            const handle = tag.repHandle || tag.display || "";
+            const res = await intelClientInstance().target("citizen", handle, credential);
+            if (res && res.state === "ok") intel.player = res.intel;
+          } catch { /* unknown private fields */ }
+          const memberships = fieldHydration.visibleMemberships(rec);
+          const main = fieldHydration.pickMainMembership(rec);
+          for (const m of memberships) {
+            const sid = String((m && (m.organization_sid || m.sid)) || "").trim();
+            if (!sid) continue;
+            try {
+              const res = await intelClientInstance().target("organization", sid, credential);
+              if (res && res.state !== "ok") continue;
+              if (m === main) intel.mainOrg = res.intel;
+              else intel.affiliateOrgs[sid] = res.intel;
+            } catch { /* same */ }
+          }
+        }
+        const fields = fieldHydration.hydrateFields({
+          record: rec,
+          repView: tag.repView || null,
+          orgDetails,
+          orgRepViews,
+          intel,
+        });
+        // Avatars become cached data: URIs in the main process (the overlay
+        // CSP is img-src 'self' data:); a missing/failed avatar gives null.
+        try {
+          const av = fields["player.avatar"];
+          if (av) fields["player.avatar"] = await avatarCacheClientInstance().get(av);
+          for (const k of ["mainOrg.avatar"]) {
+            if (fields[k]) fields[k] = await avatarCacheClientInstance().get(fields[k]);
+          }
+          if (Array.isArray(fields["affiliateOrgs.avatars"])) {
+            for (let i = 0; i < fields["affiliateOrgs.avatars"].length; i += 1) {
+              const v = fields["affiliateOrgs.avatars"][i];
+              if (v) fields["affiliateOrgs.avatars"][i] = await avatarCacheClientInstance().get(v);
+            }
+          }
+        } catch { /* an avatar failure never blocks a tag */ }
+        tag.fields = fields;
+        const row = rowsById.get("p:" + String(tag.repHandle || tag.display || "").trim().toLowerCase());
+        if (row) row.fields = fields;
+      } catch { /* hydration never breaks a tag */ }
+    }
+  } catch { /* same */ }
 }
 
 // Small pure helpers so the enrichment is unit-testable without Electron.
@@ -1984,6 +2107,15 @@ ipcMain.handle("hud:widget-move", (_event, entryIn) => {
 // never hard-codes the list.
 ipcMain.handle("widget-field-catalog", () => ({
   fields: contactsSettings.FIELD_FIELDS.map((f) => ({ id: f.id, label: f.label })),
+  // v0.1.6 (issue #25): the canonical catalog so the control window can
+  // offer every SENTRY-API field (and the v0.1.6 field issues grow from
+  // here). Pure payload; no secrets, no player data.
+  catalog: fieldCatalog.allEntries().map((e) => ({
+    key: e.key, label: e.label, group: e.group, type: e.type, auth: e.auth,
+  })),
+  aliases: Object.fromEntries(
+    Object.entries(fieldCatalog.ALIASES).map(([id, keys]) => [id, Array.isArray(keys) ? keys.slice() : [keys]]),
+  ),
 }));
 
 // --- HUD-8: filtered contact lists (ticket 1419) ---
@@ -2015,6 +2147,11 @@ ipcMain.handle("contact-lists:catalog", () => ({
   })),
   fallOffSteps: contactLists.FALL_OFF_STEPS_MINUTES.slice(),
   overlayLayouts: contactLists.OVERLAY_LIST_LAYOUTS.slice(),
+  // v0.1.6 (issue #25): the canonical field catalog for the row-field and
+  // filter pickers (same payload as widget-field-catalog's catalog field).
+  catalog: fieldCatalog.allEntries().map((e) => ({
+    key: e.key, label: e.label, group: e.group, type: e.type, auth: e.auth,
+  })),
 }));
 
 // Replace the whole book (one list at a time is the caller's job; the
@@ -2261,6 +2398,52 @@ function reputationReportsClient() {
     });
   }
   return reputationClient;
+}
+
+// --- v0.1.6 foundation (issue #25): avatar cache + intel client ----------------
+//
+// Singletons. The avatar cache fetches profile.avatar_url images in the
+// main process only (https, robertsspaceindustries.com, <=256 KB,
+// png/jpeg/webp) and hands renderers data: URIs, so the overlay CSP stays
+// img-src 'self' data:. The intel client only requests when an account is
+// signed in AND a selected field needs private intel; the credential is
+// read from the auth session in the main process and never leaves it.
+let avatarCacheClient = null;
+let intelClient = null;
+
+function avatarCacheClientInstance() {
+  if (!avatarCacheClient) {
+    avatarCacheClient = avatarCacheModule.createAvatarCache({
+      fetchImage: async (url) => {
+        const res = await fetch(url);
+        const headers = res.headers;
+        const buf = Buffer.from(await res.arrayBuffer());
+        return { status: res.status, headers: { get: (n) => headers.get(n) }, body: buf };
+      },
+    });
+  }
+  return avatarCacheClient;
+}
+
+function intelClientInstance() {
+  if (!intelClient) {
+    intelClient = intelClientModule.createIntelClient({
+      version: pkg.version,
+      fetch: (url, init) => fetch(url, init),
+    });
+  }
+  return intelClient;
+}
+
+// The signed-in credential for main-process API calls ONLY (same rule as
+// the reputation submit path). Empty when signed out: the intel client
+// then makes zero requests and private fields stay unknown.
+function currentApiCredential() {
+  try {
+    return authSessionCtl ? String(authSessionCtl.credential() || "") : "";
+  } catch {
+    return "";
+  }
 }
 
 // The report window: a small auxiliary window (step-4 rule: visible only
@@ -2984,6 +3167,8 @@ module.exports = {
     widgetPositions,
     createSettingsStore,
     enrichTagsForOverlay,
+    selectedFieldKeys,
+    hydrateOverlayTags,
     citizenFieldsDisplayName,
     citizenInfoLines,
     widgetSettingsPayload,

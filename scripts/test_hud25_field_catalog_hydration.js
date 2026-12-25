@@ -252,6 +252,27 @@ async function main() {
     console.log("confirm: intel client: ok");
   }
 
+  // --- 6. saved row-field choices survive save/reload (issue #25 bug fix) ----
+  {
+    const contactLists = require(root + "/src/main/contact-lists.js");
+    // The legacy filter ids the editor used to wipe on save now survive.
+    const book = contactLists.normalizeContactLists({
+      lists: [{ id: "list1", name: "Test", filters: { join: "all", items: [] }, fields: ["org", "rep", "conduct", "playstyle", "handle", "mainOrg", "auxOrgs", "bogus.field"] }],
+    });
+    assert.deepStrictEqual(book.lists[0].fields, ["org", "rep", "conduct", "playstyle", "handle", "mainOrg", "auxOrgs"], "legacy ids survive, unknown ids dropped");
+    // A save -> reload round trip keeps them (the reported bug).
+    const round = contactLists.normalizeContactLists(contactLists.normalizeContactLists({
+      lists: [{ id: "list1", name: "Test", filters: { join: "all", items: [] }, fields: book.lists[0].fields }],
+    }));
+    assert.deepStrictEqual(round.lists[0].fields, book.lists[0].fields, "round trip stable");
+    // Catalog keys survive too.
+    const keyed = contactLists.normalizeContactLists({
+      lists: [{ id: "list2", name: "Keyed", filters: { join: "all", items: [] }, fields: ["player.repScore", "mainOrg.name", "nope"] }],
+    });
+    assert.deepStrictEqual(keyed.lists[0].fields, ["player.repScore", "mainOrg.name"]);
+    console.log("confirm: row-field choices survive save: ok");
+  }
+
   console.log("# done " + __filename.split(/[\\/]/).pop());
 }
 
