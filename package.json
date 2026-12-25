@@ -1,6 +1,6 @@
 {
   "name": "sentry-hud",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Lightweight SENTRY heads-up display for Star Citizen player lookups.",
   "main": "src/main/main.js",
   "author": "Wild Knight Squadron",
