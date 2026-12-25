@@ -1,0 +1,172 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* SENTRY-HUD in-overlay profile viewer (v0.1.6, issue #29). Same dark look
+   as the lookup window. No inline styles are used (style-src 'self'). */
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: #0b1420;
+  color: #cde3f5;
+  font-family: "Share Tech Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #1f4e6b;
+  box-sizing: border-box;
+}
+.pv-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  background: #0f1d2e;
+  border-bottom: 1px solid #1f4e6b;
+  -webkit-app-region: drag;
+}
+.pv-bar button {
+  -webkit-app-region: no-drag;
+}
+button {
+  background: #12304a;
+  color: #cde3f5;
+  border: 1px solid #2a6a90;
+  border-radius: 3px;
+  padding: 3px 9px;
+  font: inherit;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.pv-crumb {
+  flex: 1;
+  color: #7de3ff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pv-body {
+  flex: 1;
+  overflow: auto;
+  padding: 12px 14px 16px;
+}
+.pv-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.pv-avatar {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border: 1px solid #2a6a90;
+  border-radius: 4px;
+  background: #0f1d2e;
+}
+.pv-avatar-empty {
+  display: inline-block;
+}
+.pv-title {
+  margin: 0;
+  font-size: 17px;
+  color: #7de3ff;
+}
+.pv-sub {
+  color: #7d93a6;
+  margin-top: 2px;
+}
+h2 {
+  font-size: 13px;
+  margin: 14px 0 4px;
+  color: #00b4d8;
+  border-bottom: 1px solid #17344a;
+  padding-bottom: 2px;
+}
+.pv-fields {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+.pv-fields dt {
+  color: #7d93a6;
+}
+.pv-fields dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.pv-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 2px 0;
+}
+.pv-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px 0;
+}
+.pv-tag {
+  border: 1px solid #2a6a90;
+  border-radius: 10px;
+  padding: 0 8px;
+  background: #10263a;
+}
+.pv-tag-private {
+  border-color: #8a6a2a;
+  background: #2a2410;
+}
+.pv-list {
+  list-style: none;
+  margin: 2px 0;
+  padding: 0;
+}
+.pv-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid #12283a;
+}
+.pv-org-avatar {
+  width: 22px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 3px;
+}
+.pv-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #7de3ff;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.pv-badge {
+  font-size: 11px;
+  color: #0b1420;
+  background: #7de3ff;
+  border-radius: 3px;
+  padding: 0 5px;
+}
+.pv-meta {
+  color: #7d93a6;
+}
+.pv-notice {
+  padding: 10px;
+  border: 1px solid #2a6a90;
+  border-radius: 4px;
+  background: #0f1d2e;
+}
+.pv-notice-error {
+  border-color: #8a3a3a;
+}
+.pv-muted {
+  color: #7d93a6;
+}

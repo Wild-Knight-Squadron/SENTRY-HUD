@@ -156,6 +156,11 @@ const root = path.join(__dirname, "..");
     auxiliaryWindows,
     lookupWindow: lookupWin,
     lookupOpenInInteract: false,
+    // Issue #29: applyAuxiliaryVisibility also drives the profile viewer
+    // window (profileWindow / profileOpenInInteract / showProfileWindow).
+    profileWindow: null,
+    profileOpenInInteract: false,
+    showProfileWindow: () => {},
     showLookupWindow: () => { shownFocused += 1; lookupWin.show(); lookupWin.focus(); },
     console,
   };
@@ -185,6 +190,149 @@ const root = path.join(__dirname, "..");
   assert.strictEqual(sandbox.lookupOpenInInteract, false, "an explicitly closed lookup window stays closed");
   assert.strictEqual(shownFocused, 1, "an explicitly closed lookup window does not auto-restore");
   console.log("main.js: lookup open/restore/close lifecycle (issue #22): ok");
+}
+
+// --- 2b. profile viewer window open/restore/close lifecycle (issue #29) -----
+{
+  const mainSrc = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
+  const start = mainSrc.indexOf("function applyAuxiliaryVisibility(visible) {");
+  const end = mainSrc.indexOf("function syncAuxiliaryWindows() {");
+  assert.ok(start > 0 && end > start, "applyAuxiliaryVisibility must be found in main.js");
+  const block = mainSrc.slice(start, end);
+
+  function fakeWin() {
+    return {
+      shown: 0, hidden: 0, destroyed: false,
+      isDestroyed() { return this.destroyed; },
+      show() { this.shown += 1; },
+      hide() { this.hidden += 1; },
+      isVisible() { return this.shown > this.hidden; },
+      setBounds() {}, getBounds() { return null; }, focus() { this.focused = (this.focused || 0) + 1; },
+      webContents: { send() {} },
+    };
+  }
+  const lookupWin = fakeWin();
+  const profileWin = fakeWin();
+  const auxiliaryWindows = new Map([["lookup", lookupWin], ["profile", profileWin]]);
+  let profileShown = 0;
+  const sandbox = {
+    auxiliaryWindows,
+    lookupWindow: lookupWin,
+    lookupOpenInInteract: true,
+    profileWindow: profileWin,
+    profileOpenInInteract: true,
+    showLookupWindow: () => { lookupWin.show(); lookupWin.focus(); },
+    showProfileWindow: () => { profileShown += 1; profileWin.show(); profileWin.focus && profileWin.focus(); },
+    console,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(block, sandbox);
+  vm.runInContext("this.applyAuxiliaryVisibility = applyAuxiliaryVisibility;", sandbox);
+
+  // Leaving interact mode with the profile window visible remembers it and
+  // hides it (the issue-#22 rule applies to the profile window too). The
+  // window is shown first: the user had it open.
+  profileWin.show();
+  sandbox.applyAuxiliaryVisibility(false);
+  assert.strictEqual(sandbox.profileOpenInInteract, true, "an open profile window is remembered on mode exit");
+  assert.strictEqual(profileWin.hidden, 1, "the profile window hides when interact mode ends");
+
+  // Re-entering interact mode restores it (show + focus), the same rule as
+  // the lookup window. profileWin was visible before the exit (shown 1,
+  // hidden 1) so the restore path shows it again.
+  sandbox.applyAuxiliaryVisibility(true);
+  assert.strictEqual(profileShown, 1, "the profile window is shown on re-entry");
+  assert.strictEqual(profileWin.shown, 2);
+
+  // An explicit Close clears the flag AND hides the window: no auto-restore
+  // next time (the profile:close handler in main.js does both). The hidden
+  // window makes isVisible() false, so the exit path leaves the flag off.
+  sandbox.profileOpenInInteract = false;
+  profileWin.hidden = profileWin.shown;
+  sandbox.applyAuxiliaryVisibility(false);
+  sandbox.applyAuxiliaryVisibility(true);
+  assert.strictEqual(sandbox.profileOpenInInteract, false, "an explicitly closed profile window stays closed");
+  assert.strictEqual(profileShown, 1, "an explicitly closed profile window does not auto-restore");
+  console.log("main.js: profile viewer open/restore/close lifecycle (issue #29): ok");
+}
+
+// --- 2c. profile window creation: focusable from birth, in-overlay ---------
+{
+  const mainSrc = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
+  const start = mainSrc.indexOf("function profileBoundsInsideOverlay() {");
+  const end = mainSrc.indexOf("function pushProfileAccount() {");
+  assert.ok(start > 0 && end > start, "the profile window block must be found in main.js");
+  const block = mainSrc.slice(start, end);
+
+  const created = [];
+  class FakeBrowserWindow {
+    constructor(opts) {
+      this.opts = opts;
+      this.destroyed = false;
+      this.shown = 0;
+      this.loaded = [];
+      this._once = {};
+      this.sent = [];
+      created.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    setMenuBarVisibility() {}
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds || null; }
+    loadFile(file) { this.loaded.push(file); }
+    show() { this.shown += 1; }
+    focus() {}
+    isVisible() { return this.shown > 0; }
+    on(event, cb) { if (event === "closed") this._closed = cb; }
+    get webContents() {
+      return {
+        once: (event, cb) => { this._once[event] = cb; },
+        send: (channel, payload) => { this.sent.push([channel, payload]); },
+      };
+    }
+  }
+  const auxiliaryWindows = new Map();
+  const overlayBounds = { x: 0, y: 0, width: 1920, height: 1080 };
+  const sandbox = {
+    BrowserWindow: FakeBrowserWindow,
+    auxiliaryWindows,
+    overlayWindow: { isDestroyed: () => false, getBounds: () => overlayBounds },
+    hudMode: "interact",
+    profileWindow: null,
+    profileOpenInInteract: false,
+    PROFILE_WINDOW_WIDTH: 520,
+    PROFILE_WINDOW_HEIGHT: 660,
+    path,
+    __dirname: path.join(root, "src", "main"),
+    rendererPath: (file) => path.join(root, "src", "renderer", file),
+    primaryDisplayArea: () => ({ x: 0, y: 0, width: 1280, height: 720 }),
+    auxiliaryWindowVisibility: (mode) => mode === "interact",
+    attachLocalInteractShortcut: () => {},
+    pushProfileAccount: () => {},
+    console,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(block, sandbox);
+  vm.runInContext("this.createProfileWindow = createProfileWindow; this.profileBoundsInsideOverlay = profileBoundsInsideOverlay; this.showProfileWindow = showProfileWindow;", sandbox);
+
+  const win = sandbox.createProfileWindow();
+  assert.ok(win instanceof FakeBrowserWindow);
+  assert.strictEqual(win.opts.focusable, true, "the profile window must be created focusable:true from birth (issue #29)");
+  assert.strictEqual(win.opts.frame, false, "the profile window must be frameless");
+  assert.strictEqual(win.opts.skipTaskbar, true, "the profile window must skip the taskbar");
+  assert.strictEqual(auxiliaryWindows.get("profile"), win, "the profile window must be registered as an auxiliary window");
+  assert.ok(win.loaded[0].endsWith(path.join("src", "renderer", "profile.html")), "the window must load profile.html");
+  assert.ok(win.opts.webPreferences.preload.endsWith(path.join("preload", "profile-preload.js")), "the window must load the narrow profile preload");
+  const bounds = sandbox.profileBoundsInsideOverlay();
+  assert.ok(bounds.x >= overlayBounds.x && bounds.y >= overlayBounds.y, "the window must be inside the overlay bounds");
+  assert.ok(bounds.x + bounds.width <= overlayBounds.x + overlayBounds.width, "the window must fit horizontally");
+  assert.ok(bounds.y + bounds.height <= overlayBounds.y + overlayBounds.height, "the window must fit vertically");
+  assert.strictEqual(sandbox.createProfileWindow(), win, "the profile window is created once and reused");
+  sandbox.showProfileWindow();
+  assert.strictEqual(win.shown, 1, "showProfileWindow shows the window");
+  console.log("main.js: focusable floating profile window (issue #29): ok");
 }
 
 // --- 3. the overlay window stays focusable:false -----------------------------
