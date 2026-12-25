@@ -2153,6 +2153,8 @@ ipcMain.handle("widget-field-catalog", () => ({
 // The control window edits the saved lists through this surface; the rows
 // are built in the main process from the contacts book and pushed to the
 // overlay over hud:contact-lists. The renderer never does network.
+// Keep these four handlers registered: the settings preload invokes
+// contact-lists:get / :book / :catalog / :set for the list editor.
 
 ipcMain.handle("contact-lists:get", () => contactListsPayload());
 
