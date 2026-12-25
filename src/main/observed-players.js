@@ -173,9 +173,16 @@ function createObservedPlayersBook(opts) {
     return (now - seen) <= mins * 60 * 1000;
   }
 
-  function buildTabbedPayload(listsBook, contactListsMod, nowMs) {
+  function buildTabbedPayload(listsBook, contactListsMod, nowMs, signedInArg) {
     const explicitNow = Number.isFinite(Number(nowMs));
     const now = explicitNow ? Number(nowMs) : Date.now();
+    // v0.1.6 (issue #28): the signed-in state decides whether private
+    // intel lists can show a "needs sign-in" note. The 4th argument wins;
+    // a book-level flag stays as the fallback. The credential itself is
+    // never carried in the payload.
+    const signedIn = typeof signedInArg === "boolean"
+      ? signedInArg
+      : !(listsBook && listsBook.signedIn === false);
     const rows = allRows();
     const savedLists = listsBook && Array.isArray(listsBook.lists) ? listsBook.lists : [];
     const defaultFallOff = Number(listsBook && listsBook.defaultFallOffMinutes) || 10;
@@ -206,7 +213,6 @@ function createObservedPlayersBook(opts) {
         const grouped = groupBy && typeof contactListsMod.groupRows === "function"
           ? contactListsMod.groupRows(matched, groupBy)
           : null;
-        const signedIn = !(listsBook && listsBook.signedIn === false);
         const needsSignIn = !signedIn && typeof contactListsMod.listUsesPrivate === "function"
           && contactListsMod.listUsesPrivate(list);
         tabs.push({
