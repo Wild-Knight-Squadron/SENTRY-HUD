@@ -500,6 +500,14 @@
     head.textContent = String(v.name == null ? v.id : v.name);
     container.appendChild(head);
     appendExpandToggle(v, container);
+    // v0.1.6 (issue #28 part 3): a list whose rules or grouping use private
+    // intel fields shows a short "needs sign-in" note (signed out only).
+    if (v.needsSignIn === true) {
+      const signIn = document.createElement("p");
+      signIn.className = "overlay-lists-note overlay-lists-signin-note";
+      signIn.textContent = "Needs sign-in to show private intel fields";
+      container.appendChild(signIn);
+    }
     if (v.repUnavailable) {
       const note = document.createElement("p");
       note.className = "overlay-lists-note";
@@ -507,7 +515,9 @@
       container.appendChild(note);
     }
     const viewExpanded = v.expanded === true && mode === "interact";
-    if (viewExpanded && listTable) {
+    const groups = Array.isArray(v.groups) ? v.groups : [];
+    const hasGroups = Boolean(v.groupBy) && groups.length > 0;
+    if (viewExpanded && listTable && !hasGroups) {
       buildTableContent(v, container);
       const tcount = document.createElement("p");
       tcount.className = "overlay-lists-count";
@@ -516,10 +526,55 @@
       container.appendChild(tcount);
       return;
     }
+    // v0.1.6 (issue #28 part 3): a grouped list renders one header per
+    // group (value + count; "No value" last). Without a grouping the flat
+    // row list renders exactly as before. A list expanded into the table
+    // (issue #27) never carries grouping rows; when one somehow does, the
+    // compact grouped rendering is the safe fallback.
+    if (hasGroups) {
+      for (const g of groups) {
+        if (!g || typeof g !== "object") continue;
+        const ghead = document.createElement("div");
+        ghead.className = "overlay-lists-group-head";
+        const gtitle = document.createElement("span");
+        gtitle.className = "overlay-lists-group-title";
+        gtitle.textContent = String(g.label == null || g.label === "" ? "No value" : g.label);
+        ghead.appendChild(gtitle);
+        const gcount = document.createElement("span");
+        gcount.className = "overlay-lists-group-count";
+        gcount.textContent = String(Number(g.count) || 0);
+        ghead.appendChild(gcount);
+        container.appendChild(ghead);
+        appendListRows(g && Array.isArray(g.rows) ? g.rows : [], fieldsOf(v), container);
+      }
+    } else if (v.repUnavailable) {
+      // The pre-#28 rule: an unavailable reputation state replaces the
+      // empty-row state instead of adding a "No matching players yet" line.
+      const ul = document.createElement("ul");
+      ul.className = "overlay-lists-rows";
+      container.appendChild(ul);
+    } else {
+      appendListRows(Array.isArray(v.rows) ? v.rows : [], fieldsOf(v), container, true);
+    }
+    const count = document.createElement("p");
+    count.className = "overlay-lists-count";
+    const total = Number(v.total);
+    count.textContent = Number.isFinite(total) ? String(total) + " player" + (total === 1 ? "" : "s") : "";
+    container.appendChild(count);
+  }
+
+  function fieldsOf(v) {
+    return Array.isArray(v && v.fields) ? v.fields : [];
+  }
+
+  // One <li> per matched player: handle + the picked field details. Used by
+  // both the flat and the grouped renderings so a row always looks the same.
+  // showEmpty keeps the pre-#28 rule: the empty state only renders when the
+  // caller asks for it (the repUnavailable state replaces it on the flat
+  // path; grouped groups always render their own rows).
+  function appendListRows(rows, fields, container, showEmpty) {
     const ul = document.createElement("ul");
     ul.className = "overlay-lists-rows";
-    const fields = Array.isArray(v.fields) ? v.fields : [];
-    const rows = Array.isArray(v.rows) ? v.rows : [];
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;
       const li = document.createElement("li");
@@ -557,23 +612,18 @@
       if (detail.length) {
         const meta = document.createElement("span");
         meta.className = "overlay-lists-meta";
-        meta.textContent = detail.join(" · ");
+        meta.textContent = detail.join(" \u00b7 ");
         li.appendChild(meta);
       }
       ul.appendChild(li);
     }
-    if (!rows.length && !v.repUnavailable) {
+    if (showEmpty && !ul.children.length) {
       const li = document.createElement("li");
       li.className = "overlay-lists-empty";
       li.textContent = "No matching players yet.";
       ul.appendChild(li);
     }
     container.appendChild(ul);
-    const count = document.createElement("p");
-    count.className = "overlay-lists-count";
-    const total = Number(v.total);
-    count.textContent = Number.isFinite(total) ? String(total) + " player" + (total === 1 ? "" : "s") : "";
-    container.appendChild(count);
   }
 
   function renderContactLists() {
