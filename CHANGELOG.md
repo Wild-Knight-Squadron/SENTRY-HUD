@@ -54,9 +54,9 @@ the version numbers follow the SENTRY Overlay release line.
   desktop capture stays impossible.
 - **Filtered contact list Remove button.** Clicking Remove on a filter row now removes that row. The button previously had no effect.
 - **Name reader missed readable nameplates.** The reader now reads each
-  nameplate separately, so player handles such as RADIOACTIVE_RAT and
-  DIRTYXWOLF are read. (Names printed on ships, such as capital ship names,
-  are not player handles.)
+  nameplate separately, so visible player handles on nameplates are read.
+  (Names printed on ships, such as capital ship names, are not player
+  handles.)
 - **Filtered lists missing on the overlay at startup.** The overlay is now
   sent the contact lists when it finishes loading.
 - **Control window slow to react to clicks.** Name reading moved off the
