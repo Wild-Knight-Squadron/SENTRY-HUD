@@ -107,3 +107,15 @@ the version numbers follow the SENTRY Overlay release line.
   HUD-8; earlier steps carried only the README.
 - Windows packaging and the real in-game overlay are verified by
   NAVCOM-Manager, not in this repository's unit tests.
+
+## [0.1.5-dev] - 2026-12-25
+
+### Fixed
+
+- **Screen-share dialog on Linux Wayland.** The screen-share prompt now
+  opens when SENTRY HUD starts and when you turn the name reader on, so
+  the name reader can capture the Star Citizen window.
+- **Citizen and org lookup typing on Wayland.** Lookups now always open
+  in their own small floating window that can take keyboard focus, so
+  typing works in interact mode on KDE Plasma Wayland. The old in-overlay
+  lookup panel was removed.
