@@ -53,8 +53,34 @@
     return catalog.props.find((p) => p && p.f === id) || null;
   }
 
+  // v0.1.6 (issue #28 part 2): the rule field menu source. A catalog with
+  // `fields` (every canonical catalog key with its group and type-derived
+  // operators) is preferred; a legacy props-only catalog keeps working.
+  function fieldMenu() {
+    return Array.isArray(catalog.fields) && catalog.fields.length ? catalog.fields : catalog.props;
+  }
+
+  function fieldEntry(id) {
+    const fields = fieldMenu();
+    return fields.find((p) => p && p.f === id) || null;
+  }
+
+  // Catalog groups in menu order (group key -> label).
+  function fieldGroups() {
+    const order = [];
+    const labels = new Map();
+    for (const f of fieldMenu()) {
+      if (!f || typeof f.group !== "string" || !f.group) continue;
+      if (!labels.has(f.group)) {
+        labels.set(f.group, typeof f.groupLabel === "string" && f.groupLabel ? f.groupLabel : f.group);
+        order.push(f.group);
+      }
+    }
+    return order.map((g) => ({ group: g, label: labels.get(g) }));
+  }
+
   function labelForProp(id) {
-    const p = propById(id);
+    const p = fieldEntry(id);
     return p ? p.label : id;
   }
 
@@ -108,6 +134,7 @@
       dir: "asc",
       crossView: { mode: "off", target: "" },
       fallOffMinutes: Number(book.defaultFallOffMinutes) || 10,
+      groupBy: "",
     };
   }
 
@@ -138,20 +165,51 @@
 
     const fieldSel = document.createElement("select");
     fieldSel.className = "cl-field";
-    for (const p of catalog.props) {
-      const opt = document.createElement("option");
-      opt.value = p.f;
-      opt.textContent = p.label;
-      fieldSel.appendChild(opt);
+    // v0.1.6 (issue #28 part 2): group the field menu by catalog group
+    // (optgroups with the catalog group labels) when the catalog serves
+    // groups; a legacy props-only catalog stays a flat menu.
+    const grouped = fieldMenu().some((f) => f && typeof f.group === "string" && f.group);
+    if (grouped) {
+      let currentOg = null;
+      for (const p of fieldMenu()) {
+        if (!p) continue;
+        const g = typeof p.group === "string" && p.group ? p.group : "";
+        if (!g) {
+          const opt = document.createElement("option");
+          opt.value = p.f;
+          opt.textContent = p.label;
+          fieldSel.appendChild(opt);
+          continue;
+        }
+        if (!currentOg || currentOg.dataset.group !== g) {
+          currentOg = document.createElement("optgroup");
+          currentOg.label = typeof p.groupLabel === "string" && p.groupLabel
+            ? p.groupLabel
+            : g;
+          currentOg.dataset.group = g;
+          fieldSel.appendChild(currentOg);
+        }
+        const opt = document.createElement("option");
+        opt.value = p.f;
+        opt.textContent = p.label;
+        currentOg.appendChild(opt);
+      }
+    } else {
+      for (const p of fieldMenu()) {
+        const opt = document.createElement("option");
+        opt.value = p.f;
+        opt.textContent = p.label;
+        fieldSel.appendChild(opt);
+      }
     }
     fieldSel.value = rule.f;
     fieldSel.addEventListener("change", () => {
       rule.f = fieldSel.value;
       // Reset the operator + value to the new field's first operator.
-      const p = propById(rule.f);
+      const p = fieldEntry(rule.f);
       if (p && p.ops.length) {
         rule.op = p.ops[0].op;
-        rule.value = p.op === "num" ? "50" : "";
+        rule.value = p.kind === "num" ? "50" : p.kind === "bool" ? "true" : "";
       }
       onChange();
       render();
@@ -160,7 +218,7 @@
 
     const opSel = document.createElement("select");
     opSel.className = "cl-op";
-    const p = propById(rule.f);
+    const p = fieldEntry(rule.f);
     const ops = p && Array.isArray(p.ops) ? p.ops : [];
     for (const o of ops) {
       const opt = document.createElement("option");
@@ -174,12 +232,29 @@
 
     const needsValue = !["known", "unknown"].includes(rule.op);
     if (needsValue) {
-      const val = document.createElement("input");
-      val.type = "text";
-      val.className = "cl-value";
-      val.value = String(rule.value == null ? "" : rule.value);
-      val.addEventListener("input", () => { rule.value = val.value; onChange(); });
-      wrap.appendChild(val);
+      // v0.1.6 (issue #28 part 2): the value control follows the field
+      // type - bool fields get a Yes/No select, every other type a text
+      // input (num values stay plain text inputs the rule validates).
+      if (p && p.kind === "bool") {
+        const val = document.createElement("select");
+        val.className = "cl-value";
+        for (const [v, label] of [["true", "Yes"], ["false", "No"]]) {
+          const opt = document.createElement("option");
+          opt.value = v;
+          opt.textContent = label;
+          val.appendChild(opt);
+        }
+        val.value = String(rule.value == null ? "true" : rule.value);
+        val.addEventListener("change", () => { rule.value = val.value; onChange(); });
+        wrap.appendChild(val);
+      } else {
+        const val = document.createElement("input");
+        val.type = "text";
+        val.className = "cl-value";
+        val.value = String(rule.value == null ? "" : rule.value);
+        val.addEventListener("input", () => { rule.value = val.value; onChange(); });
+        wrap.appendChild(val);
+      }
     }
 
     const del = document.createElement("button");
@@ -220,17 +295,17 @@
     }
 
     if (depth < 4) {
-      const addRule = document.createElement("button");
-      addRule.type = "button";
-      addRule.className = "cl-add-rule";
-      addRule.textContent = "Add rule";
-      addRule.addEventListener("click", () => {
-        const p = catalog.props[0];
-        const f = p ? p.f : "handle";
-        const op = p && p.ops.length ? p.ops[0].op : "contains";
-        group.items.push({ f, op, value: f === "rep" ? "50" : "" });
-        render();
-      });
+        const addRule = document.createElement("button");
+        addRule.type = "button";
+        addRule.className = "cl-add-rule";
+        addRule.textContent = "Add rule";
+        addRule.addEventListener("click", () => {
+          const p = fieldMenu()[0];
+          const f = p ? p.f : "handle";
+          const op = p && p.ops.length ? p.ops[0].op : "contains";
+          group.items.push({ f, op, value: p && p.kind === "num" ? "50" : p && p.kind === "bool" ? "true" : "" });
+          render();
+        });
       wrap.appendChild(addRule);
     }
     return wrap;
@@ -339,6 +414,60 @@
       (mins) => { list.fallOffMinutes = mins; }
     ));
     wrap.appendChild(fallOffRow);
+
+    // v0.1.6 (issue #28 part 2): optional per-list grouping. The selector
+    // offers none plus every catalog key; the choice is saved with the
+    // book and drives the grouped Observed Players tab.
+    const groupByRow = document.createElement("div");
+    groupByRow.className = "cl-row";
+    const groupByLabelEl = document.createElement("span");
+    groupByLabelEl.className = "cl-label";
+    groupByLabelEl.textContent = "Group by";
+    groupByRow.appendChild(groupByLabelEl);
+    const groupBySel = document.createElement("select");
+    groupBySel.className = "cl-groupby";
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = "None";
+    groupBySel.appendChild(noneOpt);
+    const grouped = Array.isArray(catalog.fields) && catalog.fields.length > 0;
+    if (grouped) {
+      let currentOg = null;
+      for (const p of catalog.fields) {
+        if (!p) continue;
+        const g = typeof p.group === "string" && p.group ? p.group : "";
+        if (g) {
+          if (!currentOg || currentOg.dataset.group !== g) {
+            currentOg = document.createElement("optgroup");
+            currentOg.label = typeof p.groupLabel === "string" && p.groupLabel
+              ? p.groupLabel
+              : g;
+            currentOg.dataset.group = g;
+            groupBySel.appendChild(currentOg);
+          }
+        } else {
+          currentOg = null;
+        }
+        const opt = document.createElement("option");
+        opt.value = p.f;
+        opt.textContent = p.label;
+        (currentOg || groupBySel).appendChild(opt);
+      }
+    } else {
+      // Legacy props-only catalog: the legacy row fields stay groupable.
+      for (const p of catalog.props) {
+        const opt = document.createElement("option");
+        opt.value = p.f;
+        opt.textContent = p.label;
+        groupBySel.appendChild(opt);
+      }
+    }
+    groupBySel.value = typeof list.groupBy === "string" ? list.groupBy : "";
+    groupBySel.addEventListener("change", () => {
+      list.groupBy = groupBySel.value;
+    });
+    groupByRow.appendChild(groupBySel);
+    wrap.appendChild(groupByRow);
 
     // Filters
     const fHead = document.createElement("h3");
