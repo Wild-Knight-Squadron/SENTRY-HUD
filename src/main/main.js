@@ -2547,11 +2547,10 @@ ipcMain.handle("contact-lists:catalog", () => ({
   catalog: fieldCatalog.allEntries().map((e) => ({
     key: e.key, label: e.label, group: e.group, type: e.type, auth: e.auth,
   })),
-  // v0.1.6 (issue #28 part 2): the rule-editor field menu - every catalog
-  // key with its group, group label, kind and type-derived operators, so
-  // the editor can group the menu by catalog group and pick operators per
-  // field type without hard-coding anything.
-  fields: contactLists.filterFieldCatalog(),
+  // (issue #40): the fields key is declared exactly once, above. A second
+  // identical fields: entry used to sit here and silently override the
+  // first; the dedupe guard in scripts/test_hud40_dedupe_catalog_fields.js
+  // fails if a duplicate key ever returns.
 }));
 
 // Replace the whole book (one list at a time is the caller's job; the
