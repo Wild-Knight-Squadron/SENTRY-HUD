@@ -123,6 +123,11 @@ function isNearHandle(a, b) {
   return true;
 }
 
+// Issue #30: cap unchanged-frame backoff while any plate is still unconfirmed
+// so a steady nameplate confirms in < 5s instead of waiting through 2s/4s/8s/10s.
+const UNCONFIRMED_BACKOFF_CAP_MS = 1500;
+const UNCONFIRMED_STALE_MS = 10000;
+
 function createReaderSupervisor(deps) {
   const d = deps && typeof deps === "object" ? deps : {};
   const confirm = d.confirm;
@@ -131,6 +136,7 @@ function createReaderSupervisor(deps) {
   const holdMs = Number.isFinite(Number(d.holdMs)) && Number(d.holdMs) >= 0
     ? Number(d.holdMs)
     : DEFAULT_HOLD_MS;
+  const isKnownCitizen = typeof d.isKnownCitizen === "function" ? d.isKnownCitizen : null;
   let lastFingerprint = "";
   let unchangedRounds = 0;
   let states = null;
@@ -154,6 +160,16 @@ function createReaderSupervisor(deps) {
     }));
   }
 
+  function countUnconfirmed(nowMs) {
+    if (!states || typeof states.values !== "function") return 0;
+    let count = 0;
+    for (const plate of states.values()) {
+      if (!plate || plate.status !== "unconfirmed") continue;
+      if (nowMs - (plate.lastReadMs || 0) <= UNCONFIRMED_STALE_MS) count += 1;
+    }
+    return count;
+  }
+
   function reset() {
     lastFingerprint = "";
     unchangedRounds = 0;
@@ -164,21 +180,25 @@ function createReaderSupervisor(deps) {
 
   // One capture round result. frameBytes: raw RGB24 | null (no frame).
   // reply: detect_and_read reply | null. frame: { width, height }.
-  // Returns { delayMs, tags, stats } where tags are confirmed/held overlay tags.
+  // Returns { delayMs, tags, stats, debug } where tags are confirmed/held
+  // overlay tags.
   function round(frameBytes, reply, frame) {
     const nowMs = d.now ? d.now() : Date.now();
     const frameW = frame && Number.isFinite(frame.width) ? frame.width : 0;
     const frameH = frame && Number.isFinite(frame.height) ? frame.height : 0;
     if (!frameBytes || !frameW || !frameH) {
       unchangedRounds += 1;
+      const delayMs = backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000;
       return {
-        delayMs: backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000,
+        delayMs,
         tags: [],
         stats: { confirmedRead: 0, heldCount: 0, sentCount: 0 },
+        debug: { frameW, frameH, unchanged: true, delayMs, candidateCount: 0, readNamesCount: 0, unconfirmedCount: countUnconfirmed(nowMs), confirmedCount: 0 },
       };
     }
     const fp = frameFingerprint(frameBytes, frameW, frameH);
-    if (fp === lastFingerprint) {
+    const unchanged = fp === lastFingerprint;
+    if (unchanged) {
       unchangedRounds += 1;
     } else {
       unchangedRounds = 0;
@@ -189,15 +209,32 @@ function createReaderSupervisor(deps) {
     // keep them in the overlay output instead of blinking them off.
     if (unchangedRounds > 0) {
       for (const entry of heldPlates.values()) entry.lastSeenMs = nowMs;
+    }
+
+    const hadUnconfirmed = countUnconfirmed(nowMs) > 0;
+    const hasFreshReply = Boolean(reply && reply.type === "result" && confirm && typeof confirm.confirmFromTags === "function");
+
+    // Issue #30: when the picture is unchanged AND no plates are waiting to
+    // confirm (or no fresh reply was supplied), skip confirmation and keep
+    // already-confirmed names (#17 retention). When plates ARE still
+    // unconfirmed and a fresh reply arrived, keep feeding confirmation so a
+    // steady nameplate confirms within a few seconds.
+    if (unchanged && (!hadUnconfirmed || !hasFreshReply)) {
+      const rawDelay = backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000;
+      const delayMs = hadUnconfirmed ? Math.min(rawDelay, UNCONFIRMED_BACKOFF_CAP_MS) : rawDelay;
       return {
-        delayMs: backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000,
+        delayMs,
         tags: confirmed.slice(),
         stats: { confirmedRead: 0, heldCount: confirmed.length, sentCount: confirmed.length },
+        debug: { frameW, frameH, unchanged: true, delayMs, candidateCount: 0, readNamesCount: 0, unconfirmedCount: countUnconfirmed(nowMs), confirmedCount: confirmed.length },
       };
     }
     let confirmedRead = 0;
-    if (reply && reply.type === "result" && confirm && typeof confirm.confirmFromTags === "function") {
+    let candidateCount = 0;
+    let readNamesCount = 0;
+    if (hasFreshReply) {
       const items = Array.isArray(reply.items) ? reply.items : [];
+      candidateCount = items.length;
       const ocrTags = items
         .filter((it) => it && typeof it === "object")
         .map((it) => ({
@@ -209,7 +246,37 @@ function createReaderSupervisor(deps) {
           frameMs: nowMs,
         }))
         .filter((t) => t.handle && !isContactCode(t.handle) && Number.isFinite(t.x) && Number.isFinite(t.y));
+      readNamesCount = ocrTags.length;
       const results = confirm.confirmFromTags(ocrTags, states, policy, nowMs);
+      // Issue #30: position-grouped single-character flicker consensus across
+      // sibling unconfirmed plates at the same screen location.
+      if (typeof confirm.confirmNearMatchConsensus === "function") {
+        const promoted = confirm.confirmNearMatchConsensus(states, policy);
+        for (const p of promoted) results.push(p);
+      }
+
+      // Issue #30: optional fast confirmation when a cached SENTRY-API record
+      // already validates the exact handle (stored-data-only, zero extra HTTP).
+      if (isKnownCitizen && states && typeof states.values === "function") {
+        for (const r of results) {
+          if (!r || r.event !== "none" || !r.tag || !r.tag.handle) continue;
+          try {
+            if (isKnownCitizen(r.tag.handle) === true) {
+              const handleLower = r.tag.handle.toLowerCase();
+              for (const plate of states.values()) {
+                if (plate && plate.handle === handleLower && plate.status === "unconfirmed") {
+                  plate.status = "confirmed";
+                  plate.name = r.tag.handle;
+                  r.event = "confirmed";
+                  r.output = confirm.plateOutput(plate, r.tag, null);
+                  break;
+                }
+              }
+            }
+          } catch { /* never let optional cache check break a round */ }
+        }
+      }
+
       const keepName = (r) => r && (r.event === "confirmed" || r.event === "confirmed-seen") && r.output && r.output.name;
       const seenIds = new Set();
       for (const r of results) {
@@ -251,10 +318,14 @@ function createReaderSupervisor(deps) {
     }
     rebuildConfirmed();
     const heldCount = Math.max(0, confirmed.length - confirmedRead);
+    const unconfirmedCount = countUnconfirmed(nowMs);
+    const rawDelay = backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000;
+    const delayMs = unconfirmedCount > 0 ? Math.min(rawDelay, UNCONFIRMED_BACKOFF_CAP_MS) : rawDelay;
     return {
-      delayMs: backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000,
+      delayMs,
       tags: confirmed.slice(),
       stats: { confirmedRead, heldCount, sentCount: confirmed.length },
+      debug: { frameW, frameH, unchanged, delayMs, candidateCount, readNamesCount, unconfirmedCount, confirmedCount: confirmed.length },
     };
   }
 
@@ -263,6 +334,7 @@ function createReaderSupervisor(deps) {
     reset,
     get confirmedNames() { return confirmed.slice(); },
     get unchangedRounds() { return unchangedRounds; },
+    get hasUnconfirmedPlates() { return countUnconfirmed(d.now ? d.now() : Date.now()) > 0; },
   };
 }
 
@@ -270,6 +342,8 @@ module.exports = {
   DEFAULT_HOLD_MS,
   POSITION_MATCH_RADIUS,
   isNearHandle,
+  UNCONFIRMED_BACKOFF_CAP_MS,
+  UNCONFIRMED_STALE_MS,
   frameFingerprint,
   replyToOverlayTags,
   createReaderSupervisor,
