@@ -68,6 +68,19 @@ const orgLookupModule = require("./org-lookup");
 const publicSearchModule = require("./public-search");
 const pkg = require("../../package.json");
 const hudTray = require("./tray");
+// v0.1.6 foundation (issue #25): the shared field catalog, the field
+// hydration pass, the avatar image cache and the signed-in-only intel
+// client. All pure modules; the clients are singletons below.
+const fieldCatalog = require("../shared/field-catalog.js");
+const listTable = require("../shared/list-table.js");
+const fieldHydration = require("./field-hydration");
+const avatarCacheModule = require("./avatar-cache");
+const intelClientModule = require("./intel-client");
+// v0.1.6 (issue #29): the in-overlay SENTRY profile viewer. profile-viewer
+// is the pure shared module (click-vs-drag, history, shaping); profile-loader
+// loads one full citizen/org profile through the paced, cached clients.
+const profileViewerShared = require("../shared/profile-viewer.js");
+const profileLoaderModule = require("./profile-loader");
 
 // SENTRY-HUD-Source#21: window capture on Wayland goes through
 // xdg-desktop-portal + PipeWire. Without this Chromium feature switch
@@ -488,11 +501,23 @@ function applyAuxiliaryVisibility(visible) {
         showLookupWindow();
         continue;
       }
+      // Issue #29: the profile viewer window follows the same rule (an
+      // explicit Close clears profileOpenInInteract).
+      if (key === "profile" && !profileOpenInInteract) continue;
+      if (key === "profile") {
+        showProfileWindow();
+        continue;
+      }
       win.show();
     } else {
       if (key === "lookup") {
         if (lookupWindow && !lookupWindow.isDestroyed() && lookupWindow.isVisible()) {
           lookupOpenInInteract = true;
+        }
+      }
+      if (key === "profile") {
+        if (profileWindow && !profileWindow.isDestroyed() && profileWindow.isVisible()) {
+          profileOpenInInteract = true;
         }
       }
       win.hide();
@@ -845,6 +870,8 @@ function startFollowing() {
 let widgetSettings = contactsSettings.fromSettings(null);
 // HUD-8: the filtered contact lists book (saved lists + the selected list).
 let listsBook = contactLists.fromSettings(null);
+// v0.1.6 (issue #27): Observed Players table columns in the control window.
+let observedTableSettings = listTable.normalizeObservedTable(null);
 let settingsStore = null;
 // HUD-4 correction: the widget positions the player arranged in interact
 // mode (dragged contacts widgets). Persisted through the settings store;
@@ -861,6 +888,7 @@ function initSettingsStore() {
     widgetSettings = contactsSettings.fromSettings(loaded);
     widgetPositionBook = widgetPositions.fromSettings(loaded);
     listsBook = contactLists.fromSettings(loaded);
+    observedTableSettings = settingsStore.loadObservedTable();
     // HUD-13: restore the persisted keep-visible choice (it used to be
     // in-memory only and came back unchecked every launch).
     keepOverlayVisible = overlayVisibility.normalizeKeepOverlayVisible(loaded[overlayVisibility.KEEP_VISIBLE_KEY]);
@@ -902,6 +930,8 @@ function widgetSettingsPayload() {
     layout: widgetSettings.layout,
     anchor: widgetSettings.anchor,
     gapPx: widgetSettings.gapPx,
+    showPlayerAvatar: widgetSettings.showPlayerAvatar === true,
+    showMainOrgAvatar: widgetSettings.showMainOrgAvatar === true,
     // HUD-4 correction: the arranged positions ride with the settings so
     // the overlay renderer can re-apply them on every repaint.
     positions: { ...widgetPositionBook },
@@ -937,13 +967,17 @@ let contactRowsState = "idle"; // idle | ready | building | error
 let contactRowsTimer = null;
 const LIST_PUSH_CAP = 24;
 
-// Does any saved list use a reputation field? Only then are the public
-// reputation views fetched (the basic lists never depend on reputation).
+// Does any saved list use a public reputation field (its rules only, not
+// its grouping)? Only then are the public reputation views fetched (the
+// basic lists never depend on reputation). v0.1.6 (issue #28): catalog
+// keys count too - repScore, conductTags/playstyleTags and the org
+// reputation keys all resolve through the shared contact-lists helper, so
+// legacy ids and catalog keys behave the same here.
 function listsNeedReputation(lists) {
   const needs = (g) => {
     if (!g || typeof g !== "object") return false;
     if (Array.isArray(g.items)) return g.items.some(needs);
-    return g.f === "rep" || g.f === "conduct" || g.f === "playstyle";
+    return typeof g.f === "string" && contactLists.listUsesReputationField({ filters: g });
   };
   return (Array.isArray(lists) ? lists : []).some((v) => v && needs(v.filters));
 }
@@ -1019,14 +1053,50 @@ function mergedRowsForList(list, nowMs) {
         conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
         playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
         repAvailable: Boolean(r.repAvailable),
+        // v0.1.6 (issue #28): carry the hydrated catalog fields map so
+        // catalog-key filter rules and grouping work on observed rows too.
+        fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
       });
+    } else {
+      // A saved contact row already in the map may lack hydration; adopt
+      // the observed row's fields map when it has one (additive only).
+      const existing = byId.get(key);
+      if (existing && !existing.fields && r.fields && typeof r.fields === "object") {
+        existing.fields = { ...r.fields };
+      }
     }
   }
-  return Array.from(byId.values());
+  // v0.1.6 (issue #27/#28): every row carries its hydrated catalog map.
+  return Array.from(byId.values()).map((r) => {
+    const f = fieldsForRow(r);
+    return f ? { ...r, fields: f } : r;
+  });
+}
+
+// v0.1.6 (issue #27/#28): last hydrated catalog map per player handle
+// (lowercase). Filled by the hydration pass for overlay tags and by the
+// list-row hydration for saved contacts / observed players that are not
+// on screen as tags. Local only; never sent anywhere.
+const hydratedFieldsByHandle = new Map();
+
+function handleKeyOf(row) {
+  return String((row && (row.handle || row.name)) || "").trim().toLowerCase();
+}
+
+function fieldsForRow(row) {
+  if (row && row.fields && typeof row.fields === "object") return row.fields;
+  const hit = hydratedFieldsByHandle.get(handleKeyOf(row));
+  return hit && typeof hit === "object" ? hit : null;
 }
 
 function contactListsPayload() {
   const now = Date.now();
+  // v0.1.6 (issue #28 part 3): the signed-in state is read here (the same
+  // module-scope helper pushObservedPlayersToControl uses) so the overlay
+  // lists payload can flag private-intel lists with needsSignIn.
+  const signedInForLists = typeof authAccountPayload === "function"
+    ? Boolean(authAccountPayload().signedIn)
+    : false;
   const out = [];
   const seen = new Set();
   let anyRep = contactRows.some((r) => r.repAvailable);
@@ -1040,15 +1110,41 @@ function contactListsPayload() {
     const lists = contactLists.withRowLists(listsBook.lists, pool);
     const repUnavailable = !anyRep && listsNeedReputation([v]);
     const selectedRows = contactLists.selectIn(v, pool, lists);
-    const rows = selectedRows.slice(0, Math.min(LIST_PUSH_CAP, v.limit || 8))
-      .map((r) => ({
-        id: r.id,
-        name: r.handle,
-        org: r.org,
-        rep: r.rep,
-        conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
-        playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
-      }));
+    // v0.1.6 (issue #27): an expanded table may show more rows (up to
+    // tableLimit, capped by LIST_PUSH_CAP); the compact view keeps v.limit.
+    const expanded = v.expanded === true;
+    const rowCap = expanded
+      ? Math.min(LIST_PUSH_CAP, Number(v.tableLimit) || contactLists.TABLE_LIMIT_DEFAULT)
+      : Math.min(LIST_PUSH_CAP, v.limit || 8);
+    let orderedRows = selectedRows;
+    if (expanded) {
+      orderedRows = listTable.sortRows(selectedRows.map((r) => ({ ...r, name: r.handle })), v.tableSort, v.tableDir);
+    }
+    const rows = orderedRows.slice(0, rowCap)
+      .map((r) => {
+        const row = {
+          id: r.id,
+          name: r.handle,
+          org: r.org,
+          rep: r.rep,
+          conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
+          playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+        };
+        // Hydrated catalog values (issue #25) ride along for table columns.
+        const rf = expanded ? fieldsForRow(r) : null;
+        if (rf) row.fields = { ...rf };
+        return row;
+      });
+    // v0.1.6 (issue #28 part 3): the overlay list widgets render group
+    // headers and the "needs sign-in" note. The payload carries the list's
+    // grouping field, the grouped rows (group value + count; "No value"
+    // last) and needsSignIn (boolean only, never the credential itself).
+    const groupBy = typeof v.groupBy === "string" ? v.groupBy : "";
+    const groups = groupBy && typeof contactLists.groupRows === "function"
+      ? contactLists.groupRows(selectedRows, groupBy)
+      : null;
+    const needsSignIn = !signedInForLists && typeof contactLists.listUsesPrivate === "function"
+      && contactLists.listUsesPrivate(v);
     out.push({
       id: v.id,
       name: v.name,
@@ -1056,8 +1152,19 @@ function contactListsPayload() {
       repUnavailable: Boolean(repUnavailable),
       fallOffMinutes: Number(v.fallOffMinutes) || Number(listsBook.defaultFallOffMinutes) || 10,
       fields: v.fields.slice(),
+      groupBy,
+      groups: Array.isArray(groups) ? groups : null,
+      needsSignIn: Boolean(needsSignIn),
       rows,
       total: selectedRows.length,
+      // v0.1.6 (issue #27): expanded table view state, remembered per list.
+      expanded,
+      tableColumns: Array.isArray(v.tableColumns) ? v.tableColumns.slice() : [],
+      tableSort: typeof v.tableSort === "string" ? v.tableSort : "player.handle",
+      tableDir: v.tableDir === "desc" ? "desc" : "asc",
+      tableLimit: Number(v.tableLimit) || contactLists.TABLE_LIMIT_DEFAULT,
+      tablePlayerAvatar: v.tablePlayerAvatar === true,
+      tableMainOrgAvatar: v.tableMainOrgAvatar === true,
     });
   }
   return {
@@ -1070,9 +1177,28 @@ function contactListsPayload() {
   };
 }
 
+// v0.1.6 (issue #27): the observed payload carries the chosen table columns
+// and avatar toggles so the control window can draw them. v0.1.6 (issue #28):
+// it also carries the signed-in state (passed to the tabbed payload) so tabs
+// whose rules or grouping use private intel fields can show the short
+// "needs sign-in" note; the payload never carries the credential itself.
+function observedPlayersPayload() {
+  const signedIn = typeof authAccountPayload === "function"
+    ? Boolean(authAccountPayload().signedIn)
+    : false;
+  return {
+    ...observedBook.buildTabbedPayload(listsBook, contactLists, undefined, signedIn),
+    observedTable: {
+      columns: observedTableSettings.columns.slice(),
+      playerAvatar: observedTableSettings.playerAvatar === true,
+      mainOrgAvatar: observedTableSettings.mainOrgAvatar === true,
+    },
+  };
+}
+
 function pushObservedPlayersToControl() {
   if (!controlWindow || controlWindow.isDestroyed()) return;
-  controlWindow.webContents.send("hud:observed-players", observedBook.buildTabbedPayload(listsBook, contactLists));
+  controlWindow.webContents.send("hud:observed-players", observedPlayersPayload());
 }
 
 function pushContactListsToOverlay() {
@@ -1085,6 +1211,7 @@ function pushContactListsToOverlay() {
 // Rebuild the rows and push (the one entry point the IPC handlers use).
 async function refreshContactLists() {
   await rebuildContactRows();
+  await hydrateListRows();
   pushContactListsToOverlay();
   return contactListsPayload();
 }
@@ -1108,6 +1235,9 @@ async function enrichTagsForOverlay(tags) {
   // The citizen record is kept per tag so the reputation pass below can
   // rebuild the info lines with the repView attached.
   const records = new Map();
+  // v0.1.6 (issue #25): enrichment rows by id so the hydration pass can
+  // attach the fields map to observed/list rows as well (additive only).
+  const rowsById = new Map();
   for (const tag of base) {
     if (!tag.display) { out.push(tag); continue; }
     let res;
@@ -1142,16 +1272,22 @@ async function enrichTagsForOverlay(tags) {
     || widgetSettings.fields.indexOf("tags") !== -1
     || listsNeedReputation(listsBook.lists);
   if (wantRep) {
-    for (const tag of out) {
-      if (!tag.repHandle) continue;
-      let view = null;
+    const repTargets = out
+      .filter((t) => Boolean(t.repHandle))
+      .map((t) => ({ type: "citizen", id: t.repHandle }));
+    if (repTargets.length > 0) {
+      let views = {};
       try {
-        const res = await reputationReportsClient().publicView("citizen", tag.repHandle);
-        if (res && res.state === "ok" && res.view) view = res.view;
+        const res = await reputationReportsClient().publicViewsBatch(repTargets);
+        if (res && res.views) views = res.views;
       } catch { /* a reputation failure never blocks a tag */ }
-      if (view) {
-        tag.repView = view;
-        tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view);
+      for (const tag of out) {
+        if (!tag.repHandle) continue;
+        const view = views[`citizen/${String(tag.repHandle).trim().toLowerCase()}`] || null;
+        if (view) {
+          tag.repView = view;
+          tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view);
+        }
       }
     }
   }
@@ -1159,11 +1295,311 @@ async function enrichTagsForOverlay(tags) {
     for (const tag of out) {
       const rec = records.get(tag.id) || null;
       const row = rec ? contactLists.rowFromCitizen(tag.repHandle || tag.display, rec, tag.repView || null) : null;
+      if (row) rowsById.set(row.id, row);
       observedBook.updateEnrichment(tag.repHandle || tag.display, row, tag.state);
     }
+  }
+  // v0.1.6 (issue #25): opt-in full field hydration. Only when something
+  // selected (widget fields, list row fields or filter fields) needs a
+  // catalog key beyond the legacy ids does this run, so the default
+  // behavior and request counts stay as today. Extra data is loaded only
+  // where keysNeeded says it is needed; avatars become cached data: URIs
+  // in the main process; private intel only when signed in.
+  await hydrateOverlayTags(out, records, rowsById);
+  if (typeof observedBook !== "undefined" && observedBook) {
+    for (const tag of out) {
+      const hk = String(tag.repHandle || tag.display || "").trim().toLowerCase();
+      const f = hk ? hydratedFieldsByHandle.get(hk) : null;
+      if (f) observedBook.updateEnrichment(tag.repHandle || tag.display, { fields: f });
+    }
+  }
+  await hydrateListRows();
+  if (typeof observedBook !== "undefined" && observedBook) {
     pushObservedPlayersToControl();
   }
   return out;
+}
+
+// Collect every selected/needed catalog key from the widget fields, the
+// saved list row fields and the saved filter rules. Pure: no fetches.
+function selectedFieldKeys() {
+  const ids = contactsSettings.selectionIds(widgetSettings);
+  for (const list of Array.isArray(listsBook.lists) ? listsBook.lists : []) {
+    for (const f of Array.isArray(list.fields) ? list.fields : []) ids.push(String(f));
+    // v0.1.6 (issue #27): an expanded table's columns (and avatars) need
+    // hydration too; a collapsed list shows none of them, so it adds none.
+    if (list.expanded === true) {
+      for (const f of Array.isArray(list.tableColumns) ? list.tableColumns : []) ids.push(String(f));
+      if (typeof list.tableSort === "string") ids.push(list.tableSort);
+      if (list.tablePlayerAvatar === true) ids.push("player.avatar");
+      if (list.tableMainOrgAvatar === true) ids.push("mainOrg.avatar");
+    }
+    const walk = (group) => {
+      if (!group || typeof group !== "object" || !Array.isArray(group.items)) return;
+      for (const item of group.items) {
+        if (item && item.items) { walk(item); continue; }
+        if (item && typeof item.f === "string") ids.push(item.f);
+      }
+    };
+    walk(list.filters);
+    // v0.1.6 (issue #28): the grouping field needs hydration like any
+    // filter field (grouping never changes membership, but the grouped
+    // values come from the same fields map).
+    if (typeof list.groupBy === "string" && list.groupBy) ids.push(list.groupBy);
+  }
+  // v0.1.6 (issue #27): the control window's Observed Players table. The
+  // default columns (Org, Rep, Tags) are already served by the existing
+  // enrichment, so only columns the user added beyond them, and the avatar
+  // toggles, ask for hydration.
+  for (const f of Array.isArray(observedTableSettings.columns) ? observedTableSettings.columns : []) {
+    if (OBSERVED_LEGACY_COLUMNS.indexOf(String(f)) === -1) ids.push(String(f));
+  }
+  if (observedTableSettings.playerAvatar === true) ids.push("player.avatar");
+  if (observedTableSettings.mainOrgAvatar === true) ids.push("mainOrg.avatar");
+  return ids;
+}
+
+const OBSERVED_LEGACY_COLUMNS = ["org", "rep", "tags", "mainOrg", "reputation", "conduct", "playstyle", "handle"];
+
+// v0.1.6 (issue #27/#28): hydrate saved contacts and observed players that
+// are not currently overlay tags, so expanded tables, catalog filters and
+// grouping see the same catalog map as the tags. Uses the same paced,
+// cached clients; private intel only when signed in. Skips players whose
+// cached map was built for the same selection. Never throws.
+let listRowsHydrationSig = "";
+let listRowsHydrationRunning = false;
+async function hydrateListRows() {
+  if (listRowsHydrationRunning) return;
+  try {
+    const ids = selectedFieldKeys();
+    const need = fieldHydration.keysNeeded(ids);
+    const anyNeed = need.player || need.reputation || need.orgDetails || need.orgRep || need.intel || need.avatars;
+    if (!anyNeed) return;
+    const credential = currentApiCredential();
+    const sig = JSON.stringify([ids.slice().sort(), Boolean(credential)]);
+    const handles = new Map();
+    for (const r of Array.isArray(contactRows) ? contactRows : []) {
+      const k = handleKeyOf(r);
+      if (k && !handles.has(k)) handles.set(k, r.handle);
+    }
+    if (typeof observedBook !== "undefined" && observedBook && typeof observedBook.allRows === "function") {
+      for (const r of observedBook.allRows()) {
+        const k = handleKeyOf(r);
+        if (k && !handles.has(k)) handles.set(k, r.handle);
+      }
+    }
+    const todo = [];
+    for (const [k, h] of handles) {
+      if (sig === listRowsHydrationSig && hydratedFieldsByHandle.has(k)) continue;
+      todo.push([k, h]);
+    }
+    if (!todo.length) { listRowsHydrationSig = sig; return; }
+    listRowsHydrationRunning = true;
+    const client = citizenLookupClient();
+    const recs = new Map();
+    for (const [k, h] of todo) {
+      try {
+        const res = await client.lookup(h);
+        if (res && res.state === "ready" && res.record) recs.set(k, res.record);
+      } catch { /* skip this player */ }
+    }
+    let batchedOrgRep = {};
+    if (need.orgRep) {
+      const orgTargets = [];
+      for (const rec of recs.values()) for (const sid of fieldHydration.neededOrgSids(rec)) orgTargets.push({ type: "org", id: sid });
+      if (orgTargets.length) {
+        try {
+          const res = await reputationReportsClient().publicViewsBatch(orgTargets);
+          if (res && res.views) batchedOrgRep = res.views;
+        } catch { /* optional */ }
+      }
+    }
+    for (const [k, rec] of recs) {
+      try {
+        let repView = null;
+        if (need.reputation) {
+          try {
+            const rep = await reputationReportsClient().publicView("citizen", k);
+            if (rep && rep.state === "ok") repView = rep.view;
+          } catch { repView = null; }
+        }
+        const orgDetails = {};
+        if (need.orgDetails) {
+          for (const sid of fieldHydration.neededOrgSids(rec)) {
+            try {
+              const res = await orgLookupClientInstance().lookup(sid);
+              if (res && res.state === "ready" && res.record) orgDetails[sid] = res.record;
+            } catch { /* optional */ }
+          }
+        }
+        const orgRepViews = {};
+        if (need.orgRep) {
+          for (const sid of fieldHydration.neededOrgSids(rec)) {
+            const v = batchedOrgRep["org/" + String(sid).trim().toLowerCase()];
+            if (v) orgRepViews[sid] = v;
+          }
+        }
+        let intel = null;
+        if (need.intel && credential) {
+          intel = { player: null, mainOrg: null, affiliateOrgs: {} };
+          try {
+            const res = await intelClientInstance().target("citizen", k, credential);
+            if (res && res.state === "ok") intel.player = res.intel;
+          } catch { /* unknown private fields */ }
+          const main = fieldHydration.pickMainMembership(rec);
+          for (const m of fieldHydration.visibleMemberships(rec)) {
+            const sid = String((m && (m.organization_sid || m.sid)) || "").trim();
+            if (!sid) continue;
+            try {
+              const res = await intelClientInstance().target("organization", sid, credential);
+              if (res && res.state !== "ok") continue;
+              if (m === main) intel.mainOrg = res.intel;
+              else intel.affiliateOrgs[sid] = res.intel;
+            } catch { /* optional */ }
+          }
+        }
+        const fields = fieldHydration.hydrateFields({ record: rec, repView, orgDetails, orgRepViews, intel });
+        if (need.avatars) {
+          try {
+            if (fields["player.avatar"]) fields["player.avatar"] = await avatarCacheClientInstance().get(fields["player.avatar"]);
+            if (fields["mainOrg.avatar"]) fields["mainOrg.avatar"] = await avatarCacheClientInstance().get(fields["mainOrg.avatar"]);
+          } catch { /* optional */ }
+        }
+        hydratedFieldsByHandle.set(k, fields);
+        if (typeof observedBook !== "undefined" && observedBook) observedBook.updateEnrichment(k, { fields });
+      } catch { /* one player never blocks the rest */ }
+    }
+    listRowsHydrationSig = sig;
+  } catch { /* hydration never breaks the lists */ }
+  finally { listRowsHydrationRunning = false; }
+}
+
+// Attach the flat `fields` map to the ready tags (additive only: existing
+// properties stay). Never throws; a failure leaves the tags untouched.
+async function hydrateOverlayTags(tags, records, rowsById) {
+  try {
+    const ids = selectedFieldKeys();
+    const need = fieldHydration.keysNeeded(ids);
+    const anyNeed = need.player || need.reputation || need.orgDetails || need.orgRep || need.intel || need.avatars;
+    if (!anyNeed) return;
+    const tagList = Array.isArray(tags) ? tags : [];
+    const credential = currentApiCredential();
+    // Batch all needed org public reputation views across all ready tags in
+    // one POST /api/v1/public/reputation/batch request (when >= 2 orgs).
+    let batchedOrgRep = {};
+    if (need.orgRep) {
+      const orgTargets = [];
+      for (const tag of tagList) {
+        const rec = records instanceof Map ? records.get(tag.id) : null;
+        if (!rec || tag.state !== "ready") continue;
+        for (const sid of fieldHydration.neededOrgSids(rec)) {
+          orgTargets.push({ type: "org", id: sid });
+        }
+      }
+      if (orgTargets.length > 0) {
+        try {
+          const res = await reputationReportsClient().publicViewsBatch(orgTargets);
+          if (res && res.views) batchedOrgRep = res.views;
+        } catch { /* a missing org rep never blocks hydration */ }
+      }
+    }
+    for (const tag of tagList) {
+      const rec = records instanceof Map ? records.get(tag.id) : null;
+      if (!rec || tag.state !== "ready") continue;
+      try {
+        // Org details: fetched ONLY when an org-detail key is selected (never
+        // for membership-only keys like mainOrg.sid / mainOrg.rank).
+        const orgDetails = {};
+        if (need.orgDetails) {
+          for (const sid of fieldHydration.neededOrgSids(rec)) {
+            try {
+              const res = await orgLookupClientInstance().lookup(sid);
+              if (res && res.state === "ready" && res.record) orgDetails[sid] = res.record;
+            } catch { /* a missing org detail never blocks hydration */ }
+          }
+        }
+        // Org public reputation views from the batch pass above.
+        const orgRepViews = {};
+        if (need.orgRep) {
+          for (const sid of fieldHydration.neededOrgSids(rec)) {
+            const v = batchedOrgRep[`org/${String(sid).trim().toLowerCase()}`];
+            if (v) orgRepViews[sid] = v;
+          }
+        }
+        // Private intel: only when signed in AND a selected key needs it.
+        let intel = null;
+        if (need.intel && credential) {
+          intel = { player: null, mainOrg: null, affiliateOrgs: {} };
+          try {
+            const handle = tag.repHandle || tag.display || "";
+            const res = await intelClientInstance().target("citizen", handle, credential);
+            if (res && res.state === "ok") intel.player = res.intel;
+          } catch { /* unknown private fields */ }
+          const memberships = fieldHydration.visibleMemberships(rec);
+          const main = fieldHydration.pickMainMembership(rec);
+          for (const m of memberships) {
+            const sid = String((m && (m.organization_sid || m.sid)) || "").trim();
+            if (!sid) continue;
+            try {
+              const res = await intelClientInstance().target("organization", sid, credential);
+              if (res && res.state !== "ok") continue;
+              if (m === main) intel.mainOrg = res.intel;
+              else intel.affiliateOrgs[sid] = res.intel;
+            } catch { /* same */ }
+          }
+        }
+        const fields = fieldHydration.hydrateFields({
+          record: rec,
+          repView: tag.repView || null,
+          orgDetails,
+          orgRepViews,
+          intel,
+        });
+        // Avatars become cached data: URIs in the main process (the overlay
+        // CSP is img-src 'self' data:); only fetched when an avatar field is selected.
+        if (need.avatars) {
+          try {
+            const av = fields["player.avatar"];
+            if (av) fields["player.avatar"] = await avatarCacheClientInstance().get(av);
+            for (const k of ["mainOrg.avatar"]) {
+              if (fields[k]) fields[k] = await avatarCacheClientInstance().get(fields[k]);
+            }
+            if (Array.isArray(fields["affiliateOrgs.avatars"])) {
+              for (let i = 0; i < fields["affiliateOrgs.avatars"].length; i += 1) {
+                const v = fields["affiliateOrgs.avatars"][i];
+                if (v) fields["affiliateOrgs.avatars"][i] = await avatarCacheClientInstance().get(v);
+              }
+            }
+          } catch { /* an avatar failure never blocks a tag */ }
+        }
+        tag.fields = fields;
+        {
+          const hk = String(tag.repHandle || tag.display || "").trim().toLowerCase();
+          if (hk) hydratedFieldsByHandle.set(hk, fields);
+        }
+        // Issue #26: rebuild info lines from the hydrated catalog map so
+        // any picked field (Main org vs Affiliate, rep, intel, ...) shows.
+        tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, tag.repView || null, fields);
+        // Avatar toggles: only data: URIs (or empty). Missing avatar -> omit.
+        if (widgetSettings.showPlayerAvatar === true) {
+          const av = fields["player.avatar"];
+          tag.playerAvatar = (typeof av === "string" && av.indexOf("data:") === 0) ? av : "";
+        } else {
+          tag.playerAvatar = "";
+        }
+        if (widgetSettings.showMainOrgAvatar === true) {
+          const av = fields["mainOrg.avatar"];
+          tag.orgAvatar = (typeof av === "string" && av.indexOf("data:") === 0) ? av : "";
+        } else {
+          tag.orgAvatar = "";
+        }
+        if (rowsById instanceof Map) {
+          const row = rowsById.get("p:" + String(tag.repHandle || tag.display || "").trim().toLowerCase());
+          if (row) row.fields = fields;
+        }
+      } catch { /* hydration never breaks a tag */ }
+    }
+  } catch { /* same */ }
 }
 
 // Small pure helpers so the enrichment is unit-testable without Electron.
@@ -1173,9 +1609,14 @@ function citizenFieldsDisplayName(record, fallback) {
   return name || fallback;
 }
 
-function citizenInfoLines(record, fields, repView) {
+function citizenInfoLines(record, fields, repView, fieldsMap) {
   const mod = require("../renderer/citizen-fields.js");
-  return mod.infoLines({ record, fields: Array.isArray(fields) ? fields : [], repView: repView || null });
+  return mod.infoLines({
+    record,
+    fields: Array.isArray(fields) ? fields : [],
+    repView: repView || null,
+    fieldsMap: fieldsMap && typeof fieldsMap === "object" ? fieldsMap : null,
+  });
 }
 
 // --- HUD-2: reader on/off + capture rounds (ticket 1413) ---
@@ -1188,18 +1629,44 @@ function citizenInfoLines(record, fields, repView) {
 // the whole desktop. The confirmed tags go to the overlay window over the
 // hud:tags channel through the narrow preload bridge.
 
+// Monotonic sequence number for hud:tags pushes (SENTRY-HUD-Source#24):
+// prevents a slow async lookup from an earlier round overwriting a newer
+// round (including a newer empty round).
+let tagsPushSeq = 0;
+
 function pushTagsToOverlay(tags) {
   lastTags = Array.isArray(tags) ? tags : [];
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   overlayWindow.webContents.send("hud:tags", { tags: lastTags });
 }
 
-// HUD-3: push the enriched payload (lookups resolved or pending). The raw
-// confirmed tags stay in lastTags so a failed enrichment never loses them.
-function pushEnrichedTagsToOverlay(tags) {
+// Reuse already-enriched lines/state from lastTags for immediate draw so
+// positional callouts appear without waiting on lookups and without
+// flickering their org lines between rounds.
+function immediateOverlayTags(tags) {
+  const prevById = new Map();
+  for (const t of Array.isArray(lastTags) ? lastTags : []) {
+    if (t && t.id) prevById.set(String(t.id), t);
+  }
+  return (Array.isArray(tags) ? tags : []).map((t) => {
+    const prev = t && t.id ? prevById.get(String(t.id)) : null;
+    if (prev && Array.isArray(prev.lines) && prev.lines.length) {
+      return { ...t, state: prev.state || "ready", lines: prev.lines, repHandle: prev.repHandle || "", repView: prev.repView };
+    }
+    return t;
+  });
+}
+
+// HUD-3 + issue #24: draw confirmed tags immediately, then enrich async
+// and apply the enriched payload only if no newer round has superseded it.
+function pushEnrichedTagsToOverlay(tags, seqOverride) {
+  const seq = typeof seqOverride === "number" ? seqOverride : ++tagsPushSeq;
+  pushTagsToOverlay(immediateOverlayTags(tags));
   enrichTagsForOverlay(tags).then((enriched) => {
+    if (seq !== tagsPushSeq) return;
     pushTagsToOverlay(enriched);
   }, () => {
+    if (seq !== tagsPushSeq) return;
     pushTagsToOverlay(tags);
   });
 }
@@ -1246,11 +1713,20 @@ function stopIrisReaderInstance() {
 function readerRound(frameBytes, reply, frame) {
   const result = supervisor.round(frameBytes, reply, frame);
   readerDelayMs = result.delayMs;
+  const seq = ++tagsPushSeq;
+  if (typeof process !== "undefined" && process.env && process.env.HUD_READER_DEBUG && result && result.debug) {
+    const db = result.debug;
+    console.log(`[hud:reader] ${db.frameW}x${db.frameH} unchanged=${db.unchanged} delayMs=${db.delayMs} candidates=${db.candidateCount} names=${db.readNamesCount} unconfirmed=${db.unconfirmedCount} confirmed=${db.confirmedCount}`);
+  }
   if (result.tags.length) {
-    // HUD-3: enrich confirmed names with public lookups before drawing.
-    pushEnrichedTagsToOverlay(result.tags);
+    // HUD-3 + issue #24: draw immediately and enrich with sequence guard.
+    pushEnrichedTagsToOverlay(result.tags, seq);
   } else {
     pushTagsToOverlay(result.tags);
+  }
+  if (typeof process !== "undefined" && process.env && process.env.HUD_READER_DEBUG && result && result.stats) {
+    const s = result.stats;
+    console.log(`[hud:round] confirmedRead=${s.confirmedRead} held=${s.heldCount} sent=${s.sentCount} delayMs=${result.delayMs}`);
   }
   return result;
 }
@@ -1778,7 +2254,10 @@ async function readerCaptureRound() {
       ? readerSupervisor.frameFingerprint(frame.bytes, frame.width, frame.height)
       : "";
     const unchanged = Boolean(fp) && fp === lastCapturedFingerprint;
-    if (!unchanged) {
+    // Issue #30: keep reading unchanged frames while any plate is still unconfirmed
+    // so a steady nameplate confirms within a few seconds instead of waiting on backoff.
+    const needRead = !unchanged || Boolean(typeof supervisor !== "undefined" && supervisor && supervisor.hasUnconfirmedPlates);
+    if (needRead) {
       if (fp) lastCapturedFingerprint = fp;
       const reader = ensureIrisReader();
       if (reader && typeof reader.load === "function" && typeof reader.detectAndRead === "function") {
@@ -1925,18 +2404,49 @@ ipcMain.handle("reader:state", () => ({
 
 // --- HUD-3 IPC: contacts widget settings (field picker, placement) ---
 
-ipcMain.handle("widget-settings:get", () => widgetSettingsPayload());
 
-ipcMain.handle("widget-settings:set", (_event, patchIn) => {
-  const p = patchIn && typeof patchIn === "object" ? patchIn : {};
+// Issue #26: picker invokes contacts-widgets:* (thin aliases of widget-settings:*).
+ipcMain.handle("contacts-widgets:get", () => widgetSettingsPayload());
+ipcMain.handle("contacts-widgets:set", (_e, patch) => {
+  const p = patch && typeof patch === "object" ? patch : {};
   const next = { ...widgetSettings };
   if (typeof p.enabled === "boolean") next.enabled = p.enabled;
   if (Array.isArray(p.fields)) next.fields = contactsSettings.normalizeFields(p.fields);
-  if (p.layout === "inline" || p.layout === "stacked") next.layout = p.layout;
-  if (typeof p.anchor === "string" && contactsSettings.ANCHORS.indexOf(p.anchor) !== -1) next.anchor = p.anchor;
-  if (Number.isFinite(Number(p.gapPx))) {
-    next.gapPx = Math.min(contactsSettings.GAP_MAX, Math.max(contactsSettings.GAP_MIN, Math.trunc(Number(p.gapPx))));
+  if (typeof p.layout === "string") next.layout = p.layout;
+  if (typeof p.anchor === "string") next.anchor = p.anchor;
+  if (p.gapPx !== undefined) next.gapPx = p.gapPx;
+  if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
+  if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
+  widgetSettings = contactsSettings.normalizeContactsWidgets(next);
+  if (settingsStore) {
+    try { settingsStore.patch({ [contactsSettings.SETTINGS_KEY]: widgetSettings }); } catch { /* live change still applies */ }
   }
+  pushWidgetSettingsToOverlay();
+  if (lastTags.length) pushEnrichedTagsToOverlay(lastTags);
+  return widgetSettingsPayload();
+});
+ipcMain.handle("contacts-widgets:reset", () => {
+  widgetSettings = contactsSettings.normalizeContactsWidgets(null);
+  if (settingsStore) {
+    try { settingsStore.resetContactsWidgets(); } catch { /* live reset still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  if (lastTags.length) pushEnrichedTagsToOverlay(lastTags);
+  return widgetSettingsPayload();
+});
+
+ipcMain.handle("widget-settings:get", () => widgetSettingsPayload());
+
+ipcMain.handle("widget-settings:set", (_e, patch) => {
+  const p = patch && typeof patch === "object" ? patch : {};
+  const next = { ...widgetSettings };
+  if (typeof p.enabled === "boolean") next.enabled = p.enabled;
+  if (Array.isArray(p.fields)) next.fields = contactsSettings.normalizeFields(p.fields);
+  if (typeof p.layout === "string") next.layout = p.layout;
+  if (typeof p.anchor === "string") next.anchor = p.anchor;
+  if (p.gapPx !== undefined) next.gapPx = p.gapPx;
+  if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
+  if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   // Persist (a failed write never blocks the live change).
   if (settingsStore) {
@@ -1983,7 +2493,17 @@ ipcMain.handle("hud:widget-move", (_event, entryIn) => {
 // really returns). Static, but served through IPC so the control window
 // never hard-codes the list.
 ipcMain.handle("widget-field-catalog", () => ({
-  fields: contactsSettings.FIELD_FIELDS.map((f) => ({ id: f.id, label: f.label })),
+  fields: contactsSettings.FIELD_FIELDS.map((f) => ({
+    id: f.id, label: f.label, group: f.group, type: f.type, auth: Boolean(f.auth), legacy: Boolean(f.legacy),
+  })),
+  anchors: contactsSettings.ANCHORS.slice(),
+  groupLabels: { ...contactsSettings.GROUP_LABELS },
+  catalog: fieldCatalog.allEntries().map((e) => ({
+    key: e.key, label: e.label, group: e.group, type: e.type, source: e.source, auth: Boolean(e.auth),
+  })),
+  aliases: Object.fromEntries(
+    Object.entries(fieldCatalog.ALIASES).map(([id, keys]) => [id, Array.isArray(keys) ? keys.slice() : [keys]]),
+  ),
 }));
 
 // --- HUD-8: filtered contact lists (ticket 1419) ---
@@ -1991,6 +2511,8 @@ ipcMain.handle("widget-field-catalog", () => ({
 // The control window edits the saved lists through this surface; the rows
 // are built in the main process from the contacts book and pushed to the
 // overlay over hud:contact-lists. The renderer never does network.
+// Keep these four handlers registered: the settings preload invokes
+// contact-lists:get / :book / :catalog / :set for the list editor.
 
 ipcMain.handle("contact-lists:get", () => contactListsPayload());
 
@@ -2015,6 +2537,20 @@ ipcMain.handle("contact-lists:catalog", () => ({
   })),
   fallOffSteps: contactLists.FALL_OFF_STEPS_MINUTES.slice(),
   overlayLayouts: contactLists.OVERLAY_LIST_LAYOUTS.slice(),
+  // v0.1.6 (issue #28 part 2): the rule-editor field menu - every catalog
+  // key with its group, group label, operator family kind and type-derived
+  // operators (including has a value / is unknown). Same shape the rule
+  // editor groups the field menu by catalog group.
+  fields: contactLists.filterFieldCatalog(),
+  // v0.1.6 (issue #25): the canonical field catalog for the row-field and
+  // filter pickers (same payload as widget-field-catalog's catalog field).
+  catalog: fieldCatalog.allEntries().map((e) => ({
+    key: e.key, label: e.label, group: e.group, type: e.type, auth: e.auth,
+  })),
+  // (issue #40): the fields key is declared exactly once, above. A second
+  // identical fields: entry used to sit here and silently override the
+  // first; the dedupe guard in scripts/test_hud40_dedupe_catalog_fields.js
+  // fails if a duplicate key ever returns.
 }));
 
 // Replace the whole book (one list at a time is the caller's job; the
@@ -2028,6 +2564,26 @@ ipcMain.handle("contact-lists:set", async (_event, bookIn) => {
   }
   await refreshContactLists();
   return contactListsPayload();
+});
+
+// v0.1.6 (issue #27): the overlay changes one list's expanded table state
+// (expand/collapse, column sort) in interact mode. Only those view keys are
+// accepted; the rest of the saved list is kept as is. Persists and pushes.
+const TABLE_VIEW_KEYS = ["expanded", "tableSort", "tableDir"];
+ipcMain.handle("contact-lists:table-view", (_event, changeIn) => {
+  const c = changeIn && typeof changeIn === "object" ? changeIn : {};
+  const id = typeof c.id === "string" ? c.id : "";
+  const idx = listsBook.lists.findIndex((v) => v && v.id === id);
+  if (idx === -1) return { ok: false };
+  const patch = {};
+  for (const k of TABLE_VIEW_KEYS) if (Object.hasOwn(c, k)) patch[k] = c[k];
+  const next = { ...listsBook, lists: listsBook.lists.map((v, i) => (i === idx ? { ...v, ...patch } : v)) };
+  listsBook = contactLists.normalizeContactLists(next);
+  if (settingsStore) {
+    try { settingsStore.saveLists(listsBook); } catch { /* live change still applies */ }
+  }
+  pushContactListsToOverlay();
+  return { ok: true };
 });
 
 // Rebuild the row book from the contacts book and push (manual refresh +
@@ -2261,6 +2817,52 @@ function reputationReportsClient() {
     });
   }
   return reputationClient;
+}
+
+// --- v0.1.6 foundation (issue #25): avatar cache + intel client ----------------
+//
+// Singletons. The avatar cache fetches profile.avatar_url images in the
+// main process only (https, robertsspaceindustries.com, <=256 KB,
+// png/jpeg/webp) and hands renderers data: URIs, so the overlay CSP stays
+// img-src 'self' data:. The intel client only requests when an account is
+// signed in AND a selected field needs private intel; the credential is
+// read from the auth session in the main process and never leaves it.
+let avatarCacheClient = null;
+let intelClient = null;
+
+function avatarCacheClientInstance() {
+  if (!avatarCacheClient) {
+    avatarCacheClient = avatarCacheModule.createAvatarCache({
+      fetchImage: async (url) => {
+        const res = await fetch(url);
+        const headers = res.headers;
+        const buf = Buffer.from(await res.arrayBuffer());
+        return { status: res.status, headers: { get: (n) => headers.get(n) }, body: buf };
+      },
+    });
+  }
+  return avatarCacheClient;
+}
+
+function intelClientInstance() {
+  if (!intelClient) {
+    intelClient = intelClientModule.createIntelClient({
+      version: pkg.version,
+      fetch: (url, init) => fetch(url, init),
+    });
+  }
+  return intelClient;
+}
+
+// The signed-in credential for main-process API calls ONLY (same rule as
+// the reputation submit path). Empty when signed out: the intel client
+// then makes zero requests and private fields stay unknown.
+function currentApiCredential() {
+  try {
+    return authSessionCtl ? String(authSessionCtl.credential() || "") : "";
+  } catch {
+    return "";
+  }
 }
 
 // The report window: a small auxiliary window (step-4 rule: visible only
@@ -2527,6 +3129,155 @@ function pushLookupResult(payload) {
   lookupWindow.webContents.send("hud:lookup-result", payload);
 }
 
+// --- v0.1.6 (issue #29): the in-overlay SENTRY profile viewer -------------
+//
+// In interact mode the overlay widgets are clickable: clicking a name tag
+// or a filtered-list row opens that player's full SENTRY profile in a
+// dedicated focusable floating window placed inside the overlay (the same
+// issue-#22 pattern as the lookup window: frameless, focusable:true FROM
+// BIRTH, always on top, registered in auxiliaryWindows).
+// The window is browsable: clicking an org opens the org profile, clicking a
+// member opens that player's profile, back/forward move through the history.
+// Every request goes through the main process with the existing paced,
+// cached clients (citizen, org, public reputation, signed-in intel, avatar
+// data: URI cache). Play mode stays click-through and nothing opens.
+
+let profileWindow = null;
+// Same rule as the lookup window (issue #22): remember whether the profile
+// window was open when interact mode ended; re-entering restores it unless
+// the user explicitly clicked Close.
+let profileOpenInInteract = false;
+let profileLoader = null;
+// The floating profile window size: fits inside the overlay.
+const PROFILE_WINDOW_WIDTH = 520;
+const PROFILE_WINDOW_HEIGHT = 660;
+
+function profileLoaderInstance() {
+  if (!profileLoader) {
+    profileLoader = profileLoaderModule.createProfileLoader({
+      citizen: { lookup: (handle) => citizenLookupClient().lookup(handle) },
+      org: { lookup: (sid) => orgLookupClientInstance().lookup(sid) },
+      reputation: reputationReportsClient(),
+      intel: intelClientInstance(),
+      avatars: avatarCacheClientInstance(),
+      credential: currentApiCredential,
+    });
+  }
+  return profileLoader;
+}
+
+function profileBoundsInsideOverlay() {
+  // Place the window inside the current overlay bounds: right side inside
+  // the overlay, clamped to the overlay rect. Junk bounds fall back to the
+  // primary display area so the window is always on screen.
+  const bounds = overlayWindow && !overlayWindow.isDestroyed() && typeof overlayWindow.getBounds === "function"
+    ? overlayWindow.getBounds()
+    : null;
+  const area = (bounds && Number.isFinite(bounds.width) && Number.isFinite(bounds.height))
+    ? bounds
+    : primaryDisplayArea();
+  const width = Math.min(PROFILE_WINDOW_WIDTH, Math.max(320, area.width - 40));
+  const height = Math.min(PROFILE_WINDOW_HEIGHT, Math.max(320, area.height - 40));
+  const x = Math.max(area.x, Math.min(area.x + area.width - width - 24, area.x + area.width - width - 24));
+  const y = Math.max(area.y, Math.min(area.y + area.height - height - 24, area.y + 24));
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+}
+
+// The profile window: FOCUSABLE frameless floating window created
+// focusable:true from birth (KWin Wayland never honours a runtime
+// setFocusable flip), like the lookup window. Registered in
+// auxiliaryWindows so leaving interact mode hides it immediately;
+// profileOpenInInteract remembers it for re-entry, and an explicit Close
+// clears the flag. Created on first use; hidden (not destroyed) on close.
+function createProfileWindow() {
+  if (profileWindow && !profileWindow.isDestroyed()) return profileWindow;
+  const bounds = profileBoundsInsideOverlay();
+  profileWindow = new BrowserWindow(Object.assign({}, bounds, {
+    focusable: true,
+    frame: false,
+    resizable: false,
+    skipTaskbar: true,
+    show: false,
+    title: "SENTRY-HUD Profile",
+    backgroundColor: "#0b1420",
+    autoHideMenuBar: true,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, "..", "preload", "profile-preload.js"),
+    },
+  }));
+  profileWindow.setMenuBarVisibility(false);
+  try { profileWindow.setAlwaysOnTop(true, "screen-saver"); } catch { /* platform optional */ }
+  try { profileWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* platform optional */ }
+  // Ctrl+Shift+S and Esc work while the profile window is focused.
+  attachLocalInteractShortcut(profileWindow);
+  profileWindow.loadFile(rendererPath("profile.html"));
+  profileWindow.webContents.once("did-finish-load", () => {
+    if (auxiliaryWindowVisibility(hudMode)) showProfileWindow();
+    pushProfileAccount();
+  });
+  profileWindow.on("closed", () => { profileWindow = null; });
+  auxiliaryWindows.set("profile", profileWindow);
+  return profileWindow;
+}
+
+// Show and focus the profile window inside the current overlay bounds.
+function showProfileWindow() {
+  if (!profileWindow || profileWindow.isDestroyed()) return;
+  if (typeof profileWindow.setBounds === "function") {
+    try { profileWindow.setBounds(profileBoundsInsideOverlay()); } catch { /* platform optional */ }
+  }
+  if (typeof profileWindow.show === "function") profileWindow.show();
+  if (typeof profileWindow.focus === "function") {
+    try { profileWindow.focus(); } catch { /* platform optional */ }
+  }
+}
+
+function pushProfileAccount() {
+  if (profileWindow && !profileWindow.isDestroyed() && typeof profileWindow.webContents.send === "function") {
+    profileWindow.webContents.send("hud:profile-account", authAccountPayload());
+  }
+}
+
+// Issue #29: open one profile in the profile viewer window. Only interact
+// mode opens it (play mode stays click-through); the request is validated
+// through the shared module. Returns { ok, reason }.
+ipcMain.handle("profile:open", (_event, reqIn) => {
+  const decision = profileViewerShared.profileOpenRequest(reqIn, hudMode);
+  if (!decision.ok) return { ok: false, reason: decision.reason };
+  const win = createProfileWindow();
+  profileOpenInInteract = true;
+  showProfileWindow();
+  pushProfileAccount();
+  if (typeof win.webContents.send === "function") {
+    win.webContents.send("hud:profile-show", { kind: decision.kind, id: decision.id });
+  }
+  return { ok: true };
+});
+
+// One full profile for the viewer window (the renderer never does network).
+ipcMain.handle("profile:load", async (_event, reqIn) => {
+  const r = reqIn && typeof reqIn === "object" ? reqIn : {};
+  const kind = profileViewerShared.normalizeKind(r.kind);
+  const id = profileViewerShared.normalizeId(r.id);
+  if (!kind || !id) return { state: "error", kind, id, message: "Nothing to show for that entry." };
+  try {
+    return await profileLoaderInstance().load(kind, id);
+  } catch {
+    return { state: "error", kind, id, message: "The lookup service did not answer. Try again." };
+  }
+});
+
+ipcMain.handle("profile:close", () => {
+  // Same rule as the lookup window: an explicit Close clears the open flag
+  // so re-entering interact mode does NOT auto-restore the window.
+  profileOpenInInteract = false;
+  if (profileWindow && !profileWindow.isDestroyed()) profileWindow.hide();
+  return { ok: true };
+});
+
 // Shape one citizen answer for the window: rows from the widget field
 // model's fields (the same picks the name tags use), plus the report
 // target. Never throws.
@@ -2754,12 +3505,31 @@ ipcMain.handle("hud:set-keep-visible", (_event, enabled) => {
   return overlayStatusPayload();
 });
 
-ipcMain.handle("observed-players:get", () => observedBook.buildTabbedPayload(listsBook, contactLists));
+// v0.1.6 (issue #27): save the Observed Players table columns. Only known
+// catalog ids and boolean avatar toggles survive; then the rows are
+// re-hydrated for the new selection and pushed back.
+ipcMain.handle("observed-players:columns-set", async (_event, changeIn) => {
+  const c = changeIn && typeof changeIn === "object" ? changeIn : {};
+  const next = { ...observedTableSettings };
+  if (Object.hasOwn(c, "columns")) next.columns = c.columns;
+  if (Object.hasOwn(c, "playerAvatar")) next.playerAvatar = c.playerAvatar === true;
+  if (Object.hasOwn(c, "mainOrgAvatar")) next.mainOrgAvatar = c.mainOrgAvatar === true;
+  observedTableSettings = listTable.normalizeObservedTable(next);
+  if (settingsStore) {
+    try { observedTableSettings = settingsStore.saveObservedTable(observedTableSettings); } catch { /* live change still applies */ }
+  }
+  try { await hydrateListRows(); } catch { /* hydration never breaks the table */ }
+  pushObservedPlayersToControl();
+  pushContactListsToOverlay();
+  return observedPlayersPayload();
+});
+
+ipcMain.handle("observed-players:get", () => observedPlayersPayload());
 
 ipcMain.handle("observed-players:clear", () => {
   observedBook.clear();
   pushObservedPlayersToControl();
-  return observedBook.buildTabbedPayload(listsBook, contactLists);
+  return observedPlayersPayload();
 });
 
 ipcMain.handle("observed-players:refresh", async () => {
@@ -2783,7 +3553,7 @@ ipcMain.handle("observed-players:refresh", async () => {
     observedBook.updateEnrichment(r.handle, enriched, rec ? "ready" : r.lookupState);
   }
   pushObservedPlayersToControl();
-  return observedBook.buildTabbedPayload(listsBook, contactLists);
+  return observedPlayersPayload();
 });
 
 ipcMain.handle("updates:check", () => updateChecker.checkForUpdates(pkg.version, { fetchImpl: fetch }));
@@ -2984,6 +3754,8 @@ module.exports = {
     widgetPositions,
     createSettingsStore,
     enrichTagsForOverlay,
+    selectedFieldKeys,
+    hydrateOverlayTags,
     citizenFieldsDisplayName,
     citizenInfoLines,
     widgetSettingsPayload,

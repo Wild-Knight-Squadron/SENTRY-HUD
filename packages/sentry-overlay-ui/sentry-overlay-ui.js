@@ -105,8 +105,12 @@
     if (x < 0 || x > 1 || y < 0 || y > 1) return null;
     const lines = (Array.isArray(t.lines) ? t.lines : [])
       .filter((l) => l && typeof l === "object" && String(l.text || "").trim())
-      .slice(0, 6)
+      .slice(0, 8)
       .map((l) => ({ text: String(l.text).trim().slice(0, 80), tone: toneOf(l.tone) }));
+    const dataUri = (v) => {
+      const s = typeof v === "string" ? v.trim() : "";
+      return s.indexOf("data:image/") === 0 ? s : "";
+    };
     return {
       id: String(t.id == null ? name : t.id),
       name: name.slice(0, TAG_NAME_MAX_CHARS),
@@ -114,16 +118,33 @@
       y: clamp(y, 0, 1),
       tone: toneOf(t.tone),
       lines,
+      playerAvatar: dataUri(t.playerAvatar),
+      orgAvatar: dataUri(t.orgAvatar),
     };
   }
 
-  function nameWidthOf(name) {
-    return clamp(Math.round(String(name).length * 7) + 14, 64, 220);
+  // Matches CSS clamp(12px, 1.4vh, 18px) so width estimates stay accurate
+  // at 1080p, 1440p (3440x1440 -> 18px font), and 4K without letting
+  // .sou-info overlap .sou-name (SENTRY-HUD-Source#24).
+  function nameFontPxOf(host) {
+    const h = host && Number.isFinite(Number(host.height)) ? Number(host.height) : 1080;
+    return clamp(h * 0.014, 12, 18);
   }
 
-  function blockLineWidthOf(lines) {
+  function nameWidthOf(name, host) {
+    const fontPx = nameFontPxOf(host);
+    // Share Tech Mono + 0.04em letter-spacing is ~0.64em per glyph; add 18px
+    // for 6px*2 horizontal padding + 1px*2 border + safety margin.
+    const charW = fontPx * 0.66;
+    return clamp(Math.ceil(String(name).length * charW) + 18, 64, 260);
+  }
+
+  function blockLineWidthOf(lines, host) {
     const longest = lines.reduce((acc, l) => Math.max(acc, String(l.text).length), 0);
-    return longest ? clamp(longest * 7 + 14, 64, 220) : 0;
+    if (!longest) return 0;
+    const infoFontPx = nameFontPxOf(host) * 0.8;
+    const charW = infoFontPx * 0.58;
+    return clamp(Math.ceil(longest * charW) + 18, 64, 260);
   }
 
   // Place one tag in pixels of the host. cfg: { anchor, layout, gapPx }.
@@ -137,12 +158,19 @@
     const anchor = anchorOf(opts);
     const gap = gapOf(opts);
     const lines = Array.isArray(tag.lines) ? tag.lines : [];
-    const nameWidth = nameWidthOf(tag.name);
-    const nameHeight = NAME_LINE_HEIGHT;
+    // HUD #26 avatars keep the strip width; #24 (SENTRY-HUD-Source#24) keeps
+    // host-aware name metrics so .sou-info never overlaps .sou-name.
+    const AVATAR_PX = 18;
+    const AVATAR_GAP = 4;
+    const hasPlayerAv = Boolean(tag.playerAvatar);
+    const hasOrgAv = Boolean(tag.orgAvatar);
+    const avatarStrip = (hasPlayerAv ? AVATAR_PX + AVATAR_GAP : 0) + (hasOrgAv ? AVATAR_PX + AVATAR_GAP : 0);
+    const nameWidth = nameWidthOf(tag.name, size) + avatarStrip;
+    const nameHeight = Math.max(NAME_LINE_HEIGHT, Math.ceil(nameFontPxOf(size) * 1.25) + 6);
     const blockLines = layout === "inline" && lines.length
       ? [{ text: lines.map((l) => l.text).join(" · "), tone: lines[0].tone }]
       : lines;
-    const blockLineWidth = blockLineWidthOf(blockLines);
+    const blockLineWidth = blockLineWidthOf(blockLines, size);
     const blockHeight = blockLines.length * BLOCK_LINE_HEIGHT;
 
     const px = clamp(Math.round((Number(tag.x) || 0) * size.width), 0, size.width);
@@ -190,6 +218,10 @@
       gap,
       anchor,
       layout,
+      hasPlayerAv,
+      hasOrgAv,
+      avatarPx: AVATAR_PX,
+      avatarGap: AVATAR_GAP,
     };
   }
 
@@ -204,11 +236,23 @@
         + placed.lines.map((l) => `<div class="sou-line" data-tone="${escapeHtml(l.tone)}">${escapeHtml(l.text)}</div>`).join("")
         + `</div>`
       : "";
+    // Issue #26: optional avatars left of the name. Only data: URIs (CSP
+    // img-src 'self' data:). Missing avatar -> omit the img entirely.
+    const avatars = [];
+    if (tag.playerAvatar) {
+      avatars.push(`<img class="sou-avatar sou-avatar-player" alt="" src="${escapeHtml(tag.playerAvatar)}" data-slot="0">`);
+    }
+    if (tag.orgAvatar) {
+      avatars.push(`<img class="sou-avatar sou-avatar-org" alt="" src="${escapeHtml(tag.orgAvatar)}" data-slot="${tag.playerAvatar ? 1 : 0}">`);
+    }
+    const namePad = (placed.hasPlayerAv ? placed.avatarPx + placed.avatarGap : 0)
+      + (placed.hasOrgAv ? placed.avatarPx + placed.avatarGap : 0);
     // HUD-4: in interact mode every tag is a drag handle; in play mode the
     // element stays fully inert (the window is click-through anyway).
     const dragAttr = interact ? ' data-draggable="1"' : "";
     return `<div class="sou-tag" data-id="${escapeHtml(tag.id)}" data-tone="${escapeHtml(tag.tone)}"${dragAttr}>`
-      + `<div class="sou-name">${escapeHtml(tag.name)}</div>`
+      + avatars.join("")
+      + `<div class="sou-name" data-pad-left="${namePad}">${escapeHtml(tag.name)}</div>`
       + info
       + `</div>`;
   }
@@ -220,7 +264,7 @@
   // like this. The info block offset travels as data attributes (the
   // inline style attribute the browser refuses) and is applied here too.
   // Returns true when the tag's own position was applied; never throws.
-  function placeTagNode(node, placed) {
+  function placeTagNode(node, placed, host) {
     if (!node || typeof node.style !== "object" || !node.style || !placed) return false;
     const left = Math.round(Number(placed.left)) || 0;
     const top = Math.round(Number(placed.top)) || 0;
@@ -229,16 +273,77 @@
     // The info block offset: also through the CSSOM (data attributes carry
     // the values the inline style attribute used to carry).
     const query = typeof node.querySelectorAll === "function" ? node.querySelectorAll.bind(node) : null;
+    const nameEl = query ? query(".sou-name")[0] : null;
     const info = query ? query(".sou-info")[0] : null;
     if (info && typeof info.style === "object") {
-      const dataLeft = Number(info.getAttribute ? info.getAttribute("data-left") : NaN);
-      const dataTop = Number(info.getAttribute ? info.getAttribute("data-top") : NaN);
+      let infoLeft = Number(info.getAttribute ? info.getAttribute("data-left") : NaN);
+      let infoTop = Number(info.getAttribute ? info.getAttribute("data-top") : NaN);
       const dataMax = Number(info.getAttribute ? info.getAttribute("data-max-width") : NaN);
-      if (Number.isFinite(dataLeft)) info.style.left = dataLeft + "px";
-      if (Number.isFinite(dataTop)) info.style.top = dataTop + "px";
+      const gap = Number.isFinite(Number(placed.gap)) ? Number(placed.gap) : 4;
+      // SENTRY-HUD-Source#24: verify against the real rendered .sou-name
+      // bounding box (when in a real DOM) so .sou-info never overlaps .sou-name
+      // regardless of display scaling or font metrics.
+      if (nameEl && typeof nameEl.getBoundingClientRect === "function") {
+        try {
+          const nameRect = nameEl.getBoundingClientRect();
+          const infoRect = typeof info.getBoundingClientRect === "function" ? info.getBoundingClientRect() : null;
+          if (nameRect && Number.isFinite(nameRect.width) && nameRect.width > 0) {
+            const actualNameW = Math.ceil(nameRect.width);
+            const actualNameH = Math.ceil(nameRect.height || placed.nameHeight || NAME_LINE_HEIGHT);
+            const actualInfoW = infoRect && Number.isFinite(infoRect.width) && infoRect.width > 0
+              ? Math.ceil(infoRect.width)
+              : (Number.isFinite(dataMax) ? dataMax : 0);
+            const hostW = host && Number.isFinite(Number(host.width)) ? Number(host.width) : 0;
+            if (Number.isFinite(infoLeft) && infoLeft >= 0) {
+              infoLeft = Math.max(infoLeft, actualNameW + gap);
+              if (hostW > 0 && left + infoLeft + actualInfoW > hostW - HOST_MARGIN_PX) {
+                const leftSide = -(actualInfoW + gap);
+                if (left + leftSide >= HOST_MARGIN_PX) {
+                  infoLeft = leftSide;
+                } else {
+                  // Neither side fits horizontally: stack cleanly below .sou-name.
+                  infoLeft = 0;
+                  infoTop = actualNameH + gap;
+                }
+              }
+            } else if (Number.isFinite(infoLeft) && infoLeft < 0 && actualInfoW > 0) {
+              infoLeft = Math.min(infoLeft, -(actualInfoW + gap));
+              if (left + infoLeft < HOST_MARGIN_PX) {
+                infoLeft = 0;
+                infoTop = actualNameH + gap;
+              }
+            }
+          }
+        } catch { /* fall back to layoutTag offset */ }
+      }
+      if (Number.isFinite(infoLeft)) info.style.left = infoLeft + "px";
+      if (Number.isFinite(infoTop)) info.style.top = infoTop + "px";
       if (Number.isFinite(dataMax)) info.style.maxWidth = dataMax + "px";
     }
     return true;
+    // Issue #26: position avatars left of the name plate via CSSOM only.
+    if (query) {
+      const avatars = query(".sou-avatar");
+      const avatarPx = Number(placed.avatarPx) || 18;
+      const avatarGap = Number(placed.avatarGap) || 4;
+      for (let i = 0; i < avatars.length; i += 1) {
+        const img = avatars[i];
+        if (!img || typeof img.style !== "object") continue;
+        const slot = Number(img.getAttribute && img.getAttribute("data-slot"));
+        const slotN = Number.isFinite(slot) ? slot : i;
+        img.style.left = (slotN * (avatarPx + avatarGap)) + "px";
+        img.style.top = "0px";
+        img.style.width = avatarPx + "px";
+        img.style.height = avatarPx + "px";
+      }
+      const nameEl = query(".sou-name")[0];
+      if (nameEl && typeof nameEl.style === "object") {
+        const pad = Number(nameEl.getAttribute && nameEl.getAttribute("data-pad-left"));
+        if (Number.isFinite(pad) && pad > 0) nameEl.style.left = pad + "px";
+        else nameEl.style.left = "0px";
+      }
+    }
+
   }
 
   // HUD-4 correction: the inverse of layoutTag's point->box mapping. Given
@@ -364,13 +469,18 @@
     function render(stage, payload, host, cfg) {
       const el = ensureLayer(stage);
       if (!el) return 0;
+      const opts = cfg && typeof cfg === "object" ? cfg : {};
+      // SENTRY-HUD-Source#24: honor "Show name tags in the overlay" toggle.
+      if (opts.enabled === false) {
+        el.innerHTML = "";
+        return 0;
+      }
       const size = hostSize(host);
       const sourceTags = (payload && Array.isArray(payload.tags) ? payload.tags : [])
         .map(normalizeTag)
         .filter(Boolean);
       const tags = sourceTags;
       const interact = modeOf(payload) === "interact";
-      const opts = cfg && typeof cfg === "object" ? cfg : {};
       const overrides = opts.overrides && typeof opts.overrides === "object" ? opts.overrides : null;
       const placedTags = [];
       const html = tags.map((tag) => {
@@ -392,7 +502,7 @@
       if (typeof el.querySelectorAll === "function") {
         placedTags.forEach((entry) => {
           const node = el.querySelectorAll('.sou-tag[data-id="' + cssEscape(entry.tag.id) + '"]')[0];
-          if (node) applyPlacement(node, entry.placed);
+          if (node) applyPlacement(node, entry.placed, size);
         });
       }
       if (interact) {

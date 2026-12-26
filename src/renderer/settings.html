@@ -78,6 +78,10 @@
             <button type="button" id="observed-clear">Clear</button>
           </div>
         </div>
+        <details id="observed-columns" class="observed-columns">
+          <summary>Table columns</summary>
+          <div id="observed-columns-body" class="observed-columns-body"></div>
+        </details>
         <div id="observed-tabs" class="subtab-bar" role="tablist" aria-label="Observed player filter tabs"></div>
         <p id="observed-note" class="info-note" hidden></p>
         <div id="observed-body" class="observed-body" aria-live="polite"></div>
@@ -106,6 +110,14 @@
           <span class="cw-label">Gap (px)</span>
           <input type="number" id="cw-gap" min="0" max="24" step="1" value="4">
         </div>
+        <label class="cw-row">
+          <input type="checkbox" id="cw-player-avatar">
+          Show player avatar
+        </label>
+        <label class="cw-row">
+          <input type="checkbox" id="cw-org-avatar">
+          Show main org avatar
+        </label>
         <h3>Shown on the tag</h3>
         <ul id="cw-shown" class="cw-list" aria-label="Shown on the tag"></ul>
         <h3>Available fields</h3>
@@ -165,6 +177,8 @@
   <!-- Loaded after the reader elements (#reader-status / #reader-notice)
        exist so the script finds them at load time; settings.js also defers
        to DOMContentLoaded when they are still missing. -->
+  <script src="../shared/field-catalog.js"></script>
+  <script src="../shared/list-table.js"></script>
   <script src="settings.js"></script>
   <script src="auth-state.js"></script>
   <script src="contacts-widget-picker.js"></script>

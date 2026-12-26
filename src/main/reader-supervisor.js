@@ -77,11 +77,66 @@ function replyToOverlayTags(reply, frameWidth, frameHeight) {
 // - the confirmed names to push to the overlay module (kept in the output
 //   on every round while the plate is still being seen, issue #17).
 // Pure logic; capture and reader calls are injected.
+// Default on-screen callout hold window after a confirmed plate is missed
+// on a changed frame (SENTRY-HUD-Source#24). Prevents single-frame OCR
+// misses/flickers from wiping positional callouts while still clearing
+// plates promptly once a player leaves the view.
+const DEFAULT_HOLD_MS = 3500;
+const POSITION_MATCH_RADIUS = 0.06;
+
+function clamp01(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(1, Math.max(0, n));
+}
+
+// True when two handles are identical or differ by at most one character
+// (single substitution/insertion/deletion), used to match a jittered read
+// to an already-held plate at the same screen position.
+function isNearHandle(a, b) {
+  const sa = String(a || "").toLowerCase();
+  const sb = String(b || "").toLowerCase();
+  if (!sa || !sb) return false;
+  if (sa === sb) return true;
+  if (Math.abs(sa.length - sb.length) > 1) return false;
+  if (sa.length === sb.length) {
+    let diff = 0;
+    for (let i = 0; i < sa.length; i += 1) {
+      if (sa[i] !== sb[i]) diff += 1;
+      if (diff > 1) return false;
+    }
+    return diff <= 1;
+  }
+  const shorter = sa.length < sb.length ? sa : sb;
+  const longer = sa.length < sb.length ? sb : sa;
+  let i = 0;
+  let j = 0;
+  let diffs = 0;
+  while (i < shorter.length && j < longer.length) {
+    if (shorter[i] === longer[j]) { i += 1; j += 1; }
+    else {
+      diffs += 1;
+      if (diffs > 1) return false;
+      j += 1;
+    }
+  }
+  return true;
+}
+
+// Issue #30: cap unchanged-frame backoff while any plate is still unconfirmed
+// so a steady nameplate confirms in < 5s instead of waiting through 2s/4s/8s/10s.
+const UNCONFIRMED_BACKOFF_CAP_MS = 1500;
+const UNCONFIRMED_STALE_MS = 10000;
+
 function createReaderSupervisor(deps) {
   const d = deps && typeof deps === "object" ? deps : {};
   const confirm = d.confirm;
   const policy = d.policy;
   const backoff = d.backoff;
+  const holdMs = Number.isFinite(Number(d.holdMs)) && Number(d.holdMs) >= 0
+    ? Number(d.holdMs)
+    : DEFAULT_HOLD_MS;
+  const isKnownCitizen = typeof d.isKnownCitizen === "function" ? d.isKnownCitizen : null;
   let lastFingerprint = "";
   let unchangedRounds = 0;
   let states = null;
@@ -92,51 +147,94 @@ function createReaderSupervisor(deps) {
   } else {
     states = new Map();
   }
+  // Per-plate callout hold table: id -> { id, display, x, y, lastSeenMs }.
+  const heldPlates = new Map();
   let confirmed = [];
+
+  function rebuildConfirmed() {
+    confirmed = Array.from(heldPlates.values()).map((entry) => ({
+      id: entry.id,
+      display: entry.display,
+      x: entry.x,
+      y: entry.y,
+    }));
+  }
+
+  function countUnconfirmed(nowMs) {
+    if (!states || typeof states.values !== "function") return 0;
+    let count = 0;
+    for (const plate of states.values()) {
+      if (!plate || plate.status !== "unconfirmed") continue;
+      if (nowMs - (plate.lastReadMs || 0) <= UNCONFIRMED_STALE_MS) count += 1;
+    }
+    return count;
+  }
 
   function reset() {
     lastFingerprint = "";
     unchangedRounds = 0;
+    heldPlates.clear();
     confirmed = [];
     if (states && typeof states.clear === "function") states.clear();
   }
 
   // One capture round result. frameBytes: raw RGB24 | null (no frame).
   // reply: detect_and_read reply | null. frame: { width, height }.
-  // Returns { delayMs, tags } where tags are confirmed overlay tags.
+  // Returns { delayMs, tags, stats, debug } where tags are confirmed/held
+  // overlay tags.
   function round(frameBytes, reply, frame) {
+    const nowMs = d.now ? d.now() : Date.now();
     const frameW = frame && Number.isFinite(frame.width) ? frame.width : 0;
     const frameH = frame && Number.isFinite(frame.height) ? frame.height : 0;
     if (!frameBytes || !frameW || !frameH) {
       unchangedRounds += 1;
-      return { delayMs: backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000, tags: [] };
+      const delayMs = backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000;
+      return {
+        delayMs,
+        tags: [],
+        stats: { confirmedRead: 0, heldCount: 0, sentCount: 0 },
+        debug: { frameW, frameH, unchanged: true, delayMs, candidateCount: 0, readNamesCount: 0, unconfirmedCount: countUnconfirmed(nowMs), confirmedCount: 0 },
+      };
     }
     const fp = frameFingerprint(frameBytes, frameW, frameH);
-    if (fp === lastFingerprint) {
+    const unchanged = fp === lastFingerprint;
+    if (unchanged) {
       unchangedRounds += 1;
     } else {
       unchangedRounds = 0;
       lastFingerprint = fp;
     }
-    // Only feed the confirmation rules on a changed picture: identical
-    // frames would burn the confirm window with duplicate reads.
-    // HUD fix (issue #17 review, 2026-12-24): an unchanged picture still
-    // shows every plate that was seen on the last changed round, so the
-    // confirmed names stay in the overlay output instead of being cleared.
-    // Returning an empty list here made the overlay blink the names off
-    // whenever the scene went still (the reader is skipped on identical
-    // frames, so the round had no reads to report). A changed frame that
-    // no longer shows a plate still clears it (confirmed is recomputed).
+    // HUD fix (issue #17 + #24): an unchanged picture still shows every plate
+    // that was seen on the last changed round, so keep their hold fresh and
+    // keep them in the overlay output instead of blinking them off.
     if (unchangedRounds > 0) {
+      for (const entry of heldPlates.values()) entry.lastSeenMs = nowMs;
+    }
+
+    const hadUnconfirmed = countUnconfirmed(nowMs) > 0;
+    const hasFreshReply = Boolean(reply && reply.type === "result" && confirm && typeof confirm.confirmFromTags === "function");
+
+    // Issue #30: when the picture is unchanged AND no plates are waiting to
+    // confirm (or no fresh reply was supplied), skip confirmation and keep
+    // already-confirmed names (#17 retention). When plates ARE still
+    // unconfirmed and a fresh reply arrived, keep feeding confirmation so a
+    // steady nameplate confirms within a few seconds.
+    if (unchanged && (!hadUnconfirmed || !hasFreshReply)) {
+      const rawDelay = backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000;
+      const delayMs = hadUnconfirmed ? Math.min(rawDelay, UNCONFIRMED_BACKOFF_CAP_MS) : rawDelay;
       return {
-        delayMs: backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000,
+        delayMs,
         tags: confirmed.slice(),
+        stats: { confirmedRead: 0, heldCount: confirmed.length, sentCount: confirmed.length },
+        debug: { frameW, frameH, unchanged: true, delayMs, candidateCount: 0, readNamesCount: 0, unconfirmedCount: countUnconfirmed(nowMs), confirmedCount: confirmed.length },
       };
     }
-    let tags = [];
-    if (reply && reply.type === "result" && confirm && typeof confirm.confirmFromTags === "function") {
+    let confirmedRead = 0;
+    let candidateCount = 0;
+    let readNamesCount = 0;
+    if (hasFreshReply) {
       const items = Array.isArray(reply.items) ? reply.items : [];
-      const nowMs = d.now ? d.now() : Date.now();
+      candidateCount = items.length;
       const ocrTags = items
         .filter((it) => it && typeof it === "object")
         .map((it) => ({
@@ -148,33 +246,87 @@ function createReaderSupervisor(deps) {
           frameMs: nowMs,
         }))
         .filter((t) => t.handle && !isContactCode(t.handle) && Number.isFinite(t.x) && Number.isFinite(t.y));
+      readNamesCount = ocrTags.length;
       const results = confirm.confirmFromTags(ocrTags, states, policy, nowMs);
-      // HUD fix (issue #17): a name stays in the overlay output on EVERY
-      // round it is still being seen. "confirmed" is the round the plate
-      // becomes confirmed; "confirmed-seen" is every later read of that
-      // plate. Before the fix only the transition round was pushed, so the
-      // overlay showed each name for exactly one round and cleared it the
-      // next (which also kept Observed Players empty).
+      // Issue #30: position-grouped single-character flicker consensus across
+      // sibling unconfirmed plates at the same screen location.
+      if (typeof confirm.confirmNearMatchConsensus === "function") {
+        const promoted = confirm.confirmNearMatchConsensus(states, policy);
+        for (const p of promoted) results.push(p);
+      }
+
+      // Issue #30: optional fast confirmation when a cached SENTRY-API record
+      // already validates the exact handle (stored-data-only, zero extra HTTP).
+      if (isKnownCitizen && states && typeof states.values === "function") {
+        for (const r of results) {
+          if (!r || r.event !== "none" || !r.tag || !r.tag.handle) continue;
+          try {
+            if (isKnownCitizen(r.tag.handle) === true) {
+              const handleLower = r.tag.handle.toLowerCase();
+              for (const plate of states.values()) {
+                if (plate && plate.handle === handleLower && plate.status === "unconfirmed") {
+                  plate.status = "confirmed";
+                  plate.name = r.tag.handle;
+                  r.event = "confirmed";
+                  r.output = confirm.plateOutput(plate, r.tag, null);
+                  break;
+                }
+              }
+            }
+          } catch { /* never let optional cache check break a round */ }
+        }
+      }
+
       const keepName = (r) => r && (r.event === "confirmed" || r.event === "confirmed-seen") && r.output && r.output.name;
       const seenIds = new Set();
-      confirmed = results
-        .filter(keepName)
-        .map((r) => ({
-          id: String(r.output.name).toLowerCase(),
-          display: String(r.output.name),
-          x: r.output.box ? r.output.box.x : r.tag.x,
-          y: r.output.box ? r.output.box.y : r.tag.y,
-        }))
-        .filter((t) => {
-          // The overlay keys tags by id; two plates of the same name must
-          // not duplicate a tag (keep the first, i.e. nearest, one).
-          if (seenIds.has(t.id)) return false;
-          seenIds.add(t.id);
-          return true;
-        });
-      tags = confirmed;
+      for (const r of results) {
+        if (!keepName(r)) continue;
+        const id = String(r.output.name).toLowerCase();
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const x = clamp01(r.output.box ? r.output.box.x : r.tag.x);
+        const y = clamp01(r.output.box ? r.output.box.y : r.tag.y);
+        confirmedRead += 1;
+        heldPlates.set(id, { id, display: String(r.output.name), x, y, lastSeenMs: nowMs });
+      }
+      // Position-based jitter tracking: if an unconfirmed OCR read lands right
+      // on top of an already-held plate with at most a 1-char spelling difference,
+      // keep the held plate's position and timestamp fresh instead of dropping it.
+      for (const ocr of ocrTags) {
+        const oid = ocr.handle.toLowerCase();
+        if (seenIds.has(oid)) continue;
+        const ox = clamp01(ocr.x);
+        const oy = clamp01(ocr.y);
+        for (const entry of heldPlates.values()) {
+          if (seenIds.has(entry.id)) continue;
+          const dist = Math.hypot(entry.x - ox, entry.y - oy);
+          if (dist <= POSITION_MATCH_RADIUS && isNearHandle(entry.display, ocr.handle)) {
+            entry.x = ox;
+            entry.y = oy;
+            entry.lastSeenMs = nowMs;
+            seenIds.add(entry.id);
+            break;
+          }
+        }
+      }
     }
-    return { delayMs: backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000, tags };
+    // Prune plates whose hold window has expired.
+    for (const [id, entry] of heldPlates.entries()) {
+      if (nowMs - entry.lastSeenMs > holdMs) {
+        heldPlates.delete(id);
+      }
+    }
+    rebuildConfirmed();
+    const heldCount = Math.max(0, confirmed.length - confirmedRead);
+    const unconfirmedCount = countUnconfirmed(nowMs);
+    const rawDelay = backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000;
+    const delayMs = unconfirmedCount > 0 ? Math.min(rawDelay, UNCONFIRMED_BACKOFF_CAP_MS) : rawDelay;
+    return {
+      delayMs,
+      tags: confirmed.slice(),
+      stats: { confirmedRead, heldCount, sentCount: confirmed.length },
+      debug: { frameW, frameH, unchanged, delayMs, candidateCount, readNamesCount, unconfirmedCount, confirmedCount: confirmed.length },
+    };
   }
 
   return {
@@ -182,10 +334,16 @@ function createReaderSupervisor(deps) {
     reset,
     get confirmedNames() { return confirmed.slice(); },
     get unchangedRounds() { return unchangedRounds; },
+    get hasUnconfirmedPlates() { return countUnconfirmed(d.now ? d.now() : Date.now()) > 0; },
   };
 }
 
 module.exports = {
+  DEFAULT_HOLD_MS,
+  POSITION_MATCH_RADIUS,
+  isNearHandle,
+  UNCONFIRMED_BACKOFF_CAP_MS,
+  UNCONFIRMED_STALE_MS,
   frameFingerprint,
   replyToOverlayTags,
   createReaderSupervisor,

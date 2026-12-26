@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld("sentryHudObserved", {
   get: () => ipcRenderer.invoke("observed-players:get"),
   clear: () => ipcRenderer.invoke("observed-players:clear"),
   refresh: () => ipcRenderer.invoke("observed-players:refresh"),
+  setColumns: (change) => ipcRenderer.invoke("observed-players:columns-set", change),
   onUpdate: (callback) => {
     if (typeof callback !== "function") return;
     ipcRenderer.on("hud:observed-players", (_event, payload) => callback(payload));

@@ -74,7 +74,7 @@ function tag(name, x, y, lines) {
   assert.strictEqual(ui.normalizeTag({ display: "X", x: 1.5, y: 0.5 }), null);
   assert.strictEqual(ui.normalizeTag({ display: "X", x: 0.5, y: -0.1 }), null);
   const many = { display: "X", x: 0.5, y: 0.5, lines: Array.from({ length: 10 }, (_, i) => ({ text: "L" + i })) };
-  assert.strictEqual(ui.normalizeTag(many).lines.length, 6);
+  assert.strictEqual(ui.normalizeTag(many).lines.length, 8); // issue #26: raised modestly from 6
   const odd = ui.normalizeTag({ display: "X", x: 0.5, y: 0.5, lines: [{ text: "A", tone: "weird" }, null, { text: "  " }] });
   assert.strictEqual(odd.lines.length, 1);
   assert.strictEqual(odd.lines[0].tone, "neutral");

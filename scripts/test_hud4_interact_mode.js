@@ -128,6 +128,11 @@ const root = path.join(__dirname, "..");
     // module-scope bindings the slice touches.
     lookupWindow: auxA,
     lookupOpenInInteract: true,
+    // Issue #29: applyAuxiliaryVisibility also drives the profile viewer
+    // window (profileWindow / profileOpenInInteract / showProfileWindow).
+    profileWindow: auxB,
+    profileOpenInInteract: false,
+    showProfileWindow: () => { auxB.show(); auxB.focus && auxB.focus(); },
     showLookupWindow: () => { auxA.show(); auxA.focus && auxA.focus(); },
     console,
   };
@@ -217,8 +222,9 @@ const root = path.join(__dirname, "..");
   // exitInteract action; HUD-5 added onAccount (hud:account) and the
   // HUD-5 correction added onDeviceSignIn (hud:device-signin); HUD-6/7
   // added openReport/openLookup and HUD-8 added onContactLists; GitHub
-  // issue #14 added requestOverlayKeyboard (hud:overlay-keyboard).
-  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "requestOverlayKeyboard", "onContactLists"]);
+  // issue #14 added requestOverlayKeyboard (hud:overlay-keyboard); issue
+  // #29 added openProfile (profile:open).
+  assert.deepStrictEqual(Object.keys(exposed.api), ["onTags", "onWidgetSettings", "onMode", "exitInteract", "moveWidget", "setListTableView", "onAccount", "onDeviceSignIn", "openReport", "openLookup", "openProfile", "requestOverlayKeyboard", "onContactLists"]);
   exposed.api.onTags(() => {});
   exposed.api.onWidgetSettings(() => {});
   exposed.api.onMode(() => {});

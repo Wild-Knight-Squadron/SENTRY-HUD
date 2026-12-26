@@ -99,6 +99,113 @@
     }
   }
 
+  // --- v0.1.6 (issue #27): selectable Observed Players table columns ---
+  const OBS_GROUP_ORDER = ["player", "reputation", "intel", "mainOrg", "affiliateOrgs", "orgs"];
+  const OBS_GROUP_LABELS = {
+    player: "Player",
+    reputation: "Player reputation",
+    intel: "Private intel (signed in)",
+    mainOrg: "Main org",
+    affiliateOrgs: "Affiliate orgs",
+    orgs: "Any org",
+  };
+  const OBS_DEFAULT_COLUMNS = ["org", "rep", "tags"];
+  let observedColumnsSig = "";
+
+  function observedTableSettings(payload) {
+    const t = payload && typeof payload.observedTable === "object" && payload.observedTable ? payload.observedTable : null;
+    const lt = window.SentryHudListTable;
+    if (lt && typeof lt.normalizeObservedTable === "function") return lt.normalizeObservedTable(t);
+    return {
+      columns: t && Array.isArray(t.columns) ? t.columns.slice() : OBS_DEFAULT_COLUMNS.slice(),
+      playerAvatar: Boolean(t && t.playerAvatar === true),
+      mainOrgAvatar: Boolean(t && t.mainOrgAvatar === true),
+    };
+  }
+
+  function saveObservedColumns(change) {
+    const bridge = window.sentryHudObserved;
+    if (!bridge || typeof bridge.setColumns !== "function") return;
+    Promise.resolve(bridge.setColumns(change)).then((payload) => {
+      if (payload && typeof payload === "object") renderObservedPlayers(payload);
+    }).catch(() => {});
+  }
+
+  function renderObservedColumnPicker(settings) {
+    const body = document.getElementById("observed-columns-body");
+    const lt = window.SentryHudListTable;
+    if (!body || !lt || typeof lt.columnChoices !== "function") return;
+    const sig = JSON.stringify(settings);
+    if (sig === observedColumnsSig && body.childNodes && body.childNodes.length) return;
+    observedColumnsSig = sig;
+    body.textContent = "";
+    const choices = lt.columnChoices();
+    for (const group of OBS_GROUP_ORDER) {
+      const inGroup = choices.filter((c) => c.group === group);
+      if (!inGroup.length) continue;
+      const head = document.createElement("div");
+      head.className = "observed-columns-group";
+      head.textContent = OBS_GROUP_LABELS[group] || group;
+      body.appendChild(head);
+      const ul = document.createElement("ul");
+      ul.className = "observed-columns-list";
+      for (const c of inGroup) {
+        const li = document.createElement("li");
+        li.className = "observed-column-item";
+        li.setAttribute("data-key", c.key);
+        const label = document.createElement("label");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = lt.columnsInclude(settings.columns, c.key);
+        cb.addEventListener("change", () => {
+          saveObservedColumns({ columns: lt.toggleColumn(settings.columns, c.key, cb.checked) });
+        });
+        label.appendChild(cb);
+        const t = document.createElement("span");
+        t.textContent = " " + c.label;
+        label.appendChild(t);
+        li.appendChild(label);
+        ul.appendChild(li);
+      }
+      body.appendChild(ul);
+    }
+    const avatar = (cls, text, prop) => {
+      const label = document.createElement("label");
+      label.className = "observed-column-avatar " + cls;
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = settings[prop] === true;
+      cb.addEventListener("change", () => {
+        const change = {};
+        change[prop] = cb.checked;
+        saveObservedColumns(change);
+      });
+      label.appendChild(cb);
+      const t = document.createElement("span");
+      t.textContent = " " + text;
+      label.appendChild(t);
+      body.appendChild(label);
+    };
+    avatar("observed-player-avatar", "Show the player avatar left of the name", "playerAvatar");
+    avatar("observed-org-avatar", "Show the main org avatar left of the name", "mainOrgAvatar");
+  }
+
+  function observedAvatarCell(row, settings, lt) {
+    const td = document.createElement("td");
+    td.className = "observed-avatars";
+    const avs = lt && typeof lt.avatarsFor === "function"
+      ? lt.avatarsFor(row, { player: settings.playerAvatar === true, mainOrg: settings.mainOrgAvatar === true })
+      : [];
+    for (const a of avs) {
+      const img = document.createElement("img");
+      img.className = "observed-avatar observed-avatar-" + a.kind;
+      img.alt = "";
+      img.src = a.src;
+      td.appendChild(img);
+    }
+    return td;
+  }
+
   function renderObservedPlayers(payload) {
     lastObservedPayload = payload && typeof payload === "object" ? payload : { totalObserved: 0, tabs: [] };
     const tabsEl = document.getElementById("observed-tabs");
@@ -107,6 +214,8 @@
     const badgeEl = document.getElementById("observed-count-badge");
     const tabs = Array.isArray(lastObservedPayload.tabs) ? lastObservedPayload.tabs : [];
     const total = Number(lastObservedPayload.totalObserved) || 0;
+    const tableSettings = observedTableSettings(lastObservedPayload);
+    renderObservedColumnPicker(tableSettings);
 
     if (badgeEl) badgeEl.textContent = String(total);
     if (!tabsEl || !bodyEl) return;
@@ -130,7 +239,12 @@
 
     const activeTab = tabs.find((t) => t.id === activeObservedTabId) || tabs[0] || null;
     if (noteEl) {
-      if (activeTab && activeTab.repUnavailable) {
+      if (activeTab && activeTab.needsSignIn) {
+        // v0.1.6 (issue #28 part 2): a list whose rules or grouping use a
+        // signed-in-only field shows this short note while signed out.
+        noteEl.textContent = "This list needs sign-in for private intel; sign in to see its players.";
+        noteEl.hidden = false;
+      } else if (activeTab && activeTab.repUnavailable) {
         noteEl.textContent = "Reputation data is not available yet for observed players; other filters still apply.";
         noteEl.hidden = false;
       } else {
@@ -140,7 +254,9 @@
     }
 
     bodyEl.textContent = "";
-    if (!activeTab || !Array.isArray(activeTab.rows) || activeTab.rows.length === 0) {
+    const groups = activeTab && Array.isArray(activeTab.groups) ? activeTab.groups : null;
+    const hasGroups = Boolean(groups && groups.length);
+    if (!activeTab || (!hasGroups && (!Array.isArray(activeTab.rows) || activeTab.rows.length === 0))) {
       const empty = document.createElement("div");
       empty.className = "observed-empty";
       empty.textContent = total === 0
@@ -150,11 +266,52 @@
       return;
     }
 
+    // v0.1.6 (issue #28 part 2): a tab carrying groups renders one table
+    // per group under a group header (label + count, "No value" last);
+    // an ungrouped tab keeps the single flat table unchanged.
+    if (hasGroups) {
+      for (const group of groups) {
+        const head = document.createElement("div");
+        head.className = "observed-group-head";
+        const title = document.createElement("span");
+        title.className = "observed-group-title";
+        title.textContent = String(group && group.label != null ? group.label : "");
+        head.appendChild(title);
+        const count = document.createElement("span");
+        count.className = "observed-group-count";
+        count.textContent = String(group && Number.isFinite(Number(group.count)) ? Number(group.count) : 0);
+        head.appendChild(count);
+        bodyEl.appendChild(head);
+        bodyEl.appendChild(makeObservedTable(Array.isArray(group && group.rows) ? group.rows : []));
+      }
+      return;
+    }
+
+    bodyEl.appendChild(makeObservedTable(activeTab.rows));
+  }
+
+  // One observed-players table for a row list (flat tab or one group).
+  // v0.1.6 (issue #27): honors the shared observed-table settings (column
+  // picker + avatar toggles) for every table; the settings are module-scope
+  // state driven by lastObservedPayload, so each group table reads them here.
+  function makeObservedTable(rows) {
+    const tableSettings = observedTableSettings(lastObservedPayload);
+    const lt = window.SentryHudListTable || null;
+    const custom = JSON.stringify(tableSettings.columns) !== JSON.stringify(OBS_DEFAULT_COLUMNS);
+    const cols = lt && typeof lt.columnsFor === "function" ? lt.columnsFor(tableSettings.columns) : [];
+    const showAvatars = tableSettings.playerAvatar === true || tableSettings.mainOrgAvatar === true;
     const table = document.createElement("table");
     table.className = "observed-table";
     const thead = document.createElement("thead");
     const hr = document.createElement("tr");
-    for (const col of ["Player", "Org", "Rep", "Tags", "Last Seen"]) {
+    if (showAvatars) {
+      const th = document.createElement("th");
+      th.className = "observed-avatars";
+      th.textContent = "";
+      hr.appendChild(th);
+    }
+    const headers = custom ? ["Player"].concat(cols.map((c) => c.label)).concat(["Last Seen"]) : ["Player", "Org", "Rep", "Tags", "Last Seen"];
+    for (const col of headers) {
       const th = document.createElement("th");
       th.textContent = col;
       hr.appendChild(th);
@@ -163,12 +320,27 @@
     table.appendChild(thead);
 
     const tbody = document.createElement("tbody");
-    for (const row of activeTab.rows) {
+    for (const row of rows) {
       const tr = document.createElement("tr");
+      if (showAvatars) tr.appendChild(observedAvatarCell(row, tableSettings, lt));
 
       const tdHandle = document.createElement("td");
       tdHandle.textContent = row.handle || row.id || "";
       tr.appendChild(tdHandle);
+
+      if (custom) {
+        for (const c of cols) {
+          const td = document.createElement("td");
+          const text = lt.cellText({ ...row, name: row.handle }, c.id);
+          td.textContent = text || (row.lookupState === "looking" ? "Looking up..." : "-");
+          tr.appendChild(td);
+        }
+        const tdSeenC = document.createElement("td");
+        tdSeenC.textContent = formatTime(row.lastSeenAt) || "-";
+        tr.appendChild(tdSeenC);
+        tbody.appendChild(tr);
+        continue;
+      }
 
       const tdOrg = document.createElement("td");
       tdOrg.textContent = row.org || (row.lookupState === "looking" ? "Looking up..." : "-");
@@ -203,7 +375,7 @@
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
-    bodyEl.appendChild(table);
+    return table;
   }
 
   function wireObserved() {

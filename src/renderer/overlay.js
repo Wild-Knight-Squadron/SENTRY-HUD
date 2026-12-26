@@ -97,6 +97,54 @@
   // shown list: { id, name, selected, repUnavailable, fields, rows, total }).
   let contactListsPayloadData = null;
 
+  // Issue #29: click-vs-drag classification and the profile-open request
+  // live in the shared module (src/shared/profile-viewer.js), loaded by
+  // profile.html; overlay.html does not load it, so the small pure helpers
+  // are mirrored here with the same constants. A pointer movement up to
+  // 6 px between press and release is a click (open the profile); a larger
+  // one is a drag (move the widget). play mode never opens anything.
+  const CLICK_SLOP_PX = 6;
+  function classifyPointerGesture(start, end, slopPx) {
+    const s = start && typeof start === "object" ? start : null;
+    const e = end && typeof end === "object" ? end : null;
+    if (!s || !e) return "click";
+    const sx = Number(s.x);
+    const sy = Number(s.y);
+    const ex = Number(e.x);
+    const ey = Number(e.y);
+    if (![sx, sy, ex, ey].every(Number.isFinite)) return "click";
+    const slop = Number.isFinite(Number(slopPx)) && Number(slopPx) >= 0 ? Number(slopPx) : CLICK_SLOP_PX;
+    const dx = ex - sx;
+    const dy = ey - sy;
+    return Math.sqrt(dx * dx + dy * dy) <= slop ? "click" : "drag";
+  }
+  function normalizeProfileId(id) {
+    const s = String(id == null ? "" : id).trim();
+    if (!s || s.length > 96) return "";
+    if (/[\s<>"'`\\\/]/.test(s)) return "";
+    if (/^\[(HIDDEN|REDACTED)\]$/i.test(s)) return "";
+    return s;
+  }
+  // Open one citizen's SENTRY profile in the profile viewer window through
+  // the main process (the main process validates interact mode). Junk
+  // handles never open anything; the call never throws in the UI.
+  function openProfileForCitizen(handle) {
+    if (mode !== "interact") return;
+    const id = normalizeProfileId(handle);
+    if (!id) return;
+    if (!window.sentryHud || typeof window.sentryHud.openProfile !== "function") return;
+    Promise.resolve(window.sentryHud.openProfile({ kind: "citizen", id: id })).catch(() => { /* never throw in the UI */ });
+  }
+  // Issue #29: a name tag click opens the confirmed citizen handle when the
+  // lookup resolved, else the displayed name (the main process resolves the
+  // record; a still-looking-up tag shows "Looking up...").
+  function openProfileForTag(entry) {
+    if (mode !== "interact") return;
+    const tag = entry && entry.tag;
+    if (!tag) return;
+    openProfileForCitizen(tag.repHandle || tag.handle || tag.display);
+  }
+
   function hostSize() {
     return { width: window.innerWidth || 1, height: window.innerHeight || 1 };
   }
@@ -143,10 +191,14 @@
   function bindDraggable(node, entry) {
     if (!node || typeof node.addEventListener !== "function") return;
     let dragging = false;
+    let downAt = null;
     const grab = { x: 0, y: 0 };
     node.addEventListener("pointerdown", (ev) => {
       if (mode !== "interact" || !ev || ev.button !== 0) return;
       dragging = true;
+      // Issue #29: remember the press place so pointerup can tell a click
+      // (open the profile) from a drag (move the widget).
+      downAt = { x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0 };
       // Keep the grab offset: where the pointer is inside the widget when
       // it is picked up, so the widget does not jump to the pointer and
       // stays under it for the whole drag. The offset is read from the
@@ -173,6 +225,19 @@
     const finish = (ev) => {
       if (!dragging) return;
       dragging = false;
+      // Issue #29: a small movement between press and release is a click
+      // (open the player's SENTRY profile in interact mode); a larger one
+      // is a drag and keeps the existing drop behavior. Play mode is
+      // click-through: openProfile never runs there (the main process also
+      // validates the mode).
+      const upAt = ev && Number.isFinite(ev.clientX) ? { x: ev.clientX, y: ev.clientY } : null;
+      const gesture = classifyPointerGesture(downAt, upAt);
+      if (gesture === "click") {
+        downAt = null;
+        openProfileForTag(entry);
+        return;
+      }
+      downAt = null;
       // Apply the final pointer position (with the grab offset) so the drop
       // is always at the pointerup location, even when pointerup fires
       // without an intervening pointermove (a click-drag-release).
@@ -233,6 +298,7 @@
 
   function renderCfg() {
     return {
+      enabled: widgetCfg.enabled !== false,
       layout: widgetCfg.layout,
       anchor: widgetCfg.anchor,
       gapPx: widgetCfg.gapPx,
@@ -300,21 +366,216 @@
     node.addEventListener("pointerup", endDrag);
   }
 
+  // v0.1.6 (issue #27): expanded table view helpers (pure module loaded by
+  // overlay.html). Missing module -> compact view only.
+  const listTable = window.SentryHudListTable || null;
+  // Issue #31 (v0.1.6 combine): the expanded table is a view for the current
+  // interact session. It only draws in interact mode; when interact mode
+  // ends the widget falls back to the compact rows. The persisted expanded
+  // flag is never touched by the mode change, so re-entering interact mode
+  // shows the expanded table again (issue #27: the state survives leaving
+  // interact mode and restarting).
+
+  function sendTableView(change) {
+    if (mode !== "interact") return;
+    if (window.sentryHud && typeof window.sentryHud.setListTableView === "function") {
+      window.sentryHud.setListTableView(change).catch(() => {});
+    }
+  }
+
+  function stopDragStart(el) {
+    el.addEventListener("pointerdown", (ev) => { if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation(); });
+  }
+
+  // Expand/collapse toggle, interact mode only (the overlay is click-through
+  // in play mode). The expanded state itself stays visible in play mode.
+  function appendExpandToggle(v, container) {
+    if (mode !== "interact") return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "overlay-lists-expand";
+    const expanded = v.expanded === true;
+    btn.textContent = expanded ? "Collapse" : "Expand";
+    btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+    btn.setAttribute("aria-label", (expanded ? "Collapse " : "Expand ") + String(v.name == null ? v.id : v.name));
+    stopDragStart(btn);
+    btn.addEventListener("click", (ev) => {
+      if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+      sendTableView({ id: String(v.id == null ? "" : v.id), expanded: !expanded });
+    });
+    container.appendChild(btn);
+  }
+
+  function avatarImg(kind, src) {
+    const img = document.createElement("img");
+    img.className = kind === "org" ? "overlay-lists-avatar overlay-lists-org-avatar" : "overlay-lists-avatar overlay-lists-player-avatar";
+    img.setAttribute("src", src);
+    img.setAttribute("alt", "");
+    img.setAttribute("aria-hidden", "true");
+    return img;
+  }
+
+  function buildTableContent(v, container) {
+    const wrap = document.createElement("div");
+    wrap.className = "overlay-lists-table-wrap";
+    const table = document.createElement("table");
+    table.className = "overlay-lists-table";
+    const cols = listTable.columnsFor(Array.isArray(v.tableColumns) ? v.tableColumns : []);
+    const sortKey = listTable.normalizeSortKey(v.tableSort);
+    const dir = v.tableDir === "desc" ? "desc" : "asc";
+    const showAvatars = v.tablePlayerAvatar === true || v.tableMainOrgAvatar === true;
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    const headers = [{ id: "player.handle", label: "Player" }].concat(cols);
+    for (const c of headers) {
+      const th = document.createElement("th");
+      th.setAttribute("scope", "col");
+      const active = sortKey === c.id || (c.id === "player.handle" && sortKey === "player.handle");
+      if (active) th.setAttribute("aria-sort", dir === "desc" ? "descending" : "ascending");
+      const label = c.label + (active ? (dir === "desc" ? " \u25bc" : " \u25b2") : "");
+      if (mode === "interact") {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "overlay-lists-sort";
+        b.textContent = label;
+        stopDragStart(b);
+        b.addEventListener("click", (ev) => {
+          if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+          const next = listTable.nextSort({ sort: sortKey, dir }, c.id);
+          sendTableView({ id: String(v.id == null ? "" : v.id), tableSort: next.sort, tableDir: next.dir });
+        });
+        th.appendChild(b);
+      } else {
+        th.textContent = label;
+      }
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    const tbody = document.createElement("tbody");
+    const rows = Array.isArray(v.rows) ? v.rows : [];
+    for (const r of rows) {
+      if (!r || typeof r !== "object") continue;
+      const tr = document.createElement("tr");
+      tr.className = "overlay-lists-trow";
+      const nameTd = document.createElement("td");
+      nameTd.className = "overlay-lists-handle";
+      if (showAvatars) {
+        // Only data: URIs pass; a missing avatar is simply omitted.
+        const avs = listTable.avatarsFor(r, { player: v.tablePlayerAvatar === true, mainOrg: v.tableMainOrgAvatar === true });
+        for (const a of avs) nameTd.appendChild(avatarImg(a.kind, a.src));
+      }
+      const nm = document.createElement("span");
+      nm.textContent = String(r.name == null ? "" : r.name);
+      nameTd.appendChild(nm);
+      tr.appendChild(nameTd);
+      for (const c of cols) {
+        const td = document.createElement("td");
+        td.textContent = listTable.cellText(r, c.id);
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    if (!rows.length && !v.repUnavailable) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.className = "overlay-lists-empty";
+      td.setAttribute("colspan", String(headers.length));
+      td.textContent = "No matching players yet.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    container.appendChild(wrap);
+    // Scroll inside the widget through the CSSOM only (no style attribute).
+    if (wrap.style) {
+      wrap.style.maxHeight = "320px";
+      wrap.style.overflow = "auto";
+    }
+  }
+
   function buildListContent(v, container) {
     const head = document.createElement("h3");
     head.className = "overlay-lists-name";
     head.textContent = String(v.name == null ? v.id : v.name);
     container.appendChild(head);
+    appendExpandToggle(v, container);
+    // v0.1.6 (issue #28 part 3): a list whose rules or grouping use private
+    // intel fields shows a short "needs sign-in" note (signed out only).
+    if (v.needsSignIn === true) {
+      const signIn = document.createElement("p");
+      signIn.className = "overlay-lists-note overlay-lists-signin-note";
+      signIn.textContent = "Needs sign-in to show private intel fields";
+      container.appendChild(signIn);
+    }
     if (v.repUnavailable) {
       const note = document.createElement("p");
       note.className = "overlay-lists-note";
       note.textContent = "Reputation not available yet";
       container.appendChild(note);
     }
+    const viewExpanded = v.expanded === true && mode === "interact";
+    const groups = Array.isArray(v.groups) ? v.groups : [];
+    const hasGroups = Boolean(v.groupBy) && groups.length > 0;
+    if (viewExpanded && listTable && !hasGroups) {
+      buildTableContent(v, container);
+      const tcount = document.createElement("p");
+      tcount.className = "overlay-lists-count";
+      const ttotal = Number(v.total);
+      tcount.textContent = Number.isFinite(ttotal) ? String(ttotal) + " player" + (ttotal === 1 ? "" : "s") : "";
+      container.appendChild(tcount);
+      return;
+    }
+    // v0.1.6 (issue #28 part 3): a grouped list renders one header per
+    // group (value + count; "No value" last). Without a grouping the flat
+    // row list renders exactly as before. A list expanded into the table
+    // (issue #27) never carries grouping rows; when one somehow does, the
+    // compact grouped rendering is the safe fallback.
+    if (hasGroups) {
+      for (const g of groups) {
+        if (!g || typeof g !== "object") continue;
+        const ghead = document.createElement("div");
+        ghead.className = "overlay-lists-group-head";
+        const gtitle = document.createElement("span");
+        gtitle.className = "overlay-lists-group-title";
+        gtitle.textContent = String(g.label == null || g.label === "" ? "No value" : g.label);
+        ghead.appendChild(gtitle);
+        const gcount = document.createElement("span");
+        gcount.className = "overlay-lists-group-count";
+        gcount.textContent = String(Number(g.count) || 0);
+        ghead.appendChild(gcount);
+        container.appendChild(ghead);
+        appendListRows(g && Array.isArray(g.rows) ? g.rows : [], fieldsOf(v), container);
+      }
+    } else if (v.repUnavailable) {
+      // The pre-#28 rule: an unavailable reputation state replaces the
+      // empty-row state instead of adding a "No matching players yet" line.
+      const ul = document.createElement("ul");
+      ul.className = "overlay-lists-rows";
+      container.appendChild(ul);
+    } else {
+      appendListRows(Array.isArray(v.rows) ? v.rows : [], fieldsOf(v), container, true);
+    }
+    const count = document.createElement("p");
+    count.className = "overlay-lists-count";
+    const total = Number(v.total);
+    count.textContent = Number.isFinite(total) ? String(total) + " player" + (total === 1 ? "" : "s") : "";
+    container.appendChild(count);
+  }
+
+  function fieldsOf(v) {
+    return Array.isArray(v && v.fields) ? v.fields : [];
+  }
+
+  // One <li> per matched player: handle + the picked field details. Used by
+  // both the flat and the grouped renderings so a row always looks the same.
+  // showEmpty keeps the pre-#28 rule: the empty state only renders when the
+  // caller asks for it (the repUnavailable state replaces it on the flat
+  // path; grouped groups always render their own rows).
+  function appendListRows(rows, fields, container, showEmpty) {
     const ul = document.createElement("ul");
     ul.className = "overlay-lists-rows";
-    const fields = Array.isArray(v.fields) ? v.fields : [];
-    const rows = Array.isArray(v.rows) ? v.rows : [];
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;
       const li = document.createElement("li");
@@ -323,6 +584,27 @@
       nameEl.className = "overlay-lists-handle";
       nameEl.textContent = String(r.name == null ? "" : r.name);
       li.appendChild(nameEl);
+      // Issue #29: in interact mode a player row is clickable: a small
+      // pointer movement between press and release opens that player's
+      // SENTRY profile in the profile viewer window; a larger movement is
+      // the widget drag (bindListWidgetDrag handles it on the card). Play
+      // mode never opens anything (the main process also validates).
+      if (mode === "interact" && typeof li.addEventListener === "function") {
+        const handle = String(r.handle == null ? r.name : r.handle);
+        let rowDownAt = null;
+        li.addEventListener("pointerdown", (ev) => {
+          if (mode !== "interact" || !ev || ev.button !== 0) return;
+          rowDownAt = { x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0 };
+        });
+        li.addEventListener("pointerup", (ev) => {
+          if (!rowDownAt) return;
+          const upAt = ev && Number.isFinite(ev.clientX) ? { x: ev.clientX, y: ev.clientY } : null;
+          const gesture = classifyPointerGesture(rowDownAt, upAt);
+          rowDownAt = null;
+          if (gesture === "click") openProfileForCitizen(handle);
+        });
+        li.addEventListener("pointercancel", () => { rowDownAt = null; });
+      }
       const detail = [];
       if (fields.indexOf("mainOrg") !== -1 && r.org) detail.push(String(r.org));
       if (fields.indexOf("reputation") !== -1 && r.rep !== null && r.rep !== undefined) {
@@ -331,23 +613,18 @@
       if (detail.length) {
         const meta = document.createElement("span");
         meta.className = "overlay-lists-meta";
-        meta.textContent = detail.join(" · ");
+        meta.textContent = detail.join(" \u00b7 ");
         li.appendChild(meta);
       }
       ul.appendChild(li);
     }
-    if (!rows.length && !v.repUnavailable) {
+    if (showEmpty && !ul.children.length) {
       const li = document.createElement("li");
       li.className = "overlay-lists-empty";
       li.textContent = "No matching players yet.";
       ul.appendChild(li);
     }
     container.appendChild(ul);
-    const count = document.createElement("p");
-    count.className = "overlay-lists-count";
-    const total = Number(v.total);
-    count.textContent = Number.isFinite(total) ? String(total) + " player" + (total === 1 ? "" : "s") : "";
-    container.appendChild(count);
   }
 
   function renderContactLists() {
@@ -402,7 +679,8 @@
   }
 
   function repaint() {
-    ui.render(stage, { mode: mode, tags: tags }, hostSize(), renderCfg());
+    const shownTags = widgetCfg.enabled === false ? [] : tags;
+    ui.render(stage, { mode: mode, tags: shownTags }, hostSize(), renderCfg());
   }
 
   // HUD-4: show the interact-mode visuals only in interact mode (grid,
@@ -494,8 +772,12 @@
         const state = ["ready", "looking", "not_found", "error"].indexOf(t.state) !== -1 ? t.state : "ready";
         const lines = (Array.isArray(t.lines) ? t.lines : [])
           .filter((l) => l && typeof l === "object" && String(l.text || "").trim())
-          .slice(0, 6)
+          .slice(0, 8)
           .map((l) => ({ text: String(l.text).trim().slice(0, 80), tone: String(l.tone || "neutral") }));
+        const dataUri = (v) => {
+          const s = typeof v === "string" ? v.trim() : "";
+          return s.indexOf("data:image/") === 0 ? s : "";
+        };
         return {
           id: String(t.id == null ? t.display : t.id),
           display: t.display,
@@ -503,6 +785,8 @@
           y: Number(t.y),
           state,
           lines,
+          playerAvatar: dataUri(t.playerAvatar),
+          orgAvatar: dataUri(t.orgAvatar),
         };
       });
     updateReportTarget();
