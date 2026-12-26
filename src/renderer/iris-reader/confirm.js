@@ -286,23 +286,105 @@ function selectReads(candidates, budget) {
   return fresh.concat(unclear).slice(0, Math.max(0, budget)).map((c) => c.id);
 }
 
-/* IRIS ReadPolicy.IsConfirmable: the confirm rule itself (windowed tail of reads) */
-function isConfirmable(recent, n, window, lineHeight, settings) {
-  const s = settings || defaultPipelineSettings();
-  const last = recent[recent.length - 1];
-  const frames = new Set();
-  let minWidth = Number.MAX_VALUE;
-  let maxWidth = Number.MIN_VALUE;
-  for (let count = 1; count <= window; count++) {
-    const r = recent[recent.length - count];
-    if (r.kind !== ReadKind.Name || r.name !== last.name) return false;
-    frames.add(r.frame);
-    minWidth = Math.min(minWidth, r.nameWidth);
-    maxWidth = Math.max(maxWidth, r.nameWidth);
-    if (count < n || last.ms - r.ms < s.ConfirmSpanMs - 1e-6 || frames.size < n) continue;
-    return maxWidth - minWidth <= Math.max(s.StableWidthMinPx, s.StableWidthLines * lineHeight);
+// True when two handles are case-insensitively equal, or both have length >= 6
+// and differ by at most one character (single-char OCR flicker, issue #30).
+function editDistanceAtMostOne(a, b) {
+  const sa = String(a || "").toLowerCase();
+  const sb = String(b || "").toLowerCase();
+  if (!sa || !sb) return false;
+  if (sa === sb) return true;
+  if (sa.length < 6 || sb.length < 6) return false;
+  if (Math.abs(sa.length - sb.length) > 1) return false;
+  if (sa.length === sb.length) {
+    let diff = 0;
+    for (let i = 0; i < sa.length; i += 1) {
+      if (sa[i] !== sb[i]) diff += 1;
+      if (diff > 1) return false;
+    }
+    return diff <= 1;
   }
-  return false;
+  const shorter = sa.length < sb.length ? sa : sb;
+  const longer = sa.length < sb.length ? sb : sa;
+  let i = 0;
+  let j = 0;
+  let diffs = 0;
+  while (i < shorter.length && j < longer.length) {
+    if (shorter[i] === longer[j]) { i += 1; j += 1; }
+    else {
+      diffs += 1;
+      if (diffs > 1) return false;
+      j += 1;
+    }
+  }
+  return true;
+}
+
+/* IRIS ReadPolicy.IsConfirmable + issue #30 single-char flicker consensus.
+ * Returns the confirmed handle string when confirmable, or null otherwise. */
+function findConsensusName(recent, n, window, lineHeight, settings) {
+  const s = settings || defaultPipelineSettings();
+  if (!Array.isArray(recent) || recent.length < n) return null;
+  const maxWin = Math.min(recent.length, Math.max(window, n + 1));
+  const last = recent[recent.length - 1];
+  const widthTol = Math.max(s.StableWidthMinPx, s.StableWidthLines * lineHeight);
+
+  // 1) Fast path: exact agreeing reads (original IRIS rule).
+  {
+    const frames = new Set();
+    let minWidth = Number.MAX_VALUE;
+    let maxWidth = Number.MIN_VALUE;
+    let exactOk = true;
+    for (let count = 1; count <= Math.min(recent.length, window); count++) {
+      const r = recent[recent.length - count];
+      if (r.kind !== ReadKind.Name || r.name !== last.name) { exactOk = false; break; }
+      frames.add(r.frame);
+      minWidth = Math.min(minWidth, r.nameWidth);
+      maxWidth = Math.max(maxWidth, r.nameWidth);
+      if (count < n || last.ms - r.ms < s.ConfirmSpanMs - 1e-6 || frames.size < n) continue;
+      if (maxWidth - minWidth <= widthTol) return last.name;
+    }
+    if (!exactOk) { /* fall through to near-match consensus */ }
+  }
+
+  // 2) Single-character OCR flicker consensus (issue #30):
+  // Within the tail window, if >= n distinct-frame Name reads span >= ConfirmSpanMs
+  // with stable widths, a majority reading appears >= ceil(n/2) times (at least 2),
+  // and every supporting read is within edit distance 1 of that majority reading,
+  // confirm the majority reading without confirming the flickered typo.
+  const slice = recent.slice(recent.length - maxWin).filter((r) => r && r.kind === ReadKind.Name && r.name);
+  if (slice.length < n) return null;
+  const counts = new Map();
+  const displayFor = new Map();
+  for (const r of slice) {
+    const key = String(r.name).toLowerCase();
+    counts.set(key, (counts.get(key) || 0) + 1);
+    displayFor.set(key, r.name);
+  }
+  let bestKey = "";
+  let bestCount = 0;
+  for (const [key, cnt] of counts.entries()) {
+    if (cnt > bestCount) { bestKey = key; bestCount = cnt; }
+  }
+  const minMajority = Math.max(2, Math.ceil(n / 2));
+  if (!bestKey || bestCount < minMajority) return null;
+  const supporting = slice.filter((r) => editDistanceAtMostOne(r.name, bestKey));
+  if (supporting.length < n) return null;
+  const frames = new Set(supporting.map((r) => r.frame));
+  if (frames.size < n) return null;
+  const span = supporting[supporting.length - 1].ms - supporting[0].ms;
+  if (span < s.ConfirmSpanMs - 1e-6) return null;
+  let minW = Number.MAX_VALUE;
+  let maxW = Number.MIN_VALUE;
+  for (const r of supporting) {
+    minW = Math.min(minW, r.nameWidth);
+    maxW = Math.max(maxW, r.nameWidth);
+  }
+  if (maxW - minW > widthTol) return null;
+  return displayFor.get(bestKey) || null;
+}
+
+function isConfirmable(recent, n, window, lineHeight, settings) {
+  return Boolean(findConsensusName(recent, n, window, lineHeight, settings));
 }
 
 /* One mutable plate state, IRIS PlateState + ReadPolicy.Apply */
@@ -374,10 +456,13 @@ class ReadPolicy {
 
     const recent = plate.recent;
     const n = s.ConfirmReads;
-    if (kind === ReadKind.Name && recent.length >= n && isConfirmable(recent, n, Math.min(recent.length, s.ConfirmWindowReads), observation.lineHeight, s)) {
-      plate.status = PlateStatus.Confirmed;
-      plate.name = name;
-      return { event: PolicyEvent.Confirmed, kind, name, duplicateOf: null };
+    if (kind === ReadKind.Name && recent.length >= n) {
+      const agreed = findConsensusName(recent, n, Math.min(recent.length, s.ConfirmWindowReads), observation.lineHeight, s);
+      if (agreed) {
+        plate.status = PlateStatus.Confirmed;
+        plate.name = agreed;
+        return { event: PolicyEvent.Confirmed, kind, name: agreed, duplicateOf: null };
+      }
     }
 
     const stopCount = s.StopReads;
@@ -490,6 +575,65 @@ function confirmFromTags(tags, states, policy, frameMs) {
   return out;
 }
 
+
+/* Issue #30: position-grouped single-character flicker consensus across
+ * unconfirmed plates at the same screen location. When a 13-char handle
+ * flickers one character on frame 2, confirmFromTags keeps each spelling
+ * in its own PlateState; this helper checks whether nearby unconfirmed
+ * plates within PlateMatchDistance whose handles differ by <= 1 char
+ * collectively satisfy ConfirmReads with a clear majority reading (>= 2
+ * exact reads), and promotes the majority plate to Confirmed. */
+function confirmNearMatchConsensus(states, policy) {
+  const promoted = [];
+  if (!states || typeof states.values !== "function") return promoted;
+  const s = policy && policy.settings ? policy.settings : defaultPipelineSettings();
+  const maxDist = Number.isFinite(s.PlateMatchDistance) && s.PlateMatchDistance > 0
+    ? s.PlateMatchDistance
+    : defaultPipelineSettings().PlateMatchDistance;
+  const n = s.ConfirmReads || 3;
+  const unconfirmed = [];
+  for (const plate of states.values()) {
+    if (!plate || plate.status !== PlateStatus.Unconfirmed) continue;
+    if (!plate.handle || plate.handle.length < 6) continue;
+    if (!Number.isFinite(plate.x) || !Number.isFinite(plate.y)) continue;
+    unconfirmed.push(plate);
+  }
+  for (const anchor of unconfirmed) {
+    if (anchor.status === PlateStatus.Confirmed) continue;
+    const anchorReads = anchor.recent.filter((r) => r && r.kind === ReadKind.Name);
+    if (anchorReads.length < Math.max(2, Math.ceil(n / 2))) continue;
+    const merged = anchorReads.slice();
+    for (const other of unconfirmed) {
+      if (other === anchor || other.status === PlateStatus.Confirmed) continue;
+      if (!editDistanceAtMostOne(anchor.handle, other.handle)) continue;
+      const dist = Math.hypot(anchor.x - other.x, anchor.y - other.y);
+      if (dist > maxDist) continue;
+      for (const r of other.recent) {
+        if (r && r.kind === ReadKind.Name) merged.push(r);
+      }
+    }
+    if (merged.length < n) continue;
+    merged.sort((a, b) => a.ms - b.ms);
+    const agreed = findConsensusName(merged, n, merged.length, 12, s);
+    if (agreed && agreed.toLowerCase() === anchor.handle) {
+      anchor.status = PlateStatus.Confirmed;
+      anchor.name = agreed;
+      promoted.push({
+        event: PolicyEvent.Confirmed,
+        output: {
+          name: agreed,
+          distance: null,
+          colour: null,
+          box: { x: anchor.x, y: anchor.y, w: 0.08, h: 0.02 },
+          confidence: "confirmed",
+        },
+        tag: { handle: agreed, x: anchor.x, y: anchor.y },
+      });
+    }
+  }
+  return promoted;
+}
+
 module.exports = {
   ReadKind,
   PlateStatus,
@@ -512,6 +656,9 @@ module.exports = {
   RATE_NAMES,
   scanGeometryCreate,
   selectReads,
+  editDistanceAtMostOne,
+  findConsensusName,
+  confirmNearMatchConsensus,
   isConfirmable,
   PlateState,
   ReadPolicy,
