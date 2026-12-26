@@ -248,6 +248,24 @@ select {
   border: 1px dashed rgba(0, 180, 216, 0.25);
   border-radius: 4px;
 }
+/* v0.1.6 (issue #28 part 2): grouped Observed Players tab headers. */
+.observed-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 10px 0 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid rgba(0, 180, 216, 0.25);
+}
+.observed-group-title {
+  color: #7de3ff;
+  font-weight: 600;
+  font-size: 13px;
+}
+.observed-group-count {
+  color: #9fc6d4;
+  font-size: 12px;
+}
 .observed-tag {
   display: inline-block;
   margin: 1px 4px 1px 0;

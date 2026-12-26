@@ -239,7 +239,12 @@
 
     const activeTab = tabs.find((t) => t.id === activeObservedTabId) || tabs[0] || null;
     if (noteEl) {
-      if (activeTab && activeTab.repUnavailable) {
+      if (activeTab && activeTab.needsSignIn) {
+        // v0.1.6 (issue #28 part 2): a list whose rules or grouping use a
+        // signed-in-only field shows this short note while signed out.
+        noteEl.textContent = "This list needs sign-in for private intel; sign in to see its players.";
+        noteEl.hidden = false;
+      } else if (activeTab && activeTab.repUnavailable) {
         noteEl.textContent = "Reputation data is not available yet for observed players; other filters still apply.";
         noteEl.hidden = false;
       } else {
@@ -249,7 +254,9 @@
     }
 
     bodyEl.textContent = "";
-    if (!activeTab || !Array.isArray(activeTab.rows) || activeTab.rows.length === 0) {
+    const groups = activeTab && Array.isArray(activeTab.groups) ? activeTab.groups : null;
+    const hasGroups = Boolean(groups && groups.length);
+    if (!activeTab || (!hasGroups && (!Array.isArray(activeTab.rows) || activeTab.rows.length === 0))) {
       const empty = document.createElement("div");
       empty.className = "observed-empty";
       empty.textContent = total === 0
@@ -259,11 +266,40 @@
       return;
     }
 
+    // v0.1.6 (issue #28 part 2): a tab carrying groups renders one table
+    // per group under a group header (label + count, "No value" last);
+    // an ungrouped tab keeps the single flat table unchanged.
+    if (hasGroups) {
+      for (const group of groups) {
+        const head = document.createElement("div");
+        head.className = "observed-group-head";
+        const title = document.createElement("span");
+        title.className = "observed-group-title";
+        title.textContent = String(group && group.label != null ? group.label : "");
+        head.appendChild(title);
+        const count = document.createElement("span");
+        count.className = "observed-group-count";
+        count.textContent = String(group && Number.isFinite(Number(group.count)) ? Number(group.count) : 0);
+        head.appendChild(count);
+        bodyEl.appendChild(head);
+        bodyEl.appendChild(makeObservedTable(Array.isArray(group && group.rows) ? group.rows : []));
+      }
+      return;
+    }
+
+    bodyEl.appendChild(makeObservedTable(activeTab.rows));
+  }
+
+  // One observed-players table for a row list (flat tab or one group).
+  // v0.1.6 (issue #27): honors the shared observed-table settings (column
+  // picker + avatar toggles) for every table; the settings are module-scope
+  // state driven by lastObservedPayload, so each group table reads them here.
+  function makeObservedTable(rows) {
+    const tableSettings = observedTableSettings(lastObservedPayload);
     const lt = window.SentryHudListTable || null;
     const custom = JSON.stringify(tableSettings.columns) !== JSON.stringify(OBS_DEFAULT_COLUMNS);
     const cols = lt && typeof lt.columnsFor === "function" ? lt.columnsFor(tableSettings.columns) : [];
     const showAvatars = tableSettings.playerAvatar === true || tableSettings.mainOrgAvatar === true;
-
     const table = document.createElement("table");
     table.className = "observed-table";
     const thead = document.createElement("thead");
@@ -284,7 +320,7 @@
     table.appendChild(thead);
 
     const tbody = document.createElement("tbody");
-    for (const row of activeTab.rows) {
+    for (const row of rows) {
       const tr = document.createElement("tr");
       if (showAvatars) tr.appendChild(observedAvatarCell(row, tableSettings, lt));
 
@@ -339,7 +375,7 @@
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
-    bodyEl.appendChild(table);
+    return table;
   }
 
   function wireObserved() {

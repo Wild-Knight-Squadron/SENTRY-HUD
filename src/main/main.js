@@ -967,13 +967,17 @@ let contactRowsState = "idle"; // idle | ready | building | error
 let contactRowsTimer = null;
 const LIST_PUSH_CAP = 24;
 
-// Does any saved list use a reputation field? Only then are the public
-// reputation views fetched (the basic lists never depend on reputation).
+// Does any saved list use a public reputation field (its rules only, not
+// its grouping)? Only then are the public reputation views fetched (the
+// basic lists never depend on reputation). v0.1.6 (issue #28): catalog
+// keys count too - repScore, conductTags/playstyleTags and the org
+// reputation keys all resolve through the shared contact-lists helper, so
+// legacy ids and catalog keys behave the same here.
 function listsNeedReputation(lists) {
   const needs = (g) => {
     if (!g || typeof g !== "object") return false;
     if (Array.isArray(g.items)) return g.items.some(needs);
-    return g.f === "rep" || g.f === "conduct" || g.f === "playstyle";
+    return typeof g.f === "string" && contactLists.listUsesReputationField({ filters: g });
   };
   return (Array.isArray(lists) ? lists : []).some((v) => v && needs(v.filters));
 }
@@ -1049,8 +1053,17 @@ function mergedRowsForList(list, nowMs) {
         conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
         playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
         repAvailable: Boolean(r.repAvailable),
+        // v0.1.6 (issue #28): carry the hydrated catalog fields map so
+        // catalog-key filter rules and grouping work on observed rows too.
         fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
       });
+    } else {
+      // A saved contact row already in the map may lack hydration; adopt
+      // the observed row's fields map when it has one (additive only).
+      const existing = byId.get(key);
+      if (existing && !existing.fields && r.fields && typeof r.fields === "object") {
+        existing.fields = { ...r.fields };
+      }
     }
   }
   // v0.1.6 (issue #27/#28): every row carries its hydrated catalog map.
@@ -1078,6 +1091,12 @@ function fieldsForRow(row) {
 
 function contactListsPayload() {
   const now = Date.now();
+  // v0.1.6 (issue #28 part 3): the signed-in state is read here (the same
+  // module-scope helper pushObservedPlayersToControl uses) so the overlay
+  // lists payload can flag private-intel lists with needsSignIn.
+  const signedInForLists = typeof authAccountPayload === "function"
+    ? Boolean(authAccountPayload().signedIn)
+    : false;
   const out = [];
   const seen = new Set();
   let anyRep = contactRows.some((r) => r.repAvailable);
@@ -1116,6 +1135,16 @@ function contactListsPayload() {
         if (rf) row.fields = { ...rf };
         return row;
       });
+    // v0.1.6 (issue #28 part 3): the overlay list widgets render group
+    // headers and the "needs sign-in" note. The payload carries the list's
+    // grouping field, the grouped rows (group value + count; "No value"
+    // last) and needsSignIn (boolean only, never the credential itself).
+    const groupBy = typeof v.groupBy === "string" ? v.groupBy : "";
+    const groups = groupBy && typeof contactLists.groupRows === "function"
+      ? contactLists.groupRows(selectedRows, groupBy)
+      : null;
+    const needsSignIn = !signedInForLists && typeof contactLists.listUsesPrivate === "function"
+      && contactLists.listUsesPrivate(v);
     out.push({
       id: v.id,
       name: v.name,
@@ -1123,6 +1152,9 @@ function contactListsPayload() {
       repUnavailable: Boolean(repUnavailable),
       fallOffMinutes: Number(v.fallOffMinutes) || Number(listsBook.defaultFallOffMinutes) || 10,
       fields: v.fields.slice(),
+      groupBy,
+      groups: Array.isArray(groups) ? groups : null,
+      needsSignIn: Boolean(needsSignIn),
       rows,
       total: selectedRows.length,
       // v0.1.6 (issue #27): expanded table view state, remembered per list.
@@ -1146,10 +1178,16 @@ function contactListsPayload() {
 }
 
 // v0.1.6 (issue #27): the observed payload carries the chosen table columns
-// and avatar toggles so the control window can draw them.
+// and avatar toggles so the control window can draw them. v0.1.6 (issue #28):
+// it also carries the signed-in state (passed to the tabbed payload) so tabs
+// whose rules or grouping use private intel fields can show the short
+// "needs sign-in" note; the payload never carries the credential itself.
 function observedPlayersPayload() {
+  const signedIn = typeof authAccountPayload === "function"
+    ? Boolean(authAccountPayload().signedIn)
+    : false;
   return {
-    ...observedBook.buildTabbedPayload(listsBook, contactLists),
+    ...observedBook.buildTabbedPayload(listsBook, contactLists, undefined, signedIn),
     observedTable: {
       columns: observedTableSettings.columns.slice(),
       playerAvatar: observedTableSettings.playerAvatar === true,
@@ -1304,6 +1342,10 @@ function selectedFieldKeys() {
       }
     };
     walk(list.filters);
+    // v0.1.6 (issue #28): the grouping field needs hydration like any
+    // filter field (grouping never changes membership, but the grouped
+    // values come from the same fields map).
+    if (typeof list.groupBy === "string" && list.groupBy) ids.push(list.groupBy);
   }
   // v0.1.6 (issue #27): the control window's Observed Players table. The
   // default columns (Org, Rep, Tags) are already served by the existing
@@ -2495,11 +2537,21 @@ ipcMain.handle("contact-lists:catalog", () => ({
   })),
   fallOffSteps: contactLists.FALL_OFF_STEPS_MINUTES.slice(),
   overlayLayouts: contactLists.OVERLAY_LIST_LAYOUTS.slice(),
+  // v0.1.6 (issue #28 part 2): the rule-editor field menu - every catalog
+  // key with its group, group label, operator family kind and type-derived
+  // operators (including has a value / is unknown). Same shape the rule
+  // editor groups the field menu by catalog group.
+  fields: contactLists.filterFieldCatalog(),
   // v0.1.6 (issue #25): the canonical field catalog for the row-field and
   // filter pickers (same payload as widget-field-catalog's catalog field).
   catalog: fieldCatalog.allEntries().map((e) => ({
     key: e.key, label: e.label, group: e.group, type: e.type, auth: e.auth,
   })),
+  // v0.1.6 (issue #28 part 2): the rule-editor field menu - every catalog
+  // key with its group, group label, kind and type-derived operators, so
+  // the editor can group the menu by catalog group and pick operators per
+  // field type without hard-coding anything.
+  fields: contactLists.filterFieldCatalog(),
 }));
 
 // Replace the whole book (one list at a time is the caller's job; the
@@ -3454,8 +3506,6 @@ ipcMain.handle("hud:set-keep-visible", (_event, enabled) => {
   return overlayStatusPayload();
 });
 
-ipcMain.handle("observed-players:get", () => observedPlayersPayload());
-
 // v0.1.6 (issue #27): save the Observed Players table columns. Only known
 // catalog ids and boolean avatar toggles survive; then the rows are
 // re-hydrated for the new selection and pushed back.
@@ -3474,6 +3524,8 @@ ipcMain.handle("observed-players:columns-set", async (_event, changeIn) => {
   pushContactListsToOverlay();
   return observedPlayersPayload();
 });
+
+ipcMain.handle("observed-players:get", () => observedPlayersPayload());
 
 ipcMain.handle("observed-players:clear", () => {
   observedBook.clear();
