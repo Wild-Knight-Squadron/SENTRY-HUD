@@ -1048,6 +1048,12 @@ function mergedRowsForList(list, nowMs) {
 
 function contactListsPayload() {
   const now = Date.now();
+  // v0.1.6 (issue #28 part 3): the signed-in state is read here (the same
+  // module-scope helper pushObservedPlayersToControl uses) so the overlay
+  // lists payload can flag private-intel lists with needsSignIn.
+  const signedInForLists = typeof authAccountPayload === "function"
+    ? Boolean(authAccountPayload().signedIn)
+    : false;
   const out = [];
   const seen = new Set();
   let anyRep = contactRows.some((r) => r.repAvailable);
@@ -1070,6 +1076,16 @@ function contactListsPayload() {
         conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
         playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
       }));
+    // v0.1.6 (issue #28 part 3): the overlay list widgets render group
+    // headers and the "needs sign-in" note. The payload carries the list's
+    // grouping field, the grouped rows (group value + count; "No value"
+    // last) and needsSignIn (boolean only, never the credential itself).
+    const groupBy = typeof v.groupBy === "string" ? v.groupBy : "";
+    const groups = groupBy && typeof contactLists.groupRows === "function"
+      ? contactLists.groupRows(selectedRows, groupBy)
+      : null;
+    const needsSignIn = !signedInForLists && typeof contactLists.listUsesPrivate === "function"
+      && contactLists.listUsesPrivate(v);
     out.push({
       id: v.id,
       name: v.name,
@@ -1077,6 +1093,9 @@ function contactListsPayload() {
       repUnavailable: Boolean(repUnavailable),
       fallOffMinutes: Number(v.fallOffMinutes) || Number(listsBook.defaultFallOffMinutes) || 10,
       fields: v.fields.slice(),
+      groupBy,
+      groups: Array.isArray(groups) ? groups : null,
+      needsSignIn: Boolean(needsSignIn),
       rows,
       total: selectedRows.length,
     });
@@ -2206,6 +2225,11 @@ ipcMain.handle("contact-lists:catalog", () => ({
   catalog: fieldCatalog.allEntries().map((e) => ({
     key: e.key, label: e.label, group: e.group, type: e.type, auth: e.auth,
   })),
+  // v0.1.6 (issue #28 part 2): the rule-editor field menu - every catalog
+  // key with its group, group label, kind and type-derived operators, so
+  // the editor can group the menu by catalog group and pick operators per
+  // field type without hard-coding anything.
+  fields: contactLists.filterFieldCatalog(),
 }));
 
 // Replace the whole book (one list at a time is the caller's job; the

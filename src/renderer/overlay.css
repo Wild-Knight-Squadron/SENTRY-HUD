@@ -207,6 +207,33 @@ body[data-mode="interact"] .overlay-lists {
   margin: 0 0 4px;
   color: #ffd166;
 }
+/* v0.1.6 (issue #28 part 3): the needs-sign-in note on private-intel lists. */
+.overlay-lists-signin-note {
+  margin: 0 0 4px;
+  color: #ffb347;
+  font-size: 11px;
+}
+/* v0.1.6 (issue #28 part 3): group headers in the overlay list widgets
+   (group value + count; the "No value" group renders like any other).
+   Grouped sections sit inside the same card/section the flat rows use. */
+.overlay-lists-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 2px;
+  padding: 2px 6px;
+  border-left: 3px solid rgba(0, 180, 216, 0.6);
+  background: rgba(0, 180, 216, 0.08);
+}
+.overlay-lists-group-title {
+  color: #00b4d8;
+  font-weight: 600;
+  font-size: 11px;
+}
+.overlay-lists-group-count {
+  color: #9fc6d4;
+  font-size: 11px;
+}
 .overlay-lists-empty {
   color: #7de3ff;
   opacity: 0.8;
