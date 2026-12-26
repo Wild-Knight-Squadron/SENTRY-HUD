@@ -29,6 +29,8 @@ const root = path.join(__dirname, "..");
 const cl = require(path.join(root, "src", "main", "contact-lists.js"));
 const catalog = require(path.join(root, "src", "shared", "field-catalog.js"));
 const observedPlayers = require(path.join(root, "src", "main", "observed-players.js"));
+const contactsSettings = require(path.join(root, "src", "main", "contacts-settings.js"));
+const listTable = require(path.join(root, "src", "shared", "list-table.js"));
 
 // --- 1. rule normalization: catalog keys and legacy aliases ---------------
 {
@@ -589,6 +591,12 @@ async function testMainSeams() {
   const selBlock = mainSrc.slice(selStart, selEnd);
   const sandbox = {
     widgetSettings: { fields: ["mainOrg"] },
+    // v0.1.6 combined line: selectedFieldKeys also reads the contacts
+    // settings module, the Observed Players table settings and the legacy
+    // column list (#27). Seed the module-scope bindings the slice reads.
+    contactsSettings,
+    observedTableSettings: listTable.normalizeObservedTable(null),
+    OBSERVED_LEGACY_COLUMNS: ["org", "rep", "tags", "mainOrg", "reputation", "conduct", "playstyle", "handle"],
     listsBook: cl.normalizeContactLists({
       lists: [{
         id: "g", name: "G", show: true, groupBy: "mainOrg.name",
