@@ -2499,6 +2499,11 @@ ipcMain.handle("contact-lists:catalog", () => ({
   })),
   fallOffSteps: contactLists.FALL_OFF_STEPS_MINUTES.slice(),
   overlayLayouts: contactLists.OVERLAY_LIST_LAYOUTS.slice(),
+  // v0.1.6 (issue #28 part 2): the rule-editor field menu - every catalog
+  // key with its group, group label, operator family kind and type-derived
+  // operators (including has a value / is unknown). Same shape the rule
+  // editor groups the field menu by catalog group.
+  fields: contactLists.filterFieldCatalog(),
   // v0.1.6 (issue #25): the canonical field catalog for the row-field and
   // filter pickers (same payload as widget-field-catalog's catalog field).
   catalog: fieldCatalog.allEntries().map((e) => ({
