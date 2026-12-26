@@ -1587,18 +1587,44 @@ function citizenInfoLines(record, fields, repView, fieldsMap) {
 // the whole desktop. The confirmed tags go to the overlay window over the
 // hud:tags channel through the narrow preload bridge.
 
+// Monotonic sequence number for hud:tags pushes (SENTRY-HUD-Source#24):
+// prevents a slow async lookup from an earlier round overwriting a newer
+// round (including a newer empty round).
+let tagsPushSeq = 0;
+
 function pushTagsToOverlay(tags) {
   lastTags = Array.isArray(tags) ? tags : [];
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   overlayWindow.webContents.send("hud:tags", { tags: lastTags });
 }
 
-// HUD-3: push the enriched payload (lookups resolved or pending). The raw
-// confirmed tags stay in lastTags so a failed enrichment never loses them.
-function pushEnrichedTagsToOverlay(tags) {
+// Reuse already-enriched lines/state from lastTags for immediate draw so
+// positional callouts appear without waiting on lookups and without
+// flickering their org lines between rounds.
+function immediateOverlayTags(tags) {
+  const prevById = new Map();
+  for (const t of Array.isArray(lastTags) ? lastTags : []) {
+    if (t && t.id) prevById.set(String(t.id), t);
+  }
+  return (Array.isArray(tags) ? tags : []).map((t) => {
+    const prev = t && t.id ? prevById.get(String(t.id)) : null;
+    if (prev && Array.isArray(prev.lines) && prev.lines.length) {
+      return { ...t, state: prev.state || "ready", lines: prev.lines, repHandle: prev.repHandle || "", repView: prev.repView };
+    }
+    return t;
+  });
+}
+
+// HUD-3 + issue #24: draw confirmed tags immediately, then enrich async
+// and apply the enriched payload only if no newer round has superseded it.
+function pushEnrichedTagsToOverlay(tags, seqOverride) {
+  const seq = typeof seqOverride === "number" ? seqOverride : ++tagsPushSeq;
+  pushTagsToOverlay(immediateOverlayTags(tags));
   enrichTagsForOverlay(tags).then((enriched) => {
+    if (seq !== tagsPushSeq) return;
     pushTagsToOverlay(enriched);
   }, () => {
+    if (seq !== tagsPushSeq) return;
     pushTagsToOverlay(tags);
   });
 }
@@ -1645,11 +1671,16 @@ function stopIrisReaderInstance() {
 function readerRound(frameBytes, reply, frame) {
   const result = supervisor.round(frameBytes, reply, frame);
   readerDelayMs = result.delayMs;
+  const seq = ++tagsPushSeq;
   if (result.tags.length) {
-    // HUD-3: enrich confirmed names with public lookups before drawing.
-    pushEnrichedTagsToOverlay(result.tags);
+    // HUD-3 + issue #24: draw immediately and enrich with sequence guard.
+    pushEnrichedTagsToOverlay(result.tags, seq);
   } else {
     pushTagsToOverlay(result.tags);
+  }
+  if (typeof process !== "undefined" && process.env && process.env.HUD_READER_DEBUG && result && result.stats) {
+    const s = result.stats;
+    console.log(`[hud:round] confirmedRead=${s.confirmedRead} held=${s.heldCount} sent=${s.sentCount} delayMs=${result.delayMs}`);
   }
   return result;
 }
