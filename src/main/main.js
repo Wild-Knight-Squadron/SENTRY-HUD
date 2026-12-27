@@ -969,6 +969,9 @@ function citizenLookupClient() {
   if (!client) {
     client = citizenLookupModule.createCitizenLookup({
       version: pkg.version,
+      // Issue #46 part 2: successful records ride the shared 1-hour
+      // record cache (persisted under userData, public partition).
+      cache: recordCache(),
       // Stored-data-only by default: basic public lookups must not trigger
       // live RSI checks (ticket 1414). The stored-data-only option is the
       // documented DB/cache-only query parameter on GET /api/v1/citizens/
@@ -2892,6 +2895,9 @@ function reputationReportsClient() {
   if (!reputationClient) {
     reputationClient = reputationReportsModule.createReputationReports({
       version: pkg.version,
+      // Issue #46 part 2: successful public reputation views ride the
+      // shared 1-hour record cache (public partition).
+      cache: recordCache(),
       fetch: (url, init) => fetch(url, init),
     });
   }
@@ -3051,7 +3057,14 @@ ipcMain.handle("rep:submit", async (_event, formIn) => {
   if (reportWindow && !reportWindow.isDestroyed()) {
     reportWindow.webContents.send("hud:report-result", { ok: res.ok, state: res.state, message: res.message || "" });
   }
-  if (res.ok) pendingReportTarget = null;
+  if (res.ok) {
+    // Issue #46 part 5: drop the target's cached public reputation view so
+    // the new report is fetched instead of served from the record cache.
+    try {
+      reputationReportsClient().invalidateTarget(pendingReportTarget.type, pendingReportTarget.id);
+    } catch { /* an invalidation failure never blocks the result */ }
+    pendingReportTarget = null;
+  }
   return { ok: res.ok, error: res.ok ? "" : res.state, message: res.message || "", account: authAccountPayload() };
 });
 
@@ -3092,6 +3105,9 @@ function orgLookupClientInstance() {
   if (!orgLookupClient) {
     orgLookupClient = orgLookupModule.createOrgLookup({
       version: pkg.version,
+      // Issue #46 part 2: successful org records ride the shared 1-hour
+      // record cache (public partition).
+      cache: recordCache(),
       fetch: (url, init) => fetch(url, init),
     });
   }

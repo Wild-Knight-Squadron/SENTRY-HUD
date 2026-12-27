@@ -40,9 +40,14 @@
 "use strict";
 
 const PACING_MIN_MS = 1000;       // about one request per second
+// Issue #46 part 2: successful public reputation views ride the shared
+// record cache TTL (1 hour, persisted under the public partition); the
+// catalog keeps its 30-minute in-memory cache (never persisted: it is
+// config data, not a record lookup).
+const recordCacheModule = require("./record-cache");
 const CATALOG_TTL_MS = 30 * 60 * 1000;
-const VIEW_TTL_MS = 5 * 60 * 1000;
-const MISS_TTL_ERROR_MS = 60 * 1000;
+const VIEW_TTL_MS = recordCacheModule.RECORD_TTL_MS;
+const MISS_TTL_ERROR_MS = recordCacheModule.MISS_TTL_ERROR_MS;
 const BACKOFF_CAP_MS = 60000;
 const MAX_TAGS_PER_ENTRY = 8;     // the contract's MAX_TAGS_PER_ENTRY
 const SCORE_MIN = 0;
@@ -225,12 +230,17 @@ function parseEntry(data) {
 
 /**
  * createReputationReports(deps) -> {
- *   catalog(), publicView(type, id), submit(opts), reset,
+ *   catalog(), publicView(type, id), publicViewsBatch(targets),
+ *   submit(opts), invalidateTarget(type, id), reset,
  *   isAvailable(), unavailableReason() }
  *
  * deps: { fetch(url, init) -> Promise<{ ok, status, headers, json() }>,
  *         version: string,           // for the User-Agent
  *         base: string,              // API base (default the public API)
+ *         cache: recordCache instance,  // shared record cache (issue #46
+ *                                       // part 2); without it the client
+ *                                       // keeps its own in-memory view
+ *                                       // cache (the pure-module test path)
  *         now(), sleep(ms), rand() } // injectable for tests
  *
  * submit({ token, targetType, targetId, score, tagIds, anonymous })
@@ -257,14 +267,25 @@ function createReputationReports(deps) {
   const version = String(d.version || "0.0.0");
   const userAgent = `SENTRY-HUD/${version} (+https://github.com/Wild-Knight-Squadron/SENTRY-HUD)`;
 
+  // Issue #46 part 2: the shared record cache (public partition) serves the
+  // public reputation views (single, batch) and their hits. Without an
+  // injected shared cache the client keeps its own in-memory view cache so
+  // the pure module stays testable alone.
+  const shared = d.cache && typeof d.cache.get === "function" && typeof d.cache.set === "function"
+    ? d.cache
+    : null;
   let catalogCache = null;   // { at, tags }
-  const viewCache = new Map(); // "type/id" -> { at, ttl, value }
+  const viewCache = new Map(); // "type/id" -> { at, ttl, value } (memory-only error misses)
   let lastRequestAt = 0;
   let backoffUntil = 0;
   let unavailable = false; // sticky until reset or a live catalog answer
   let unavailableReason = "";
 
   function cacheGet(key) {
+    if (shared) {
+      const hit = shared.get(key);
+      return hit && typeof hit === "object" ? hit : null;
+    }
     const hit = viewCache.get(key);
     if (!hit) return null;
     if (now() - hit.at > hit.ttl) { viewCache.delete(key); return null; }
@@ -272,6 +293,24 @@ function createReputationReports(deps) {
   }
 
   function cacheSet(key, ttl, value) {
+    if (shared) {
+      // Only successful public views ride the shared record cache (its
+      // persist set); a transient error view stays in this client's
+      // memory map for MISS_TTL_ERROR_MS and is never persisted.
+      if (value && value.state === "ok") {
+        shared.set(key, {
+          state: "ok",
+          partition: recordCacheModule.PUBLIC_PARTITION,
+          value,
+        }, ttl);
+      }
+      if (value && value.state !== "ok") {
+        viewCache.delete(key);
+        viewCache.set(key, { at: now(), ttl, value });
+        while (viewCache.size > 64) viewCache.delete(viewCache.keys().next().value);
+      }
+      return;
+    }
     viewCache.delete(key);
     viewCache.set(key, { at: now(), ttl, value });
     while (viewCache.size > 64) viewCache.delete(viewCache.keys().next().value);
@@ -335,12 +374,19 @@ function createReputationReports(deps) {
     return `${type}/${String(id || "").trim().toLowerCase()}`;
   }
 
+  // The shared-cache key for one target's public view (issue #46 part 2):
+  // partition + "repview" + "type/id", so the persisted record never
+  // carries a credential and one kind's entries are invalidatable.
+  function viewSharedKey(type, id) {
+    return recordCacheModule.cacheKey(recordCacheModule.PUBLIC_PARTITION, "repview", viewCacheKey(type, id));
+  }
+
   // --- the public reputation view (optional widget display) ---------------
   async function publicView(targetType, targetId) {
     const type = normalizeTargetType(targetType);
     const id = String(targetId == null ? "" : targetId).trim();
     if (!type || !id) return { state: "error", view: null };
-    const key = viewCacheKey(type, id);
+    const key = shared ? viewSharedKey(type, id) : viewCacheKey(type, id);
     const cached = cacheGet(key);
     if (cached) return cached;
     const seg = type === "org" ? `orgs/${encodeURIComponent(id)}` : `citizens/${encodeURIComponent(id)}`;
@@ -382,21 +428,24 @@ function createReputationReports(deps) {
       const type = normalizeTargetType(raw.type || raw.targetType);
       const id = String(raw.id != null ? raw.id : (raw.targetId != null ? raw.targetId : "")).trim();
       if (!type || !id) continue;
-      const key = viewCacheKey(type, id);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      // The views map keeps the local "type/id" keys (callers read them);
+      // the cache lookup itself uses the shared-cache key when wired.
+      const localKey = viewCacheKey(type, id);
+      const key = shared ? viewSharedKey(type, id) : localKey;
+      if (seen.has(localKey)) continue;
+      seen.add(localKey);
       const cached = cacheGet(key);
       if (cached) {
-        if (cached.state === "ok" && cached.view) views[key] = cached.view;
+        if (cached.state === "ok" && cached.view) views[localKey] = cached.view;
         continue;
       }
-      missing.push({ type, id, key });
+      missing.push({ type, id, key, localKey });
     }
     if (!missing.length) return { state: "ok", views };
     if (missing.length === 1) {
       const one = missing[0];
       const res = await publicView(one.type, one.id);
-      if (res.state === "ok" && res.view) views[one.key] = res.view;
+      if (res.state === "ok" && res.view) views[one.localKey] = res.view;
       return { state: res.state, views };
     }
     const BATCH_MAX = 50;
@@ -435,10 +484,11 @@ function createReputationReports(deps) {
         const rType = normalizeTargetType(item.target_type || item.type);
         const rId = String(item.target_id != null ? item.target_id : (item.id != null ? item.id : "")).trim();
         if (!rType || !rId) continue;
-        const rKey = viewCacheKey(rType, rId);
+        const rLocalKey = viewCacheKey(rType, rId);
+        const rKey = shared ? viewSharedKey(rType, rId) : rLocalKey;
         const view = parsePublicView(item);
         cacheSet(rKey, VIEW_TTL_MS, { state: "ok", view });
-        views[rKey] = view;
+        views[rLocalKey] = view;
       }
     }
     return { state: lastState, views };
@@ -515,9 +565,31 @@ function createReputationReports(deps) {
     return { ok: false, state: "error", message: decision.detail || "The report was not accepted. Try again.", entry: null };
   }
 
+  // --- invalidate one target's cached public view (issue #46 part 5) --------
+  // After a successful report submission the target's cached reputation
+  // view must not hide the new report: drop it from the shared record
+  // cache (or this client's own map) so the next view fetch asks again.
+  function invalidateTarget(targetType, targetId) {
+    const type = normalizeTargetType(targetType);
+    const id = String(targetId == null ? "" : targetId).trim();
+    if (!type || !id) return 0;
+    if (shared) {
+      return shared.invalidateKindPrefix(viewSharedKey(type, id));
+    }
+    const key = viewCacheKey(type, id);
+    const had = viewCache.has(key);
+    viewCache.delete(key);
+    return had ? 1 : 0;
+  }
+
   function reset() {
+    // Issue #46 part 2: a reset must NOT wipe the shared 1-hour record
+    // cache; only this client's own view cache (error misses) drops.
+    if (!shared) viewCache.clear();
+    else {
+      for (const key of Array.from(viewCache.keys())) viewCache.delete(key);
+    }
     catalogCache = null;
-    viewCache.clear();
     lastRequestAt = 0;
     backoffUntil = 0;
     unavailable = false;
@@ -529,6 +601,7 @@ function createReputationReports(deps) {
     publicView,
     publicViewsBatch,
     submit,
+    invalidateTarget,
     reset,
     isAvailable: () => !unavailable,
     unavailableReason: () => unavailableReason,
