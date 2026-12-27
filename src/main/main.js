@@ -1127,8 +1127,9 @@ function contactListsPayload() {
     if (expanded) {
       orderedRows = listTable.sortRows(selectedRows.map((r) => ({ ...r, name: r.handle })), v.tableSort, v.tableDir);
     }
-    // Issue #44: one shared row shaper so the flat rows and the grouped
-    // rows carry the identical shape (including row.fields).
+    // Issue #44 + #45: one shared row shaper for flat AND grouped rows, so
+    // the rows under a group header carry the identical shape (name: r.handle,
+    // plus hydrated fields for the table view) as the flat rows.
     const shapeRow = (r) => {
       const row = {
         id: r.id,
@@ -1139,6 +1140,7 @@ function contactListsPayload() {
         playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
       };
       // Hydrated catalog values (issue #25) ride along for table columns.
+      // Issue #44: columns are selected, not just expanded.
       const rf = wantsTable ? fieldsForRow(r) : null;
       if (rf) row.fields = { ...rf };
       return row;
@@ -1154,6 +1156,10 @@ function contactListsPayload() {
     const rawGroups = groupBy && typeof contactLists.groupRows === "function"
       ? contactLists.groupRows(selectedRows, groupBy)
       : null;
+    // Issue #45: shape the grouped rows exactly like the flat rows (the
+    // group rows used to carry only raw handles, so the overlay drew an
+    // empty line per player). Group metadata (key/label/count/noValue)
+    // is unchanged.
     const groups = Array.isArray(rawGroups)
       ? rawGroups.map((g) => ({
         key: g.key, label: g.label, count: g.count, noValue: g.noValue === true,
@@ -1184,11 +1190,22 @@ function contactListsPayload() {
       tableMainOrgAvatar: v.tableMainOrgAvatar === true,
     });
   }
+  // Issue #45: the grouped-lists options (temporarily show + flash new
+  // players in collapsed groups) travel with the payload so a settings
+  // change reaches the overlay without a restart. Defaults are on when
+  // the store is unavailable (the sandbox/test seam).
+  const groupedListsRaw = (settingsStore && typeof settingsStore.loadGroupedLists === "function")
+    ? settingsStore.loadGroupedLists()
+    : null;
   return {
     state: contactRowsState,
     repAvailable: anyRep,
     overlayLayout: listsBook.overlayLayout === "combined" ? "combined" : "per-list",
     defaultFallOffMinutes: Number(listsBook.defaultFallOffMinutes) || 10,
+    groupedLists: {
+      collapsedGroupNewPlayerPeek: !(groupedListsRaw && groupedListsRaw.collapsedGroupNewPlayerPeek === false),
+      collapsedGroupFlashNewPlayer: !(groupedListsRaw && groupedListsRaw.collapsedGroupFlashNewPlayer === false),
+    },
     lists: out,
     message: contactRowsState === "error" ? "The contact lookups did not answer. Try again." : "",
   };
@@ -2612,6 +2629,32 @@ ipcMain.handle("contact-lists:refresh", async () => refreshContactLists());
 
 // Push the current payload without rebuilding (the overlay reload path).
 ipcMain.handle("contact-lists:payload", () => contactListsPayload());
+
+// Issue #45: the grouped-lists options (two booleans, both default on).
+// The control window's Filter Lists tab edits them; a change is persisted
+// and pushed to the overlay immediately (no restart needed). Only real
+// booleans are accepted; anything else normalizes to the enabled default.
+function groupedListsOptionsOf(o) {
+  const s = o && typeof o === "object" ? o : {};
+  return {
+    collapsedGroupNewPlayerPeek: s.collapsedGroupNewPlayerPeek === false ? false : true,
+    collapsedGroupFlashNewPlayer: s.collapsedGroupFlashNewPlayer === false ? false : true,
+  };
+}
+ipcMain.handle("grouped-lists:options-get", () => {
+  const raw = (settingsStore && typeof settingsStore.loadGroupedLists === "function")
+    ? settingsStore.loadGroupedLists()
+    : null;
+  return groupedListsOptionsOf(raw);
+});
+ipcMain.handle("grouped-lists:options-set", (_event, optsIn) => {
+  const next = groupedListsOptionsOf(optsIn);
+  if (settingsStore && typeof settingsStore.saveGroupedLists === "function") {
+    try { settingsStore.saveGroupedLists(next); } catch { /* live change still applies */ }
+  }
+  pushContactListsToOverlay();
+  return next;
+});
 
 // --- HUD-5: optional sign-in (ticket 1416) ---
 //

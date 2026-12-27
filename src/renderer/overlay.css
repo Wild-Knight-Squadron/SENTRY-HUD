@@ -225,6 +225,28 @@ body[data-mode="interact"] .overlay-lists {
   border-left: 3px solid rgba(0, 180, 216, 0.6);
   background: rgba(0, 180, 216, 0.08);
 }
+/* Issue #45: the group header is a button-like control (interact mode).
+   Reset the button look back to the header, keep it clickable there.
+   Play mode stays click-through (the header is not interactive). */
+.overlay-lists-group-head {
+  border: none;
+  border-left: 3px solid rgba(0, 180, 216, 0.6);
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: default;
+}
+body[data-mode="interact"] .overlay-lists-group-head {
+  cursor: pointer;
+}
+.overlay-lists-group-chev {
+  width: 10px;
+  color: #7de3ff;
+  font-size: 10px;
+}
+.overlay-lists-group-collapsed .overlay-lists-group-count {
+  opacity: 0.7;
+}
 .overlay-lists-group-title {
   color: #00b4d8;
   font-weight: 600;
@@ -233,6 +255,37 @@ body[data-mode="interact"] .overlay-lists {
 .overlay-lists-group-count {
   color: #9fc6d4;
   font-size: 11px;
+}
+/* Issue #45: the temporary new-player row under a COLLAPSED group. It
+   exists only for the 10-second window; it uses the HUD cyan like the
+   rest of the widget chrome. */
+.overlay-lists-rows-peek .overlay-lists-row-peek {
+  border-left: 2px solid rgba(0, 180, 216, 0.8);
+  padding-left: 4px;
+}
+/* Issue #45: the flash/highlight of a new player's row (temporary row in
+   a collapsed group, or the new row in an expanded group). A pulsing
+   background/outline in the HUD cyan. */
+.overlay-lists-row-flash {
+  animation: overlay-lists-flash 1s ease-in-out infinite;
+}
+@keyframes overlay-lists-flash {
+  0%, 100% {
+    background: transparent;
+    outline: 1px solid transparent;
+  }
+  50% {
+    background: rgba(0, 180, 216, 0.35);
+    outline: 1px solid rgba(0, 180, 216, 0.8);
+  }
+}
+/* prefers-reduced-motion: a steady highlight instead of flashing. */
+@media (prefers-reduced-motion: reduce) {
+  .overlay-lists-row-flash {
+    animation: none;
+    background: rgba(0, 180, 216, 0.3);
+    outline: 1px solid rgba(0, 180, 216, 0.8);
+  }
 }
 .overlay-lists-empty {
   color: #7de3ff;

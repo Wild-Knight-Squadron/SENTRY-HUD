@@ -20,6 +20,14 @@ the version numbers follow the SENTRY Overlay release line.
   compact rows, and those rows now also show the Main org, Reputation,
   Conduct and Playstyle details when they are checked under "Shown on each
   row".
+- **Grouped filter lists drew blank player rows in the overlay (issue #45).**
+  A grouped list widget showed the group header (value + count) but one
+  empty line per player underneath: the grouped rows carried only the raw
+  player identity, not the display name the overlay renders. The grouped
+  rows now carry the same display shape as the flat rows (display name, and
+  the hydrated field values for the table view), and the overlay falls back
+  to the player handle when a name is missing, so every player shows under
+  their group.
 
 - **Ctrl+Shift+S interact-mode shortcut on Wayland (issue #3).** A crashed HUD
   copy no longer leaves its Wayland shortcut helper running while it holds
@@ -79,6 +87,25 @@ the version numbers follow the SENTRY Overlay release line.
   no longer wait behind the reader.
 
 ### Added
+
+- **Grouped filter lists: players under each group, collapse/expand, and
+  new-player attention (issue #45).** A grouped list now shows all of the
+  players of a group under the group header (group name or identifier +
+  player count), expanded by default, in both the per-list cards and the
+  combined layout. In interact mode, clicking a group header collapses or
+  expands just that group (a chevron and an accessible button-style
+  control); the state is kept for the session, across re-renders and the
+  periodic refresh, and in play mode the overlay stays click-through with
+  the groups keeping their state. When a new player joins a collapsed
+  group, that player briefly appears as a row under the group for 10
+  seconds to grab your attention, then folds back into the collapsed group;
+  a new player in an expanded group can have their row flash for the same
+  window instead. Two options on the Filter Lists tab's "Grouped lists"
+  section - "Temporarily show new players in collapsed groups (10 seconds)"
+  and "Flash new players in collapsed groups" - are both on by default and
+  can be turned off independently (the flash checkbox is disabled while the
+  temporary display is off); changes save immediately and reach the overlay
+  without a restart.
 
 - **Tray icon.** Every running SENTRY HUD instance shows a system tray icon
   on Linux and Windows. Its tooltip and menu show that instance's version
