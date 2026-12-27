@@ -152,12 +152,13 @@ function createReaderSupervisor(deps) {
   let confirmed = [];
 
   function rebuildConfirmed() {
-    confirmed = Array.from(heldPlates.values()).map((entry) => ({
-      id: entry.id,
-      display: entry.display,
-      x: entry.x,
-      y: entry.y,
-    }));
+    confirmed = Array.from(heldPlates.values()).map((entry) => {
+      // SENTRY-HUD-Source#50: additive plate box size (0..1 fractions).
+      const out = { id: entry.id, display: entry.display, x: entry.x, y: entry.y };
+      if (Number.isFinite(entry.w) && entry.w > 0) out.w = entry.w;
+      if (Number.isFinite(entry.h) && entry.h > 0) out.h = entry.h;
+      return out;
+    });
   }
 
   function countUnconfirmed(nowMs) {
@@ -286,8 +287,17 @@ function createReaderSupervisor(deps) {
         seenIds.add(id);
         const x = clamp01(r.output.box ? r.output.box.x : r.tag.x);
         const y = clamp01(r.output.box ? r.output.box.y : r.tag.y);
+        // SENTRY-HUD-Source#50: carry the detected plate box size (0..1
+        // fractions) so the overlay can keep tags off the in-game names
+        // (soft obstacle). Additive only: { id, display, x, y } stays the
+        // contract; missing/junk w/h stay absent.
+        const bw = Number(r.output.box ? r.output.box.w : r.tag.w);
+        const bh = Number(r.output.box ? r.output.box.h : r.tag.h);
+        const entry = { id, display: String(r.output.name), x, y, lastSeenMs: nowMs };
+        if (Number.isFinite(bw) && bw > 0 && bw <= 1) entry.w = bw;
+        if (Number.isFinite(bh) && bh > 0 && bh <= 1) entry.h = bh;
         confirmedRead += 1;
-        heldPlates.set(id, { id, display: String(r.output.name), x, y, lastSeenMs: nowMs });
+        heldPlates.set(id, entry);
       }
       // Position-based jitter tracking: if an unconfirmed OCR read lands right
       // on top of an already-held plate with at most a 1-char spelling difference,
@@ -303,6 +313,12 @@ function createReaderSupervisor(deps) {
           if (dist <= POSITION_MATCH_RADIUS && isNearHandle(entry.display, ocr.handle)) {
             entry.x = ox;
             entry.y = oy;
+            // SENTRY-HUD-Source#50: the jitter-matched plate keeps the fresh
+            // read's box size when the reader supplied one.
+            const nw = Number(ocr.w);
+            const nh = Number(ocr.h);
+            if (Number.isFinite(nw) && nw > 0 && nw <= 1) entry.w = nw;
+            if (Number.isFinite(nh) && nh > 0 && nh <= 1) entry.h = nh;
             entry.lastSeenMs = nowMs;
             seenIds.add(entry.id);
             break;

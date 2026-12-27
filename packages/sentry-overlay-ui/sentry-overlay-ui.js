@@ -426,6 +426,77 @@
     };
   }
 
+  // SENTRY-HUD-Source#50: the collision box of one placed tag, estimated
+  // from the placed geometry. The .sou-tag element itself measures 0x0 (its
+  // children are all position:absolute), so the visible tag is the UNION of
+  // its parts: the name plate (which already carries the avatar strip width)
+  // and the info block (right, left or stacked below). Returns page-space
+  // { left, top, width, height }. Pure; never throws.
+  function collisionBoxOf(placed) {
+    const p = placed && typeof placed === "object" ? placed : {};
+    const left = Number(p.left) || 0;
+    const top = Number(p.top) || 0;
+    const nameWidth = Math.max(0, Number(p.nameWidth) || 0);
+    const nameHeight = Math.max(0, Number(p.nameHeight) || 0);
+    let right = left + nameWidth;
+    let bottom = top + nameHeight;
+    const blockLineWidth = Math.max(0, Number(p.blockLineWidth) || 0);
+    if (blockLineWidth > 0) {
+      const lineH = Math.max(0, Number(p.blockLineHeight) || 0);
+      const lineCount = Array.isArray(p.lines) ? p.lines.length : 0;
+      const blockHeight = lineCount * lineH;
+      const blockLeft = Number(p.blockLeft) || left;
+      const blockTop = Number(p.blockTop) || top;
+      right = Math.max(right, blockLeft + blockLineWidth);
+      bottom = Math.max(bottom, blockTop + blockHeight);
+    }
+    return { left, top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) };
+  }
+
+  // SENTRY-HUD-Source#50: the collision box of one DRAWN tag node. In a real
+  // DOM the measured sizes win: the union of the visible children
+  // (.sou-name, .sou-info, .sou-avatar) in page space. The .sou-tag element
+  // itself measures 0x0, so the element rect is never used. Without a real
+  // DOM (stub-node tests) the estimate from the placed geometry is the
+  // fallback. Never throws.
+  function collisionBoxForNode(node, placed, host) {
+    const est = collisionBoxOf(placed);
+    if (!node || typeof node.querySelectorAll !== "function") return est;
+    try {
+      const rects = [];
+      const selectors = [".sou-name", ".sou-info", ".sou-avatar"];
+      for (const sel of selectors) {
+        const els = node.querySelectorAll(sel);
+        if (!els || typeof els.length !== "number") continue;
+        for (let i = 0; i < els.length; i += 1) {
+          const el = els[i];
+          if (!el || typeof el.getBoundingClientRect !== "function") continue;
+          const r = el.getBoundingClientRect();
+          if (!r || !Number.isFinite(r.left) || !Number.isFinite(r.top)) continue;
+          const w = Number(r.width);
+          const h = Number(r.height);
+          if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) continue;
+          rects.push({ left: r.left, top: r.top, width: w, height: h });
+        }
+      }
+      if (!rects.length) return est;
+      let left = Infinity;
+      let top = Infinity;
+      let right = -Infinity;
+      let bottom = -Infinity;
+      for (const r of rects) {
+        if (r.left < left) left = r.left;
+        if (r.top < top) top = r.top;
+        if (r.left + r.width > right) right = r.left + r.width;
+        if (r.top + r.height > bottom) bottom = r.top + r.height;
+      }
+      if (!Number.isFinite(left) || right - left <= 0 || bottom - top <= 0) return est;
+      return { left, top, width: right - left, height: bottom - top };
+    } catch {
+      return est;
+    }
+  }
+
   // HUD-4: apply one stored position override to a normalized tag. Junk
   // (missing override, non-finite or out-of-range fractions) leaves the
   // tag untouched. Never throws.
@@ -510,6 +581,18 @@
           if (node) applyPlacement(node, entry.placed, size);
         });
       }
+      // SENTRY-HUD-Source#50: collision-aware placement. Runs AFTER every
+      // tag is inserted and its info block placed: one batched DOM-read
+      // pass (measure every tag's union box), one solve, one batched DOM
+      // write pass (only the moved tags). The solver is injected by the
+      // host (cfg.collision.solve) so this package stays DOM/dependency
+      // free; without cfg.collision the render is exactly as before.
+      const collision = opts.collision && typeof opts.collision === "object" ? opts.collision : null;
+      if (collision && typeof collision.solve === "function" && placedTags.length > 1) {
+        try {
+          applyCollisionLayer(el, placedTags, size, opts, collision);
+        } catch { /* a layout failure never breaks the draw */ }
+      }
       if (interact) {
         const onTag = typeof opts.onTag === "function" ? opts.onTag : null;
         const onTagMove = typeof opts.onTagMove === "function" ? opts.onTagMove : null;
@@ -528,6 +611,66 @@
       return tags.length;
     }
 
+    // SENTRY-HUD-Source#50: the collision pass. READ pass: measure every
+    // tag's collision box (measured children when a real DOM is present,
+    // the placed-geometry estimate otherwise). SOLVE: one call into the
+    // injected solver (deterministic, hysteresis via collision.memory).
+    // WRITE pass: only the moved tags get new CSSOM positions. No read and
+    // write interleaved per tag (no layout thrashing).
+    function applyCollisionLayer(el, placedTags, size, opts, collision) {
+      const inputs = [];
+      const nodesById = new Map();
+      for (const entry of placedTags) {
+        const node = el.querySelectorAll('.sou-tag[data-id="' + cssEscape(entry.tag.id) + '"]')[0];
+        if (!node) continue;
+        const box = collisionBoxForNode(node, entry.placed, size);
+        nodesById.set(entry.tag.id, { node, entry });
+        inputs.push({
+          id: entry.tag.id,
+          anchor: {
+            x: (Number(entry.tag.x) || 0) * size.width,
+            y: (Number(entry.tag.y) || 0) * size.height,
+          },
+          preferred: { left: entry.placed.left, top: entry.placed.top },
+          width: box.width,
+          height: box.height,
+          pinned: entry.tag.id === collision.pinnedId,
+        });
+      }
+      if (inputs.length < 2) return;
+      const result = collision.solve({
+        tags: inputs,
+        viewport: { width: size.width, height: size.height },
+        gapPx: opts.gapPx,
+        obstacles: Array.isArray(collision.obstacles) ? collision.obstacles : [],
+        previous: collision.memory && typeof collision.memory === "object" ? collision.memory : null,
+      });
+      const placements = result && result.placements && typeof result.placements === "object" ? result.placements : null;
+      if (!placements) return;
+      // Keep the frame-to-frame memory in the host's object (in place, so
+      // the host's reference stays live across repaints).
+      if (collision.memory && typeof collision.memory === "object" && result.memory && typeof result.memory === "object") {
+        for (const key of Object.keys(collision.memory)) delete collision.memory[key];
+        Object.assign(collision.memory, result.memory);
+      }
+      // WRITE pass: only moved tags.
+      for (const id of Object.keys(placements)) {
+        const found = nodesById.get(id);
+        const place = placements[id];
+        if (!found || !place) continue;
+        const left = Math.round(Number(place.left));
+        const top = Math.round(Number(place.top));
+        if (!Number.isFinite(left) || !Number.isFinite(top)) continue;
+        if (left === found.entry.placed.left && top === found.entry.placed.top) continue;
+        found.entry.placed.left = left;
+        found.entry.placed.top = top;
+        if (found.node && typeof found.node.style === "object") {
+          found.node.style.left = left + "px";
+          found.node.style.top = top + "px";
+        }
+      }
+    }
+
     function clear() {
       if (layer) layer.innerHTML = "";
     }
@@ -544,6 +687,8 @@
     applyPositionOverride,
     positionForTopLeft,
     placeTagNode,
+    collisionBoxOf,
+    collisionBoxForNode,
     cssEscape,
     TONES,
     ANCHORS,

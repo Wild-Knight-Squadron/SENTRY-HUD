@@ -67,6 +67,19 @@ the version numbers follow the SENTRY Overlay release line.
 
 ### Added
 
+- **Collision-aware name tag placement (issue #50).** Name tags are now
+  placed by a small deterministic layout pass: each tag keeps its preferred
+  spot (the spot it would have been drawn at) whenever that spot is clear,
+  so uncrowded scenes look exactly like before. When tags would overlap, the
+  crowded tag is placed in the nearest free slot around its anchor (sides,
+  diagonals, then edge-aligned rows and columns next to already-placed tags),
+  so tags stay as close to their player as possible without overlapping
+each other. A short hysteresis keeps a tag from flickering between slots as
+  the anchor jitters, a dragged tag is pinned where the player drops it,
+  and known player-name plates are avoided as soft obstacles (a tag never
+  overlaps another tag to avoid a name). Placement runs through the existing
+  CSSOM path only, so the overlay page CSP is unchanged.
+
 - **Tray icon.** Every running SENTRY HUD instance shows a system tray icon
   on Linux and Windows. Its tooltip and menu show that instance's version
   (for example "SENTRY HUD 0.1.3"), so an older copy left running in the

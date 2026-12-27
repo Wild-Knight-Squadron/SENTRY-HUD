@@ -1226,12 +1226,22 @@ async function refreshContactLists() {
 // their position and get a "Looking up..." line (placeholder state) or
 // nothing extra (not_found / error keep the raw detected name).
 async function enrichTagsForOverlay(tags) {
-  const base = (Array.isArray(tags) ? tags : []).map((t) => ({
-    id: t.id, display: t.display, x: t.x, y: t.y, state: "ready", lines: [],
-    // HUD-6: the confirmed handle for the public reputation view (optional
-    // widget display). Set when the lookup resolved to a citizen record.
-    repHandle: "",
-  }));
+  const base = (Array.isArray(tags) ? tags : []).map((t) => {
+    const out = {
+      id: t.id, display: t.display, x: t.x, y: t.y, state: "ready", lines: [],
+      // HUD-6: the confirmed handle for the public reputation view (optional
+      // widget display). Set when the lookup resolved to a citizen record.
+      repHandle: "",
+    };
+    // SENTRY-HUD-Source#50: additive detected plate box size (0..1
+    // fractions) carried through enrichment so the overlay can keep tags
+    // off the in-game names (soft obstacle). Missing/junk -> absent.
+    const bw = Number(t.w);
+    const bh = Number(t.h);
+    if (Number.isFinite(bw) && bw > 0 && bw <= 1) out.w = bw;
+    if (Number.isFinite(bh) && bh > 0 && bh <= 1) out.h = bh;
+    return out;
+  });
   if (!widgetSettings.enabled) return base;
   const client = citizenLookupClient();
   const out = [];
