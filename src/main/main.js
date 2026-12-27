@@ -1140,8 +1140,9 @@ function contactListsPayload() {
         playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
       };
       // Hydrated catalog values (issue #25) ride along for table columns.
-      // Issue #44: columns are selected, not just expanded.
-      const rf = wantsTable ? fieldsForRow(r) : null;
+      // Issue #44: columns selected draw them in both modes; #45: an
+      // expanded list also hydrates the rows for the table view.
+      const rf = (wantsTable || expanded) ? fieldsForRow(r) : null;
       if (rf) row.fields = { ...rf };
       return row;
     };
