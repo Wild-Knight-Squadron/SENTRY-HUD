@@ -76,6 +76,7 @@ const listTable = require("../shared/list-table.js");
 const fieldHydration = require("./field-hydration");
 const avatarCacheModule = require("./avatar-cache");
 const intelClientModule = require("./intel-client");
+const recordCacheModule = require("./record-cache");
 // v0.1.6 (issue #29): the in-overlay SENTRY profile viewer. profile-viewer
 // is the pure shared module (click-vs-drag, history, shaping); profile-loader
 // loads one full citizen/org profile through the paced, cached clients.
@@ -879,6 +880,37 @@ let settingsStore = null;
 let widgetPositionBook = {};
 const lookupClients = new Map(); // lookup client per reader session (reset on reader off)
 
+// Issue #46: the shared 1-hour SENTRY-API record cache. ONE cache shared by
+// the citizen, org, reputation view/batch, intel and search clients; public
+// records and per-account private intel records are persisted under the
+// userData path so they survive restarts within the hour. The credential is
+// never part of a key and never written. Created lazily so unit-test vm
+// slices of the client blocks do not need Electron; load() drops expired
+// and malformed entries and a corrupt file starts empty.
+let recordCacheInstance = null;
+function recordCache() {
+  if (!recordCacheInstance) {
+    const userDataPath = (app && typeof app.getPath === "function") ? app.getPath("userData") : "";
+    recordCacheInstance = recordCacheModule.createRecordCache({
+      persistPath: userDataPath ? path.join(userDataPath, recordCacheModule.CACHE_FILE_NAME) : "",
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+    });
+    recordCacheInstance.load();
+  }
+  return recordCacheInstance;
+}
+
+// Issue #46: the signed-in account's auth partition for the shared record
+// cache ("account:<handle>+<method>"), or null when signed out. Derived
+// from the account payload only (method + display handle): the credential
+// is NEVER part of a partition, key or persisted value.
+function intelAccountPartition() {
+  const acc = authAccountPayload();
+  if (!acc || !acc.signedIn) return null;
+  return recordCacheModule.partitionForAccount(acc);
+}
+
 // HUD-3: load the persisted contacts widget settings at startup (a missing
 // or garbage file falls back to defaults; never crashes the app).
 function initSettingsStore() {
@@ -917,6 +949,8 @@ function citizenLookupClient() {
       // {handle}; the request keeps the public API's own parameter name.
       fetch: (url, init) => fetch(url, init),
       storedOnly: true,
+      // Issue #46: ride the shared 1-hour record cache (public partition).
+      cache: recordCache(),
     });
     lookupClients.set("main", client);
   }
@@ -1077,7 +1111,29 @@ function mergedRowsForList(list, nowMs) {
 // (lowercase). Filled by the hydration pass for overlay tags and by the
 // list-row hydration for saved contacts / observed players that are not
 // on screen as tags. Local only; never sent anywhere.
+// Issue #46: each entry carries { fields, at } so a hydrated map older than
+// the record cache hour is refreshed instead of living for the session.
 const hydratedFieldsByHandle = new Map();
+// Issue #46: typeof-guarded so unit-test vm slices of the HUD-8 block (which
+// do not load the record-cache module) run unchanged.
+const HYDRATED_TTL_MS = (typeof recordCacheModule !== "undefined" && recordCacheModule)
+  ? recordCacheModule.RECORD_TTL_MS
+  : 60 * 60 * 1000;
+
+  function setHydratedFields(handleKey, fields) {
+    hydratedFieldsByHandle.set(String(handleKey || "").trim().toLowerCase(), { fields, at: Date.now() });
+  }
+
+  function hydratedFields(handleKey) {
+    const k = String(handleKey || "").trim().toLowerCase();
+    const hit = hydratedFieldsByHandle.get(k);
+    if (!hit || typeof hit !== "object") return null;
+    if (!Number.isFinite(Number(hit.at)) || Date.now() - Number(hit.at) > HYDRATED_TTL_MS) {
+      hydratedFieldsByHandle.delete(k);
+      return null;
+    }
+    return hit && typeof hit.fields === "object" ? hit.fields : null;
+  }
 
 function handleKeyOf(row) {
   return String((row && (row.handle || row.name)) || "").trim().toLowerCase();
@@ -1085,8 +1141,7 @@ function handleKeyOf(row) {
 
 function fieldsForRow(row) {
   if (row && row.fields && typeof row.fields === "object") return row.fields;
-  const hit = hydratedFieldsByHandle.get(handleKeyOf(row));
-  return hit && typeof hit === "object" ? hit : null;
+  return hydratedFields(handleKeyOf(row));
 }
 
 function contactListsPayload() {
@@ -1309,7 +1364,7 @@ async function enrichTagsForOverlay(tags) {
   if (typeof observedBook !== "undefined" && observedBook) {
     for (const tag of out) {
       const hk = String(tag.repHandle || tag.display || "").trim().toLowerCase();
-      const f = hk ? hydratedFieldsByHandle.get(hk) : null;
+      const f = hk ? hydratedFields(hk) : null;
       if (f) observedBook.updateEnrichment(tag.repHandle || tag.display, { fields: f });
     }
   }
@@ -1390,7 +1445,7 @@ async function hydrateListRows() {
     }
     const todo = [];
     for (const [k, h] of handles) {
-      if (sig === listRowsHydrationSig && hydratedFieldsByHandle.has(k)) continue;
+      if (sig === listRowsHydrationSig && hydratedFields(k)) continue;
       todo.push([k, h]);
     }
     if (!todo.length) { listRowsHydrationSig = sig; return; }
@@ -1465,7 +1520,7 @@ async function hydrateListRows() {
             if (fields["mainOrg.avatar"]) fields["mainOrg.avatar"] = await avatarCacheClientInstance().get(fields["mainOrg.avatar"]);
           } catch { /* optional */ }
         }
-        hydratedFieldsByHandle.set(k, fields);
+        setHydratedFields(k, fields);
         if (typeof observedBook !== "undefined" && observedBook) observedBook.updateEnrichment(k, { fields });
       } catch { /* one player never blocks the rest */ }
     }
@@ -1575,7 +1630,7 @@ async function hydrateOverlayTags(tags, records, rowsById) {
         tag.fields = fields;
         {
           const hk = String(tag.repHandle || tag.display || "").trim().toLowerCase();
-          if (hk) hydratedFieldsByHandle.set(hk, fields);
+          if (hk) setHydratedFields(hk, fields);
         }
         // Issue #26: rebuild info lines from the hydrated catalog map so
         // any picked field (Main org vs Affiliate, rep, intel, ...) shows.
@@ -2649,6 +2704,43 @@ function persistAccount() {
   } catch { /* a failed write never blocks the live state */ }
 }
 
+// Issue #46: on sign-in, sign-out or an account/API-key change, drop the
+// private (intel) cache entries of the PREVIOUS partition from memory and
+// disk and clear the hydrated maps that carry private fields, then re-push
+// the tags/lists so the next render shows the new account's data. Public
+// records stay cached across auth changes. Never touches the credential.
+// Every dependency is typeof-guarded so unit-test vm slices of the HUD-5
+// block run without the rest of main.js loaded.
+function onAuthChanged(previousPartition) {
+  try {
+    if (previousPartition && typeof recordCacheInstance !== "undefined" && recordCacheInstance
+      && typeof recordCacheInstance.invalidatePartition === "function"
+      && typeof recordCacheModule !== "undefined"
+      && recordCacheModule.isPrivatePartition(previousPartition)) {
+      recordCacheInstance.invalidatePartition(previousPartition);
+    }
+  } catch { /* a cache failure never blocks the auth change */ }
+  try {
+    // Hydrated maps that carry private intel fields belong to the previous
+    // account: drop them so they are rebuilt for the new state (signed out
+    // they rebuild without the private fields; a new account rebuilds with
+    // its own).
+    if (typeof hydratedFieldsByHandle !== "undefined" && hydratedFieldsByHandle) {
+      for (const [k, hit] of Array.from(hydratedFieldsByHandle.entries())) {
+        const fields = hit && typeof hit === "object" ? hit.fields : null;
+        if (fields && typeof fields === "object" && fields["player.privateRep"] !== undefined
+          && fields["player.privateRep"] !== null) {
+          hydratedFieldsByHandle.delete(k);
+        }
+      }
+    }
+    if (typeof listRowsHydrationSig !== "undefined") listRowsHydrationSig = "";
+  } catch { /* never block the auth change */ }
+  try {
+    if (typeof pushContactListsToOverlay === "function") pushContactListsToOverlay();
+  } catch { /* push is best effort */ }
+}
+
 // Restore the account at startup: decrypt the stored ciphertext with
 // safeStorage (memory-only when unavailable or garbage -> signed out).
 function restoreAccount() {
@@ -2739,6 +2831,13 @@ function startNavcomSignIn() {
       const res = authSessionCtl.signInNavcom(redeemed.token, redeemed.handle);
       persistAccount();
       broadcastAccount();
+      // Issue #46: a sign-in (or a switch from another account) changes the
+      // private partition: drop the previous partition's intel entries and
+      // any hydrated private maps, then re-push. typeof-guarded so the
+      // unit-test vm slice of this block runs without the helper.
+      if (typeof onAuthChanged === "function" && typeof intelAccountPartition === "function") {
+        onAuthChanged(res.ok ? intelAccountPartition() : null);
+      }
       finish({ ok: res.ok, error: res.ok ? "" : "missing token", account: authAccountPayload() });
     })().catch(() => {
       if (!settled) finish({ ok: false, error: "Sign-in could not be completed. Try again.", account: authAccountPayload() });
@@ -2764,6 +2863,11 @@ function startApiKeySignIn(key) {
       if (res.ok && result.handle) authSessionCtl.setHandle(result.handle);
       persistAccount();
       broadcastAccount();
+      // Issue #46: same rule as the NAVCOM path - a key change switches the
+      // private partition; the old one's intel entries are dropped.
+      if (typeof onAuthChanged === "function" && typeof intelAccountPartition === "function") {
+        onAuthChanged(res.ok ? intelAccountPartition() : null);
+      }
       return { ok: res.ok, error: res.ok ? "" : (res.error || "key rejected"), account: authAccountPayload() };
     })
     .catch(() => {
@@ -2787,9 +2891,13 @@ ipcMain.handle("account:signout", () => {
   if (activeSignIn && typeof activeSignIn.cancel === "function") {
     try { activeSignIn.cancel(); } catch { /* never block the sign-out */ }
   }
+  // Issue #46: remember the previous account partition so its private intel
+  // cache entries are dropped from memory and disk (public records stay).
+  const prevPartition = intelAccountPartition();
   if (authSessionCtl) authSessionCtl.signOut();
   persistAccount();
   broadcastAccount();
+  onAuthChanged(prevPartition);
   pendingReportTarget = null;
   return { ok: true, account: authAccountPayload() };
 });
@@ -2814,6 +2922,9 @@ function reputationReportsClient() {
     reputationClient = reputationReportsModule.createReputationReports({
       version: pkg.version,
       fetch: (url, init) => fetch(url, init),
+      // Issue #46: public reputation views ride the shared 1-hour record
+      // cache (public partition).
+      cache: recordCache(),
     });
   }
   return reputationClient;
@@ -2849,6 +2960,12 @@ function intelClientInstance() {
     intelClient = intelClientModule.createIntelClient({
       version: pkg.version,
       fetch: (url, init) => fetch(url, init),
+      // Issue #46: private intel records ride the shared record cache,
+      // partitioned by the signed-in account (the credential is never part
+      // of a key and never stored). accountPartition() is consulted per
+      // call, so a sign-out mid-session reads nothing private.
+      cache: recordCache(),
+      accountPartition: () => intelAccountPartition(),
     });
   }
   return intelClient;
@@ -2972,7 +3089,20 @@ ipcMain.handle("rep:submit", async (_event, formIn) => {
   if (reportWindow && !reportWindow.isDestroyed()) {
     reportWindow.webContents.send("hud:report-result", { ok: res.ok, state: res.state, message: res.message || "" });
   }
-  if (res.ok) pendingReportTarget = null;
+  if (res.ok) {
+    // Issue #46: a successful submission must not keep serving the old
+    // cached public reputation view for the hour: drop the target's view
+    // entry (shared cache + persisted file) and its hydrated map.
+    const tType = pendingReportTarget ? pendingReportTarget.type : "";
+    const tId = pendingReportTarget ? pendingReportTarget.id : "";
+    pendingReportTarget = null;
+    try {
+      reputationReportsClient().invalidateTarget(tType, tId);
+    } catch { /* never block the submit answer */ }
+    const hk = String(tId || "").trim().toLowerCase();
+    if (hk) hydratedFieldsByHandle.delete(hk);
+    listRowsHydrationSig = "";
+  }
   return { ok: res.ok, error: res.ok ? "" : res.state, message: res.message || "", account: authAccountPayload() };
 });
 
@@ -3014,6 +3144,8 @@ function orgLookupClientInstance() {
     orgLookupClient = orgLookupModule.createOrgLookup({
       version: pkg.version,
       fetch: (url, init) => fetch(url, init),
+      // Issue #46: ride the shared 1-hour record cache (public partition).
+      cache: recordCache(),
     });
   }
   return orgLookupClient;
@@ -3024,6 +3156,8 @@ function publicSearchClientInstance() {
     publicSearchClient = publicSearchModule.createPublicSearch({
       version: pkg.version,
       fetch: (url, init) => fetch(url, init),
+      // Issue #46: ride the shared 1-hour record cache (public partition).
+      cache: recordCache(),
     });
   }
   return publicSearchClient;

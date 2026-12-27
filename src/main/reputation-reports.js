@@ -281,9 +281,12 @@ function createReputationReports(deps) {
     return recordCacheModule.cacheKey(recordCacheModule.PUBLIC_PARTITION, "repview", viewCacheKey(type, id));
   }
 
+  // Callers pass the LOCAL key ("type/id", as the publicViewsBatch answer
+  // map is keyed); the shared cache key is derived here so every path uses
+  // the same partitioned key (issue #46).
   function cacheGet(key) {
     if (shared) {
-      const hit = shared.get(key);
+      const hit = shared.get(viewKey(kindOfLocalKey(key), idOfLocalKey(key)));
       return hit && typeof hit === "object" ? hit : null;
     }
     const hit = viewCache.get(key);
@@ -295,15 +298,35 @@ function createReputationReports(deps) {
   function cacheSet(key, ttl, value) {
     if (shared) {
       const partition = recordCacheModule.PUBLIC_PARTITION;
-      const localKey = key.slice(String(partition).length + 1 + "repview:".length);
-      shared.set(key, { state: value && value.state, partition, value }, ttl);
-      // Mirror into the local map only when NOT shared (kept for the no-deps
-      // test path); with a shared cache the local map stays empty.
+      shared.set(viewKey(kindOfLocalKey(key), idOfLocalKey(key)), { state: value && value.state, partition, value }, ttl);
       return;
     }
     viewCache.delete(key);
     viewCache.set(key, { at: now(), ttl, value });
     while (viewCache.size > 64) viewCache.delete(viewCache.keys().next().value);
+  }
+
+  function kindOfLocalKey(key) {
+    return String(key || "").split("/")[0];
+  }
+
+  function idOfLocalKey(key) {
+    const parts = String(key || "").split("/");
+    parts.shift();
+    return parts.join("/");
+  }
+
+  // Issue #46: after a successful report submission the target's cached
+  // public reputation view (and any hydrated map riding it) must not keep
+  // serving the old score for the hour: drop the shared cache entry.
+  function invalidateTarget(type, id) {
+    const t = normalizeTargetType(type);
+    const i = String(id == null ? "" : id).trim();
+    if (!t || !i) return 0;
+    const local = viewCacheKey(t, i);
+    viewCache.delete(local);
+    if (!shared) return 0;
+    return shared.invalidateKindPrefix(recordCacheModule.cacheKey(recordCacheModule.PUBLIC_PARTITION, "repview", local));
   }
 
   async function pace() {
@@ -558,6 +581,7 @@ function createReputationReports(deps) {
     publicView,
     publicViewsBatch,
     submit,
+    invalidateTarget,
     reset,
     isAvailable: () => !unavailable,
     unavailableReason: () => unavailableReason,
