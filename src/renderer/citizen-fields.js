@@ -226,7 +226,11 @@
     try {
       for (const k of templateFieldKeys(template)) {
         const entry = catalog && catalog.entryForKey ? catalog.entryForKey(k) : null;
-        if (entry && (entry.group === "reputation" || entry.auth === true)) return true;
+        if (entry && (entry.group === "reputation" || entry.auth === true
+          || k === "mainOrg.repScore" || k === "mainOrg.repLabel"
+          || k === "mainOrg.conductTags" || k === "mainOrg.playstyleTags"
+          || k === "affiliateOrgs.repScores" || k === "affiliateOrgs.conductTags"
+          || k === "affiliateOrgs.playstyleTags")) return true;
       }
     } catch { /* never throw */ }
     return false;
@@ -254,59 +258,60 @@
   // Substitute one template line. Returns { text, hadKnown, soleKey }.
   // hadKnown: the line contained at least one resolvable placeholder.
   // %% renders as one literal %; unknown tokens and a lone/unmatched %
-  // stay exactly as typed.
+  // stay exactly as typed. Character scanner (not a regex loop): a regex
+  // match can start inside or after a %% pair and would skip the pair.
   function renderTemplateLine(line, fieldsMap) {
     const map = fieldsMap && typeof fieldsMap === "object" ? fieldsMap : {};
     let hadKnown = false;
-    const re = /%([A-Za-z0-9_.]+)%/g;
     let out = "";
-    let last = 0;
-    let m;
-    while ((m = re.exec(line)) !== null) {
-      // %% is one literal percent: a regex capture can only hold the
-      // token characters, so check for the double-percent shape directly.
-      if (line.startsWith("%%", m.index)) {
-        out += line.slice(last, m.index) + "%";
-        last = m.index + 2;
+    let i = 0;
+    while (i < line.length) {
+      if (line.startsWith("%%", i)) {
+        out += "%";
+        i += 2;
         continue;
       }
-      const resolved = TEMPLATE_TOKENS.get(m[1].toLowerCase());
-      if (!resolved) {
-        // Unknown token (or an image key): keep it exactly as typed.
-        continue;
-      }
-      hadKnown = true;
-      out += line.slice(last, m.index);
-      // %% is one literal percent, so a match that starts at an already
-      // consumed %% never begins here; the startsWith check above owns it.
-      const parts = [];
-      if (isLegacyTagsToken(resolved)) {
-        // Legacy %tags% alias: merge conduct + playstyle, max 3.
-        const top = [];
-        for (const tk of resolved) {
-          const labels = formatSet(map[tk]).split(" \u00b7 ").filter(Boolean);
-          for (const lab of labels) {
-            if (top.indexOf(lab) === -1) top.push(lab);
-            if (top.length >= 3) break;
+      if (line[i] === "%") {
+        const m = /^%([A-Za-z0-9_.]+)%/.exec(line.slice(i));
+        if (m) {
+          const resolved = TEMPLATE_TOKENS.get(m[1].toLowerCase());
+          if (resolved) {
+            hadKnown = true;
+            if (isLegacyTagsToken(resolved)) {
+              // Legacy %tags% alias: merge conduct + playstyle, max 3.
+              const top = [];
+              for (const tk of resolved) {
+                const labels = formatSet(map[tk]).split(" \u00b7 ").filter(Boolean);
+                for (const lab of labels) {
+                  if (top.indexOf(lab) === -1) top.push(lab);
+                  if (top.length >= 3) break;
+                }
+                if (top.length >= 3) break;
+              }
+              if (top.length) out += top.join(" \u00b7 ");
+            } else {
+              const parts = [];
+              for (const key of resolved) {
+                const entry = catalog && catalog.entryForKey ? catalog.entryForKey(key) : null;
+                if (entry && entry.type === "image") continue; // avatars are toggles
+                const raw = map[key];
+                const text = formatValue(entry || { type: "text" }, raw);
+                if (text) parts.push(text);
+              }
+              out += parts.join(" \u00b7 ");
+            }
+            i += m[0].length;
+            continue;
           }
-          if (top.length >= 3) break;
+          // Unknown token (or an image key): keep it exactly as typed.
+          out += m[0];
+          i += m[0].length;
+          continue;
         }
-        if (top.length) parts.push(top.join(" \u00b7 "));
-        out += parts.join(" \u00b7 ");
-        last = re.lastIndex;
-        continue;
       }
-      for (const key of resolved) {
-        const entry = catalog && catalog.entryForKey ? catalog.entryForKey(key) : null;
-        if (entry && entry.type === "image") continue; // avatars are toggles
-        const raw = map[key];
-        const text = formatValue(entry || { type: "text" }, raw);
-        if (text) parts.push(text);
-      }
-      out += parts.join(" \u00b7 ");
-      last = re.lastIndex;
+      out += line[i];
+      i += 1;
     }
-    out += line.slice(last);
     return { text: out, hadKnown, soleKey: solePlaceholderKeys(line) };
   }
 

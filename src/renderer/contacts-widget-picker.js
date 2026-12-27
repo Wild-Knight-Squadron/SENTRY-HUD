@@ -99,26 +99,33 @@
     let shown = 0;
     for (const rawLine of lines) {
       if (shown >= 8) break;
-      const re = /%([A-Za-z0-9_.]+)%/g;
+      // Same character-scanner shape as the main-process renderer: %% is
+      // one literal percent, known tokens substitute the sample value,
+      // unknown tokens stay exactly as typed.
       let text = "";
-      let last = 0;
-      let m;
-      while ((m = re.exec(rawLine)) !== null) {
-        // %% is one literal percent: consume both chars and skip past the
-        // token the regex matched so the scan never restarts inside a
-        // %% pair. Unknown tokens stay exactly as typed.
-        if (rawLine.startsWith("%%", m.index)) {
-          text += rawLine.slice(last, m.index) + "%";
-          last = m.index + 2;
-          re.lastIndex = Math.max(last, re.lastIndex);
+      let i = 0;
+      while (i < rawLine.length) {
+        if (rawLine.startsWith("%%", i)) {
+          text += "%";
+          i += 2;
           continue;
         }
-        const val = sampleValueFor(m[1]);
-        if (val === null) continue; // unknown token: keep as typed
-        text += rawLine.slice(last, m.index) + val;
-        last = re.lastIndex;
+        if (rawLine[i] === "%") {
+          const m = /^%([A-Za-z0-9_.]+)%/.exec(rawLine.slice(i));
+          if (m) {
+            const val = sampleValueFor(m[1]);
+            if (val !== null) {
+              text += val;
+            } else {
+              text += m[0]; // unknown token: keep as typed
+            }
+            i += m[0].length;
+            continue;
+          }
+        }
+        text += rawLine[i];
+        i += 1;
       }
-      text += rawLine.slice(last);
       if (!text.trim()) continue;
       const line = document.createElement("div");
       line.className = "cw-template-preview-line";
