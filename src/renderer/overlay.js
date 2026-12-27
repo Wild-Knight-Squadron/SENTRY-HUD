@@ -70,6 +70,14 @@
   // from the main process; applied to every render through the module's
   // overrides so moved widgets keep their place.
   let positions = {};
+  // SENTRY-HUD-Source#50: frame-to-frame placement memory
+  // ({ id -> { left, top } }) so small detection jitter does not make tags
+  // flip or oscillate. The overlay module keeps it in place across repaints
+  // (DOM nodes are recreated every repaint; the memory is renderer state).
+  let tagPlacementMemory = {};
+  // The tag currently being dragged (interact mode): its preferred spot
+  // follows the pointer and the collision layout never fights the drag.
+  let draggingTagId = null;
   // HUD-4: the mode the main process last sent ("play" | "interact").
   let mode = "play";
 
@@ -196,6 +204,9 @@
     node.addEventListener("pointerdown", (ev) => {
       if (mode !== "interact" || !ev || ev.button !== 0) return;
       dragging = true;
+      // SENTRY-HUD-Source#50: the dragged tag follows the pointer; the
+      // collision layout must not fight the drag (its slot is pinned).
+      draggingTagId = entry && entry.tag ? String(entry.tag.id) : null;
       // Issue #29: remember the press place so pointerup can tell a click
       // (open the profile) from a drag (move the widget).
       downAt = { x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0 };
@@ -225,6 +236,10 @@
     const finish = (ev) => {
       if (!dragging) return;
       dragging = false;
+      // SENTRY-HUD-Source#50: the drag is over; the next repaint re-solves
+      // with the stored override as the dropped tag's preferred spot (the
+      // layout may still nudge it only if it would overlap another tag).
+      draggingTagId = null;
       // Issue #29: a small movement between press and release is a click
       // (open the player's SENTRY profile in interact mode); a larger one
       // is a drag and keeps the existing drop behavior. Play mode is
@@ -297,7 +312,7 @@
   }
 
   function renderCfg() {
-    return {
+    const cfg = {
       enabled: widgetCfg.enabled !== false,
       layout: widgetCfg.layout,
       anchor: widgetCfg.anchor,
@@ -309,6 +324,47 @@
       // refuses inline style attributes, so the default (no applier) is
       // what keeps the drawn widget at its stored place.
     };
+    // SENTRY-HUD-Source#50: collision-aware placement. The pure layout
+    // module (name-tag-layout.js) solves tag-vs-tag non-overlap with
+    // hysteresis; the detected name boxes are soft obstacles (never overlap
+    // another tag just to avoid a name). Junk payload shapes never set them.
+    const layout = window.NameTagLayout;
+    if (layout && typeof layout.layoutNameTags === "function") {
+      cfg.collision = {
+        solve: layout.layoutNameTags,
+        memory: tagPlacementMemory,
+        pinnedId: mode === "interact" && draggingTagId ? draggingTagId : null,
+        obstacles: nameObstacleBoxes(),
+      };
+    }
+    return cfg;
+  }
+
+  // SENTRY-HUD-Source#50: the detected in-game name boxes as soft obstacles.
+  // Preferred: the plate box size passed through from the reader as the
+  // additive { w, h } fractions (or the { x, y, w, h } nameBox shape). The
+  // FALLBACK when w/h are missing: a small box estimated from the detected
+  // point (top-left of the plate) using the name length (about 10 px per
+  // character, one name line tall), per the issue's "say which you chose".
+  function nameObstacleBoxes() {
+    const out = [];
+    const size = hostSize();
+    for (const t of tags) {
+      if (!t) continue;
+      const px = t.x * size.width;
+      const py = t.y * size.height;
+      const wFrac = Number.isFinite(Number(t.w)) && Number(t.w) > 0 && Number(t.w) <= 1 ? Number(t.w) : 0;
+      const hFrac = Number.isFinite(Number(t.h)) && Number(t.h) > 0 && Number(t.h) <= 1 ? Number(t.h) : 0;
+      if (wFrac > 0 && hFrac > 0) {
+        out.push({ left: px, top: py, width: wFrac * size.width, height: hFrac * size.height });
+      } else {
+        // Fallback estimate: the name plate box the reader measured.
+        const estW = Math.min(260, Math.max(48, String(t.display).length * 10 + 12));
+        const estH = 22;
+        out.push({ left: px, top: py, width: estW, height: estH });
+      }
+    }
+    return out;
   }
 
   // HUD-8: draw the filtered contact lists into the panel (interact mode
@@ -783,6 +839,11 @@
           display: t.display,
           x: Number(t.x),
           y: Number(t.y),
+          // SENTRY-HUD-Source#50: additive detected plate box size (0..1
+          // fractions), used as the soft name obstacle. Missing/junk ->
+          // undefined; the renderer falls back to a length-based estimate.
+          w: Number.isFinite(Number(t.w)) && Number(t.w) > 0 && Number(t.w) <= 1 ? Number(t.w) : undefined,
+          h: Number.isFinite(Number(t.h)) && Number(t.h) > 0 && Number(t.h) <= 1 ? Number(t.h) : undefined,
           state,
           lines,
           playerAvatar: dataUri(t.playerAvatar),
