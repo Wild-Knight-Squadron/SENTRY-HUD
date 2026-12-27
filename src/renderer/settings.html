@@ -7,6 +7,10 @@
         content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
   <title>SENTRY-HUD</title>
   <link rel="stylesheet" href="settings.css">
+  <!-- SENTRY-HUD-Source#42: the avatar-size live demo reuses the exact
+       overlay module and stylesheet the in-game overlay draws with, so
+       the demo matches the overlay pixel for pixel. -->
+  <link rel="stylesheet" href="../packages/sentry-overlay-ui/sentry-overlay-ui.css">
 </head>
 <body>
   <main class="panel">
@@ -118,6 +122,24 @@
           <input type="checkbox" id="cw-org-avatar">
           Show main org avatar
         </label>
+        <!-- SENTRY-HUD-Source#42: avatar size option + live demo. The
+             slider is bound to avatarScalePct (25-200, step 5); the label
+             shows percent + pixels; the demo draws a sample tag with the
+             SAME overlay module and CSS and updates in real time. -->
+        <div class="cw-row avatar-scale-row">
+          <span class="cw-label">Avatar size</span>
+          <input type="range" id="cw-avatar-scale" min="25" max="200" step="5" value="100"
+                 aria-label="Avatar size percent">
+          <span id="cw-avatar-scale-value" class="avatar-scale-value">100% · 42 px</span>
+          <button type="button" id="cw-avatar-scale-reset">Reset</button>
+        </div>
+        <div class="cw-row">
+          <span class="cw-label">Demo</span>
+          <span class="avatar-scale-hint">Sample tag, drawn with the same overlay module and style as the in-game overlay.</span>
+        </div>
+        <div id="cw-avatar-demo" class="avatar-demo" aria-live="off">
+          <div id="cw-avatar-demo-stage" class="avatar-demo-stage"></div>
+        </div>
         <h3>Shown on the tag</h3>
         <ul id="cw-shown" class="cw-list" aria-label="Shown on the tag"></ul>
         <h3>Available fields</h3>
@@ -181,6 +203,10 @@
        to DOMContentLoaded when they are still missing. -->
   <script src="../shared/field-catalog.js"></script>
   <script src="../shared/list-table.js"></script>
+  <!-- SENTRY-HUD-Source#42: the overlay drawing module (window.SentryOverlayUi),
+       loaded before settings.js / the picker so the avatar-size live demo
+       can render a sample tag with the same code path as the overlay. -->
+  <script src="../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
   <script src="settings.js"></script>
   <script src="auth-state.js"></script>
   <script src="contacts-widget-picker.js"></script>

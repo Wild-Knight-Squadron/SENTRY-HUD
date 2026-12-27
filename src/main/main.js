@@ -932,6 +932,9 @@ function widgetSettingsPayload() {
     gapPx: widgetSettings.gapPx,
     showPlayerAvatar: widgetSettings.showPlayerAvatar === true,
     showMainOrgAvatar: widgetSettings.showMainOrgAvatar === true,
+    // SENTRY-HUD-Source#42: avatar scale percent (25..200, default 100 =
+    // 42 px). The overlay turns it into the render config's avatarPx.
+    avatarScalePct: widgetSettings.avatarScalePct,
     // HUD-4 correction: the arranged positions ride with the settings so
     // the overlay renderer can re-apply them on every repaint.
     positions: { ...widgetPositionBook },
@@ -2417,6 +2420,9 @@ ipcMain.handle("contacts-widgets:set", (_e, patch) => {
   if (p.gapPx !== undefined) next.gapPx = p.gapPx;
   if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
   if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
+  // SENTRY-HUD-Source#42: avatar scale percent; normalizeContactsWidgets
+  // clamps it to 25..200 (garbage falls back to 100).
+  if (p.avatarScalePct !== undefined) next.avatarScalePct = p.avatarScalePct;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   if (settingsStore) {
     try { settingsStore.patch({ [contactsSettings.SETTINGS_KEY]: widgetSettings }); } catch { /* live change still applies */ }
@@ -2447,6 +2453,9 @@ ipcMain.handle("widget-settings:set", (_e, patch) => {
   if (p.gapPx !== undefined) next.gapPx = p.gapPx;
   if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
   if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
+  // SENTRY-HUD-Source#42: avatar scale percent (clamped to 25..200 by the
+  // normalizer; garbage falls back to 100).
+  if (p.avatarScalePct !== undefined) next.avatarScalePct = p.avatarScalePct;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   // Persist (a failed write never blocks the live change).
   if (settingsStore) {

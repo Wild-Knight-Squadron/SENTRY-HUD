@@ -50,6 +50,16 @@
   const GAP_MIN = 0;
   const GAP_MAX = 24;
 
+  // SENTRY-HUD-Source#42: player-tag avatars draw at a fixed CSS size
+  // (42 px rendered box at 100% scale - 25% of the ~167 px a standard
+  // 165x165 RSI player avatar used to draw at in its intrinsic size).
+  // The render config may override it with avatarPx; missing or invalid
+  // values fall back to the default. .sou-avatar uses box-sizing:
+  // border-box, so the drawn box (border included) is exactly avatarPx.
+  const DEFAULT_AVATAR_PX = 42;
+  const AVATAR_PX_MIN = 1;
+  const AVATAR_PX_MAX = 160;
+
   const TONES = ["good", "bad", "neutral"];
 
   const ANCHORS = ["top", "topLeft", "topRight", "left", "right", "bottom", "bottomLeft", "bottomRight"];
@@ -86,6 +96,15 @@
   function gapOf(cfg) {
     const raw = cfg && Number.isFinite(Number(cfg.gapPx)) ? Number(cfg.gapPx) : 4;
     return clamp(Math.trunc(raw), GAP_MIN, GAP_MAX);
+  }
+
+  // SENTRY-HUD-Source#42: avatar size from the render config (cfg.avatarPx).
+  // Missing, non-numeric, non-positive or out-of-range values fall back to
+  // the 42 px default; valid values are rounded to whole CSS pixels.
+  function avatarPxOf(cfg) {
+    const raw = cfg && Number.isFinite(Number(cfg.avatarPx)) ? Number(cfg.avatarPx) : NaN;
+    if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_AVATAR_PX;
+    return clamp(Math.round(raw), AVATAR_PX_MIN, AVATAR_PX_MAX);
   }
 
   function anchorOf(cfg) {
@@ -160,11 +179,14 @@
     const lines = Array.isArray(tag.lines) ? tag.lines : [];
     // HUD #26 avatars keep the strip width; #24 (SENTRY-HUD-Source#24) keeps
     // host-aware name metrics so .sou-info never overlaps .sou-name.
-    const AVATAR_PX = 18;
     const AVATAR_GAP = 4;
     const hasPlayerAv = Boolean(tag.playerAvatar);
     const hasOrgAv = Boolean(tag.orgAvatar);
-    const avatarStrip = (hasPlayerAv ? AVATAR_PX + AVATAR_GAP : 0) + (hasOrgAv ? AVATAR_PX + AVATAR_GAP : 0);
+    // SENTRY-HUD-Source#42: the avatar size comes from the render config
+    // (the overlay passes round(42 * avatarScalePct / 100)); missing or
+    // invalid config falls back to the 42 px default.
+    const avatarPx = avatarPxOf(opts);
+    const avatarStrip = (hasPlayerAv ? avatarPx + AVATAR_GAP : 0) + (hasOrgAv ? avatarPx + AVATAR_GAP : 0);
     const nameWidth = nameWidthOf(tag.name, size) + avatarStrip;
     const nameHeight = Math.max(NAME_LINE_HEIGHT, Math.ceil(nameFontPxOf(size) * 1.25) + 6);
     const blockLines = layout === "inline" && lines.length
@@ -220,7 +242,7 @@
       layout,
       hasPlayerAv,
       hasOrgAv,
-      avatarPx: AVATAR_PX,
+      avatarPx,
       avatarGap: AVATAR_GAP,
     };
   }
@@ -245,8 +267,8 @@
     if (tag.orgAvatar) {
       avatars.push(`<img class="sou-avatar sou-avatar-org" alt="" src="${escapeHtml(tag.orgAvatar)}" data-slot="${tag.playerAvatar ? 1 : 0}">`);
     }
-    const namePad = (placed.hasPlayerAv ? placed.avatarPx + placed.avatarGap : 0)
-      + (placed.hasOrgAv ? placed.avatarPx + placed.avatarGap : 0);
+    const padOf = (flag) => (flag ? (Number(placed.avatarPx) || DEFAULT_AVATAR_PX) + (Number(placed.avatarGap) || AVATAR_GAP) : 0);
+    const namePad = padOf(placed.hasPlayerAv) + padOf(placed.hasOrgAv);
     // HUD-4: in interact mode every tag is a drag handle; in play mode the
     // element stays fully inert (the window is click-through anyway).
     const dragAttr = interact ? ' data-draggable="1"' : "";
@@ -320,11 +342,15 @@
       if (Number.isFinite(infoTop)) info.style.top = infoTop + "px";
       if (Number.isFinite(dataMax)) info.style.maxWidth = dataMax + "px";
     }
-    return true;
     // Issue #26: position avatars left of the name plate via CSSOM only.
+    // SENTRY-HUD-Source#42: this block runs BEFORE the return (it was dead
+    // code after one, so avatars drew at their intrinsic image size on top
+    // of each other and covered the name). Sizes come from the placement
+    // (cfg.avatarPx, default 42 px); .sou-avatar is border-box, so the
+    // drawn box is exactly avatarPx x avatarPx including the 1 px border.
     if (query) {
       const avatars = query(".sou-avatar");
-      const avatarPx = Number(placed.avatarPx) || 18;
+      const avatarPx = Number(placed.avatarPx) || DEFAULT_AVATAR_PX;
       const avatarGap = Number(placed.avatarGap) || 4;
       for (let i = 0; i < avatars.length; i += 1) {
         const img = avatars[i];
@@ -343,7 +369,7 @@
         else nameEl.style.left = "0px";
       }
     }
-
+    return true;
   }
 
   // HUD-4 correction: the inverse of layoutTag's point->box mapping. Given
@@ -452,9 +478,12 @@
       return layer;
     }
 
-    // Draw the payload into stage. cfg: { anchor, layout, gapPx, overrides,
-    // applyPlacement, onTag, onTagMove } placement options (HUD-3) + HUD-4
-    // drag hooks. cfg.applyPlacement defaults to the module's own
+    // Draw the payload into stage. cfg: { anchor, layout, gapPx, avatarPx,
+    // overrides, applyPlacement, onTag, onTagMove } placement options
+    // (HUD-3) + SENTRY-HUD-Source#42 avatar size + HUD-4 drag hooks.
+    // cfg.avatarPx overrides the 42 px default player-tag avatar size;
+    // the overlay passes round(42 * avatarScalePct / 100). Missing or
+    // invalid values fall back to the default. cfg.applyPlacement defaults to the module's own
     // placeTagNode (CSSOM); the host may pass its own (stub DOM tests).
     // The module itself never moves a widget.
     // payload.mode: both modes draw only the payload tags (the sample
