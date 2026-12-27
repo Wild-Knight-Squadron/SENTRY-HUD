@@ -7,6 +7,12 @@
         content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
   <title>SENTRY-HUD</title>
   <link rel="stylesheet" href="settings.css">
+  <!-- Issues #42 + #43: the avatar-size demo (Name Tags tab) and the
+       Overlay Layout editor's live demonstration both reuse the exact
+       overlay module and stylesheet the in-game overlay draws with, so
+       the demos match the overlay pixel for pixel. The path is relative
+       to this file (src/renderer/): the package sits two levels up. -->
+  <link rel="stylesheet" href="../../packages/sentry-overlay-ui/sentry-overlay-ui.css">
 </head>
 <body>
   <main class="panel">
@@ -25,6 +31,7 @@
       <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="overview">Overview</button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="observed">Observed Players <span id="observed-count-badge" class="tab-count">0</span></button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="tags">Name Tags</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="layout">Overlay Layout</button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="lists">Filter Lists</button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="account">Account</button>
     </nav>
@@ -118,6 +125,28 @@
           <input type="checkbox" id="cw-org-avatar">
           Show main org avatar
         </label>
+        <!-- SENTRY-HUD-Source#42: avatar size option + live demo. The
+             slider is bound to avatarScalePct (25-200, step 5); the label
+             shows percent + pixels; the demo draws a sample tag with the
+             SAME overlay module and CSS and updates in real time. -->
+        <div class="cw-row avatar-scale-row">
+          <span class="cw-label">Avatar size</span>
+          <input type="range" id="cw-avatar-scale" min="25" max="200" step="5" value="100"
+                 aria-label="Avatar size percent">
+          <span id="cw-avatar-scale-value" class="avatar-scale-value">100% · 42 px</span>
+          <button type="button" id="cw-avatar-scale-reset">Reset</button>
+        </div>
+        <div class="cw-row">
+          <span class="cw-label">Demo</span>
+          <span class="avatar-scale-hint">Sample tag, drawn with the same overlay module and style as the in-game overlay.</span>
+        </div>
+        <div id="cw-avatar-demo" class="avatar-demo" aria-live="off">
+          <div id="cw-avatar-demo-stage" class="avatar-demo-stage"></div>
+        </div>
+        <label class="cw-row">
+          <input type="checkbox" id="cw-field-labels">
+          Show field names before values on name tags
+        </label>
         <h3>Shown on the tag</h3>
         <ul id="cw-shown" class="cw-list" aria-label="Shown on the tag"></ul>
         <h3>Available fields</h3>
@@ -126,6 +155,32 @@
           <button type="button" id="cw-reset">Reset to defaults</button>
         </div>
         <div id="cw-error" class="cw-error" hidden></div>
+      </section>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="layout" hidden>
+      <section class="card" id="overlay-layout-editor">
+        <div class="section-head">
+          <div>
+            <h2>Overlay Layout</h2>
+            <p class="tagline">Live demonstration of the overlay with your
+              current settings. Drag items to move them, drag the edges or
+              corners to resize them. Changes apply to the real overlay
+              immediately and persist.</p>
+          </div>
+          <div class="action-row">
+            <label class="inline-check">
+              <input type="checkbox" id="ole-snap" checked>
+              Snap to grid
+            </label>
+            <button type="button" id="ole-reset">Reset layout</button>
+          </div>
+        </div>
+        <div id="ole-canvas" class="ole-canvas" tabindex="0" aria-label="Overlay layout demonstration">
+          <div id="ole-stage" class="ole-stage"></div>
+        </div>
+        <p id="ole-status" class="status-line" role="status">Select an item to move or resize it. Arrow keys nudge by 1 px (Shift: 10 px); Escape clears the selection.</p>
+        <div id="ole-error" class="cw-error" hidden></div>
       </section>
     </div>
 
@@ -156,13 +211,15 @@
           <button type="button" id="account-signout" hidden>Sign out</button>
           <button type="button" id="account-cancel" hidden>Cancel sign-in</button>
         </div>
-        <div class="cw-row" id="account-device" hidden>
+        <div class="cw-row action-row" id="account-device" hidden>
           <span class="cw-label">Code</span>
           <span id="account-device-code"></span>
+          <button type="button" id="account-copy-code">Copy code</button>
         </div>
-        <div class="cw-row" id="account-device-url" hidden>
+        <div class="cw-row action-row" id="account-device-url" hidden>
           <span class="cw-label">Verify at</span>
           <span id="account-device-url-text"></span>
+          <button type="button" id="account-open-browser">Open browser</button>
         </div>
         <p class="tagline">Alternatively, use a SENTRY-API key:</p>
         <div class="cw-row action-row">
@@ -179,6 +236,18 @@
        to DOMContentLoaded when they are still missing. -->
   <script src="../shared/field-catalog.js"></script>
   <script src="../shared/list-table.js"></script>
+  <!-- Issues #42 + #43: the overlay drawing module (window.SentryOverlayUi),
+       loaded before settings.js / the picker / the layout editor so the
+       avatar-size demo, the picker and the Overlay Layout editor can all
+       render with the same code path as the in-game overlay. The path is
+       relative to this file (src/renderer/): the package sits two levels
+       up (the same path overlay.html uses). -->
+  <script src="../../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
+  <!-- Issue #43: the pure overlay-layout model (shared with the main
+       process; UMD) must load BEFORE the editor that uses its geometry
+       helpers. -->
+  <script src="../main/overlay-layout.js"></script>
+  <script src="overlay-editor.js"></script>
   <script src="settings.js"></script>
   <script src="auth-state.js"></script>
   <script src="contacts-widget-picker.js"></script>

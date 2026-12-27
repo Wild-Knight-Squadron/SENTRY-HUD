@@ -497,7 +497,45 @@
     wireObserved();
     wireUpdates();
     wireAccount();
+    initOverlayLayoutEditor();
     return true;
+  }
+
+  // Issue #43: the Overlay Layout editor (compositor-style live demo).
+  // The editor module is loaded before settings.js; when the bridge or the
+  // module is missing (older preload) the tab simply stays inert.
+  let overlayLayoutEditor = null;
+  function initOverlayLayoutEditor() {
+    if (overlayLayoutEditor) return;
+    const editor = window.SentryHudOverlayEditor;
+    const bridge = window.sentryHudOverlayLayout;
+    if (!editor || typeof editor.createEditor !== "function" || !bridge) return;
+    const canvas = document.getElementById("ole-canvas");
+    const stage = document.getElementById("ole-stage");
+    if (!canvas || !stage) return;
+    overlayLayoutEditor = editor.createEditor({
+      document: document,
+      bridge: bridge,
+      canvas: canvas,
+      stage: stage,
+      status: document.getElementById("ole-status"),
+      error: document.getElementById("ole-error"),
+      snap: document.getElementById("ole-snap"),
+      reset: document.getElementById("ole-reset"),
+    });
+    overlayLayoutEditor.bind();
+    overlayLayoutEditor.refresh();
+    // The demo follows the panel width (the canvas keeps the 16:9 aspect
+    // ratio); re-measure on resize so the placed boxes stay inside.
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("resize", () => {
+        if (!overlayLayoutEditor) return;
+        const panel = canvas.parentElement;
+        const w = panel && typeof panel.clientWidth === "number" ? panel.clientWidth : 0;
+        const h = panel && typeof panel.clientHeight === "number" ? panel.clientHeight : 0;
+        if (w > 0) overlayLayoutEditor.resize(w, h > 0 ? h : Math.round(w / 1.7778));
+      });
+    }
   }
 
   let accountWired = false;
@@ -531,6 +569,8 @@
     const deviceCode = document.getElementById("account-device-code");
     const deviceUrlRow = document.getElementById("account-device-url");
     const deviceUrlText = document.getElementById("account-device-url-text");
+    const copyCodeBtn = document.getElementById("account-copy-code");
+    const openBrowserBtn = document.getElementById("account-open-browser");
     const errEl = document.getElementById("account-error");
 
     let busy = false;
@@ -575,6 +615,12 @@
         if (deviceRow) deviceRow.hidden = true;
         if (deviceUrlRow) deviceUrlRow.hidden = true;
       }
+      // HUD-41: progress/note lines (requesting code, busy server,
+      // browser-launch failure) show in the status line while the flow
+      // runs; the account repaint resets it when the flow ends.
+      if (busy && typeof p.status === "string" && p.status && statusText) {
+        statusText.textContent = p.status;
+      }
     }
 
     function finishSignIn(result) {
@@ -598,6 +644,9 @@
         setBusy(true);
         showError("");
         applyAccount({ signedIn: false, method: "none" });
+        // HUD-41: immediate feedback the moment the click lands; the
+        // retries for a busy/unreachable server then update this line.
+        if (statusText) statusText.textContent = "Requesting sign-in code…";
         Promise.resolve(bridge.signInNavcom())
           .then(finishSignIn)
           .catch(() => finishSignIn({ error: "Sign-in could not start. Try again.", account: { signedIn: false } }));
@@ -639,6 +688,48 @@
     if (cancelBtn && typeof cancelBtn.addEventListener === "function") {
       cancelBtn.addEventListener("click", () => {
         Promise.resolve(bridge.cancelSignIn()).catch(() => {});
+      });
+    }
+
+    // HUD-41: Copy code puts the user code on the clipboard (only display
+    // values ever touch the renderer; the credential never does).
+    function copyDeviceCode() {
+      const code = deviceCode && typeof deviceCode.textContent === "string" ? deviceCode.textContent.trim() : "";
+      if (!code) return Promise.resolve(false);
+      if (bridge && typeof bridge.copyText === "function") {
+        return Promise.resolve(bridge.copyText(code)).then((r) => Boolean(r && r.ok));
+      }
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        return Promise.resolve(navigator.clipboard.writeText(code)).then(() => true).catch(() => false);
+      }
+      return Promise.resolve(false);
+    }
+
+    if (copyCodeBtn && typeof copyCodeBtn.addEventListener === "function") {
+      copyCodeBtn.addEventListener("click", () => {
+        Promise.resolve(copyDeviceCode())
+          .then((ok) => {
+            if (copyCodeBtn) copyCodeBtn.textContent = ok ? "Copied" : "Copy failed";
+            setTimeout(() => { if (copyCodeBtn) copyCodeBtn.textContent = "Copy code"; }, 1500);
+          })
+          .catch(() => { if (copyCodeBtn) copyCodeBtn.textContent = "Copy failed"; });
+      });
+    }
+
+    // HUD-41: Open browser re-launches the verification address through
+    // the main process (sanitized AppImage launch on Linux).
+    if (openBrowserBtn && typeof openBrowserBtn.addEventListener === "function") {
+      openBrowserBtn.addEventListener("click", () => {
+        Promise.resolve(bridge.openVerification())
+          .then((result) => {
+            if (result && result.ok) {
+              if (statusText) statusText.textContent = "Opening the sign-in page in your browser…";
+              showError("");
+            } else {
+              showError((result && result.error) ? result.error : "The browser did not open. Copy the code and enter it at the Verify at address.");
+            }
+          })
+          .catch(() => showError("The browser did not open. Copy the code and enter it at the Verify at address."));
       });
     }
 

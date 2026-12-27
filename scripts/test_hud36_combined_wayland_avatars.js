@@ -9,6 +9,11 @@
  * This test pins the resolved result: BOTH the avatar strip and the
  * host-aware #24 metrics must hold, or the callouts either overlap
  * (.sou-info on .sou-name) or clip the avatars.
+ *
+ * SENTRY-HUD-Source#42: the avatar size default moved from the never-applied
+ * 18 px to 42 px rendered (25% of the ~167 px intrinsic draw) and the size
+ * now comes from the render config (cfg.avatarPx, default 42). The strip
+ * and zero-overlap checks below stay meaningful at the new size.
  */
 
 "use strict";
@@ -58,9 +63,9 @@ const HOST_1080 = { width: 1920, height: 1080 };
   const plain = ui.layoutTag(tag(false), HOST_1440, { anchor: "right", layout: "stacked", gapPx: 4 });
   const both = ui.layoutTag(tag(true), HOST_1440, { anchor: "right", layout: "stacked", gapPx: 4 });
   assert.ok(both.hasPlayerAv && both.hasOrgAv, "both avatars flagged in the placed tag");
-  assert.strictEqual(both.avatarPx, 18, "avatar size kept from the combined branch");
+  assert.strictEqual(both.avatarPx, 42, "#42 default avatar size (42 px rendered)");
   assert.strictEqual(both.avatarGap, 4, "avatar gap kept from the combined branch");
-  // Strip = (18 + 4) per avatar; name box = #24 base + strip.
+  // Strip = (42 + 4) per avatar; name box = #24 base + strip.
   const STRIP = 2 * (both.avatarPx + both.avatarGap);
   assert.strictEqual(both.nameWidth, plain.nameWidth + STRIP, "avatar strip widens the #24 name box");
   assert.strictEqual(both.nameHeight, plain.nameHeight, "nameHeight is avatar-independent (same #24 formula)");

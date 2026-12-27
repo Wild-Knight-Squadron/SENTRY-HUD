@@ -24,10 +24,10 @@
 
 "use strict";
 
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell, Tray, Menu, nativeImage, session } = require("electron");
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell, Tray, Menu, nativeImage, session, clipboard } = require("electron");
 const fs = require("fs");
 const path = require("path");
-const { execFile } = require("child_process");
+const { execFile, spawn } = require("child_process");
 const {
   isStarCitizenWindow,
   isStarCitizenProcessCmdline,
@@ -58,6 +58,9 @@ const windowMemory = require("./window-memory");
 const citizenLookupModule = require("./citizen-lookup");
 const contactsSettings = require("./contacts-settings");
 const widgetPositions = require("./widget-positions");
+// Issue #43: the overlay layout block (name-tag offset/scale + list
+// widget sizes) edited in the control window's Overlay Layout editor.
+const overlayLayout = require("./overlay-layout");
 const contactLists = require("./contact-lists");
 const { createSettingsStore } = require("./settings-store");
 const overlayVisibility = require("./overlay-visibility");
@@ -877,6 +880,8 @@ let settingsStore = null;
 // mode (dragged contacts widgets). Persisted through the settings store;
 // applied on top of the pushed payload/tag positions before each render.
 let widgetPositionBook = {};
+// Issue #43: the overlay layout block (tagOffset/tagScalePct/lists).
+let overlayLayoutBook = overlayLayout.defaults();
 const lookupClients = new Map(); // lookup client per reader session (reset on reader off)
 
 // HUD-3: load the persisted contacts widget settings at startup (a missing
@@ -887,6 +892,7 @@ function initSettingsStore() {
     const loaded = settingsStore.load();
     widgetSettings = contactsSettings.fromSettings(loaded);
     widgetPositionBook = widgetPositions.fromSettings(loaded);
+    overlayLayoutBook = overlayLayout.fromSettings(loaded);
     listsBook = contactLists.fromSettings(loaded);
     observedTableSettings = settingsStore.loadObservedTable();
     // HUD-13: restore the persisted keep-visible choice (it used to be
@@ -899,6 +905,7 @@ function initSettingsStore() {
     settingsStore = null;
     widgetSettings = contactsSettings.fromSettings(null);
     widgetPositionBook = widgetPositions.fromSettings(null);
+    overlayLayoutBook = overlayLayout.defaults();
     listsBook = contactLists.fromSettings(null);
     keepOverlayVisible = false;
     rememberedWindow = null;
@@ -932,9 +939,18 @@ function widgetSettingsPayload() {
     gapPx: widgetSettings.gapPx,
     showPlayerAvatar: widgetSettings.showPlayerAvatar === true,
     showMainOrgAvatar: widgetSettings.showMainOrgAvatar === true,
+    // SENTRY-HUD-Source#42: avatar scale percent (25..200, default 100 =
+    // 42 px). The overlay turns it into the render config's avatarPx.
+    avatarScalePct: widgetSettings.avatarScalePct,
+    // Issue #48: one global flag for the field-name prefixes on the
+    // name-tag lines; the overlay repushes enriched tags on change.
+    showNameTagFieldLabels: widgetSettings.showNameTagFieldLabels === true,
     // HUD-4 correction: the arranged positions ride with the settings so
     // the overlay renderer can re-apply them on every repaint.
     positions: { ...widgetPositionBook },
+    // Issue #43: the overlay layout block (name-tag offset/scale, list
+    // widget sizes) rides with the settings too.
+    overlayLayout: overlayLayout.normalizeOverlayLayout(overlayLayoutBook),
   };
 }
 
@@ -1250,7 +1266,7 @@ async function enrichTagsForOverlay(tags) {
     if (res.state === "ready") {
       tag.display = citizenFieldsDisplayName(res.record, tag.display);
       tag.repHandle = String((res.record && res.record.profile && res.record.profile.handle) || tag.display);
-      tag.lines = citizenInfoLines(res.record, widgetSettings.fields);
+      tag.lines = citizenInfoLines(res.record, widgetSettings.fields, null, null, widgetSettings.showNameTagFieldLabels === true);
       tag.state = "ready";
       records.set(tag.id, res.record);
     } else if (res.state === "looking") {
@@ -1286,7 +1302,7 @@ async function enrichTagsForOverlay(tags) {
         const view = views[`citizen/${String(tag.repHandle).trim().toLowerCase()}`] || null;
         if (view) {
           tag.repView = view;
-          tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view);
+          tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view, null, widgetSettings.showNameTagFieldLabels === true);
         }
       }
     }
@@ -1579,7 +1595,7 @@ async function hydrateOverlayTags(tags, records, rowsById) {
         }
         // Issue #26: rebuild info lines from the hydrated catalog map so
         // any picked field (Main org vs Affiliate, rep, intel, ...) shows.
-        tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, tag.repView || null, fields);
+        tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, tag.repView || null, fields, widgetSettings.showNameTagFieldLabels === true);
         // Avatar toggles: only data: URIs (or empty). Missing avatar -> omit.
         if (widgetSettings.showPlayerAvatar === true) {
           const av = fields["player.avatar"];
@@ -1609,13 +1625,15 @@ function citizenFieldsDisplayName(record, fallback) {
   return name || fallback;
 }
 
-function citizenInfoLines(record, fields, repView, fieldsMap) {
+function citizenInfoLines(record, fields, repView, fieldsMap, showFieldLabels) {
   const mod = require("../renderer/citizen-fields.js");
   return mod.infoLines({
     record,
     fields: Array.isArray(fields) ? fields : [],
     repView: repView || null,
     fieldsMap: fieldsMap && typeof fieldsMap === "object" ? fieldsMap : null,
+    // Issue #48: off by default (bare values on the name tags).
+    showFieldLabels: showFieldLabels === true,
   });
 }
 
@@ -2417,6 +2435,10 @@ ipcMain.handle("contacts-widgets:set", (_e, patch) => {
   if (p.gapPx !== undefined) next.gapPx = p.gapPx;
   if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
   if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
+  // SENTRY-HUD-Source#42: avatar scale percent; normalizeContactsWidgets
+  // clamps it to 25..200 (garbage falls back to 100).
+  if (p.avatarScalePct !== undefined) next.avatarScalePct = p.avatarScalePct;
+  if (typeof p.showNameTagFieldLabels === "boolean") next.showNameTagFieldLabels = p.showNameTagFieldLabels;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   if (settingsStore) {
     try { settingsStore.patch({ [contactsSettings.SETTINGS_KEY]: widgetSettings }); } catch { /* live change still applies */ }
@@ -2447,6 +2469,10 @@ ipcMain.handle("widget-settings:set", (_e, patch) => {
   if (p.gapPx !== undefined) next.gapPx = p.gapPx;
   if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
   if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
+  // SENTRY-HUD-Source#42: avatar scale percent (clamped to 25..200 by the
+  // normalizer; garbage falls back to 100).
+  if (p.avatarScalePct !== undefined) next.avatarScalePct = p.avatarScalePct;
+  if (typeof p.showNameTagFieldLabels === "boolean") next.showNameTagFieldLabels = p.showNameTagFieldLabels;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   // Persist (a failed write never blocks the live change).
   if (settingsStore) {
@@ -2463,6 +2489,11 @@ ipcMain.handle("widget-settings:set", (_e, patch) => {
 ipcMain.handle("widget-settings:reset", () => {
   widgetSettings = contactsSettings.normalizeContactsWidgets(null);
   widgetPositionBook = widgetPositions.fromSettings(null);
+  // Issue #43: also clear the editor-managed list widget positions so the
+  // field-picker reset cannot leave stale list placements behind.
+  for (const key of Object.keys(widgetPositionBook)) {
+    if (key === "list:combined" || key.indexOf("list:") === 0) delete widgetPositionBook[key];
+  }
   if (settingsStore) {
     try { settingsStore.resetContactsWidgets(); } catch { /* live reset still applies */ }
   }
@@ -2481,12 +2512,61 @@ ipcMain.handle("widget-settings:reset", () => {
 ipcMain.handle("hud:widget-move", (_event, entryIn) => {
   const entry = widgetPositions.normalizePositionEntry(entryIn);
   if (!entry) return { ok: false, positions: widgetPositionsPayload() };
-  widgetPositionBook[entry.id] = { x: entry.x, y: entry.y };
+  widgetPositionBook[entry.id] = entry.wPct !== undefined
+    ? { x: entry.x, y: entry.y, wPct: entry.wPct, hPct: entry.hPct }
+    : { x: entry.x, y: entry.y };
   if (settingsStore) {
-    try { settingsStore.setPosition(entry.id, entry.x, entry.y); } catch { /* live move still applies */ }
+    try {
+      settingsStore.setPosition(entry.id, entry.x, entry.y,
+        entry.wPct !== undefined ? { wPct: entry.wPct, hPct: entry.hPct } : null);
+    } catch { /* live move still applies */ }
   }
   pushWidgetSettingsToOverlay();
   return { ok: true, positions: widgetPositionsPayload() };
+});
+
+// Issue #43: the overlay layout block (name-tag offset/scale + list
+// widget sizes) edited in the control window's Overlay Layout editor.
+// overlay-layout:get returns the block; overlay-layout:set applies a
+// partial patch; overlay-layout:reset restores the defaults and also
+// clears the list widget positions the editor manages (Reset layout).
+// Every write persists through the settings store and pushes to the
+// overlay through the same hud:widget-settings path as the widget
+// settings, so changes apply immediately.
+ipcMain.handle("overlay-layout:get", () => overlayLayout.normalizeOverlayLayout(overlayLayoutBook));
+
+// Issue #43: the arranged positions book alone, for the Overlay Layout
+// editor (the same shape hud:widget-move returns and the overlay applies).
+ipcMain.handle("widget-positions:get", () => widgetPositionsPayload());
+
+ipcMain.handle("overlay-layout:set", (_event, patchIn) => {
+  const patch = patchIn && typeof patchIn === "object" ? patchIn : {};
+  const next = overlayLayout.applyPatch(overlayLayoutBook, patch);
+  overlayLayoutBook = next;
+  if (settingsStore) {
+    try { settingsStore.patchOverlayLayout(patch); } catch { /* live change still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  return overlayLayout.normalizeOverlayLayout(overlayLayoutBook);
+});
+
+ipcMain.handle("overlay-layout:reset", () => {
+  overlayLayoutBook = overlayLayout.defaults();
+  // Reset layout also clears the list widget positions the editor
+  // manages ("list:<id>" / "list:combined" entries).
+  const cleared = { ...widgetPositionBook };
+  for (const key of Object.keys(cleared)) {
+    if (key === "list:combined" || key.indexOf("list:") === 0) delete cleared[key];
+  }
+  widgetPositionBook = cleared;
+  if (settingsStore) {
+    try {
+      settingsStore.resetOverlayLayout();
+      settingsStore.patch({ [widgetPositions.POSITIONS_KEY]: {} });
+    } catch { /* live reset still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  return overlayLayout.normalizeOverlayLayout(overlayLayoutBook);
 });
 
 // HUD-3: the field picker catalog (the fields the public citizen lookup
@@ -2632,6 +2712,10 @@ function broadcastDeviceSignIn(info) {
     userCode: typeof payload.userCode === "string" ? payload.userCode : "",
     verificationDisplay: typeof payload.verificationDisplay === "string" ? payload.verificationDisplay : "",
   };
+  // HUD-41: an optional progress/note line ("requesting code…", busy
+  // server, browser-launch failure). Still display values only - the
+  // secret flow values never travel.
+  if (typeof payload.status === "string" && payload.status) out.status = payload.status;
   if (controlWindow && !controlWindow.isDestroyed()) {
     controlWindow.webContents.send("hud:device-signin", out);
   }
@@ -2669,10 +2753,42 @@ function restoreAccount() {
 
 // Open the NAVCOM verification address in the system browser (the same
 // handoff rule SENTRY Overlay uses: the API is never loaded in-window).
-function openVerification(url) {
+// HUD-41: inside a Linux AppImage the AppImage environment (APPDIR,
+// APPIMAGE, ARGV0, OWD, the /tmp/.mount_... LD_LIBRARY_PATH) breaks
+// xdg-open and the host browser, so there the launch goes through
+// xdg-open and then gio with a sanitized environment and falls back to
+// Electron's opener. Resolves { ok, via } and calls onResult when given;
+// a failed launch never kills the sign-in flow.
+function spawnBrowser(cmd, args, opts) {
+  return spawn(cmd, args, opts);
+}
+
+function openVerification(url, onResult) {
   const safe = navcomSignin.safeVerificationUrl(url);
-  if (!safe) return;
-  shell.openExternal(safe).catch(() => { /* the code path still works */ });
+  const report = (result) => {
+    if (typeof onResult === "function") {
+      try { onResult(result); } catch { /* the note is best effort */ }
+    }
+    return result;
+  };
+  if (!safe) return Promise.resolve(report({ ok: false, via: "" }));
+  const p = (typeof process !== "undefined" && process) || {};
+  const ctx = {
+    platform: typeof p.platform === "string" ? p.platform : "",
+    env: p.env && typeof p.env === "object" ? p.env : null,
+    spawnBrowser,
+    shellOpenExternal: (u) => shell.openExternal(u),
+  };
+  return Promise.resolve(navcomSignin.launchBrowserUrl(safe, ctx)).then((result) => {
+    const r = result && typeof result === "object" ? result : { ok: false, via: "" };
+    return report({ ok: Boolean(r.ok), via: typeof r.via === "string" ? r.via : "" });
+  });
+}
+
+// The verification URL of the running sign-in flow (the "Open browser"
+// button); "" when no sign-in is running.
+function currentVerificationUrl() {
+  return activeSignIn && typeof activeSignIn.verificationUrl === "string" ? activeSignIn.verificationUrl : "";
 }
 
 // The NAVCOM-ID device-code flow: start (with quiet retries), show the
@@ -2705,17 +2821,34 @@ function startNavcomSignIn() {
     (async () => {
       let started = await navcomSignin.startDeviceLoginWithRetry(ACCOUNT_API_BASE, fetch, {
         stopped: () => cancelled,
+        onProgress: (progress) => {
+          if (cancelled || settled) return;
+          broadcastDeviceSignIn({ status: navcomSignin.deviceStartProgressText(progress) });
+        },
       });
       if (cancelled || !started || started.error) {
         const err = started && started.error ? started.error : "unavailable";
         finish({ ok: false, error: err === "cancelled" ? "cancelled" : navcomSignin.deviceStatusText(err), account: authAccountPayload() });
         return;
       }
+      activeSignIn.verificationUrl = started.verificationUriComplete || started.verificationUri;
       broadcastDeviceSignIn({
         userCode: started.userCode,
         verificationDisplay: started.verificationDisplay,
       });
-      openVerification(started.verificationUriComplete || started.verificationUri);
+      openVerification(activeSignIn.verificationUrl, (result) => {
+        if (cancelled || settled) return;
+        if (!result || !result.ok) {
+          // The browser launch failed: the sign-in stays active and the
+          // Account tab gets an actionable note (the Copy code and Open
+          // browser buttons sit right next to the code row).
+          broadcastDeviceSignIn({
+            userCode: started.userCode,
+            verificationDisplay: started.verificationDisplay,
+            status: "The browser did not open. Use the Copy code and Open browser buttons, or open " + activeSignIn.verificationUrl + " in your browser.",
+          });
+        }
+      });
       const mine = navcomSignin.createDevicePoller({
         apiBase: ACCOUNT_API_BASE,
         poll: started.poll,
@@ -2792,6 +2925,32 @@ ipcMain.handle("account:signout", () => {
   broadcastAccount();
   pendingReportTarget = null;
   return { ok: true, account: authAccountPayload() };
+});
+
+// HUD-41: the "Open browser" button re-launches the verification address
+// of the running sign-in through the same sanitized launch path.
+ipcMain.handle("account:open-verification", () => {
+  const url = currentVerificationUrl();
+  if (!url) return Promise.resolve({ ok: false, via: "", error: "No sign-in is running." });
+  return openVerification(url).then((result) => ({
+    ok: Boolean(result && result.ok),
+    via: result && typeof result.via === "string" ? result.via : "",
+    error: result && result.ok ? "" : "The browser did not open.",
+  }));
+});
+
+// HUD-41: the "Copy code" button copies the user code to the clipboard.
+// Only display text travels (the same rule as the rest of the account
+// payloads); the credential never does.
+ipcMain.handle("account:copy-text", (_event, text) => {
+  const t = String(text == null ? "" : text).trim();
+  if (!t) return { ok: false };
+  try {
+    clipboard.writeText(t);
+  } catch {
+    return { ok: false };
+  }
+  return { ok: true };
 });
 
 // --- HUD-6: public reputation reports (ticket 1417) ---
@@ -3772,6 +3931,8 @@ module.exports = {
     restoreAccount,
     startNavcomSignIn,
     startApiKeySignIn,
+    openVerification,
+    currentVerificationUrl,
     setAuthSession: (ctl) => { authSessionCtl = ctl; },
     hasActiveSignIn: () => Boolean(activeSignIn),
     // HUD-6 test seams (public reputation reports).

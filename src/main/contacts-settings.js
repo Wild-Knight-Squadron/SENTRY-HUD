@@ -16,7 +16,9 @@
  *     anchor: "right",
  *     gapPx: 4,
  *     showPlayerAvatar: false,
- *     showMainOrgAvatar: false
+ *     showMainOrgAvatar: false,
+ *     avatarScalePct: 100,          // SENTRY-HUD-Source#42: 25..200
+ *     showNameTagFieldLabels: false // v0.1.6 issue #48: show "Main org: " etc. prefixes
  *   }
  * }
  */
@@ -33,6 +35,27 @@ const DEFAULT_LAYOUT = "stacked";
 const DEFAULT_GAP_PX = 4;
 const GAP_MIN = 0;
 const GAP_MAX = 24;
+
+// SENTRY-HUD-Source#42: avatar scale option. avatarScalePct is a persisted
+// integer percent, default 100 (= the 42 px default avatar), allowed range
+// 25..200 (about 11..84 px). Missing or garbage values fall back to 100.
+const DEFAULT_AVATAR_SCALE_PCT = 100;
+const AVATAR_SCALE_MIN = 25;
+const AVATAR_SCALE_MAX = 200;
+// The base player-tag avatar size in CSS px at 100% scale (matches the
+// overlay-ui module default: 25% of the ~167 px intrinsic draw).
+const AVATAR_BASE_PX = 42;
+
+function normalizeAvatarScalePct(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_AVATAR_SCALE_PCT;
+  return clamp(Math.trunc(n), AVATAR_SCALE_MIN, AVATAR_SCALE_MAX);
+}
+
+// round(42 * pct / 100) with the scale percent normalized first.
+function avatarScaleToPx(pct) {
+  return Math.round((AVATAR_BASE_PX * normalizeAvatarScalePct(pct)) / 100);
+}
 
 // Group labels for the picker UI (issue #26). Order matches the catalog.
 const GROUP_LABELS = Object.freeze({
@@ -124,6 +147,11 @@ function normalizeContactsWidgets(raw) {
     gapPx: gap,
     showPlayerAvatar: src.showPlayerAvatar === true,
     showMainOrgAvatar: src.showMainOrgAvatar === true,
+    avatarScalePct: normalizeAvatarScalePct(src.avatarScalePct),
+    // Issue #48: one global checkbox for the field-name prefixes on the
+    // name-tag lines ("Main org: ...", "Rank: ...", "Rep <score>"). Off by
+    // default; only a literal true turns it on (garbage -> false).
+    showNameTagFieldLabels: src.showNameTagFieldLabels === true,
   };
 }
 
@@ -149,6 +177,12 @@ module.exports = {
   DEFAULT_GAP_PX,
   GAP_MIN,
   GAP_MAX,
+  DEFAULT_AVATAR_SCALE_PCT,
+  AVATAR_SCALE_MIN,
+  AVATAR_SCALE_MAX,
+  AVATAR_BASE_PX,
+  normalizeAvatarScalePct,
+  avatarScaleToPx,
   GROUP_LABELS,
   FIELD_FIELDS,
   FIELD_IDS,

@@ -26,7 +26,35 @@
   const resetBtn = $("cw-reset");
   const playerAvatarBox = $("cw-player-avatar");
   const orgAvatarBox = $("cw-org-avatar");
+  // SENTRY-HUD-Source#42: avatar size slider + value label + reset button
+  // + the live demo stage. All optional: the picker keeps working without
+  // the demo markup or the overlay module (guards below).
+  const avatarScaleBox = $("cw-avatar-scale");
+  const avatarScaleValue = $("cw-avatar-scale-value");
+  const avatarScaleReset = $("cw-avatar-scale-reset");
+  const demoStage = $("cw-avatar-demo-stage");
+  const fieldLabelsBox = $("cw-field-labels");
   if (!shownList || !availableList || !enabledBox || !gapBox || !anchorBox) return;
+
+  // SENTRY-HUD-Source#42: the avatar scale range mirrors the persisted
+  // model (src/main/contacts-settings.js): integer percent, 25..200,
+  // default 100 = 42 px.
+  const AVATAR_SCALE_MIN = 25;
+  const AVATAR_SCALE_MAX = 200;
+  const AVATAR_SCALE_DEFAULT = 100;
+  const AVATAR_BASE_PX = 42;
+  const AVATAR_SCALE_STEP = 5;
+  function normalizeScale(raw) {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return AVATAR_SCALE_DEFAULT;
+    return Math.min(AVATAR_SCALE_MAX, Math.max(AVATAR_SCALE_MIN, Math.round(n / AVATAR_SCALE_STEP) * AVATAR_SCALE_STEP));
+  }
+  function scalePx(pct) {
+    return Math.round((AVATAR_BASE_PX * normalizeScale(pct)) / 100);
+  }
+  function scaleLabel(pct) {
+    return normalizeScale(pct) + "% · " + scalePx(pct) + " px";
+  }
 
   const GROUP_ORDER = ["player", "reputation", "intel", "mainOrg", "affiliateOrgs", "orgs"];
   const GROUP_LABELS = {
@@ -43,6 +71,8 @@
   let signedIn = false;
   let showPlayerAvatar = false;
   let showMainOrgAvatar = false;
+  let avatarScalePct = AVATAR_SCALE_DEFAULT;
+  let showNameTagFieldLabels = false;
   let persistTimer = null;
 
   function showError(msg) {
@@ -70,20 +100,37 @@
       layout: currentLayout(),
       showPlayerAvatar: playerAvatarBox ? playerAvatarBox.checked === true : showPlayerAvatar,
       showMainOrgAvatar: orgAvatarBox ? orgAvatarBox.checked === true : showMainOrgAvatar,
+      // SENTRY-HUD-Source#42: the scale always rides along so a partial
+      // patch from any other control keeps the stored value coherent.
+      avatarScalePct: avatarScalePct,
+      // Issue #48: global field-name prefixes on the name-tag lines.
+      showNameTagFieldLabels: fieldLabelsBox ? fieldLabelsBox.checked === true : showNameTagFieldLabels,
     }, extra || {});
     return api.set(body).then((payload) => {
       if (!payload || typeof payload !== "object") throw new Error("bad payload");
       fields = Array.isArray(payload.fields) ? payload.fields.slice() : fields;
       showPlayerAvatar = payload.showPlayerAvatar === true;
       showMainOrgAvatar = payload.showMainOrgAvatar === true;
+      avatarScalePct = Number.isFinite(Number(payload.avatarScalePct)) ? normalizeScale(payload.avatarScalePct) : AVATAR_SCALE_DEFAULT;
+      showNameTagFieldLabels = payload.showNameTagFieldLabels === true;
       if (playerAvatarBox) playerAvatarBox.checked = showPlayerAvatar;
       if (orgAvatarBox) orgAvatarBox.checked = showMainOrgAvatar;
+      syncScaleControl();
+      if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
       showError(null);
       render();
       return payload;
     }, (err) => {
       showError("Could not save: " + String((err && err.message) || err));
     });
+  }
+
+  // SENTRY-HUD-Source#42: keep the slider, the percent/pixel label and the
+  // live demo in step with the stored scale.
+  function syncScaleControl() {
+    if (avatarScaleBox) avatarScaleBox.value = String(avatarScalePct);
+    if (avatarScaleValue) avatarScaleValue.textContent = scaleLabel(avatarScalePct);
+    renderAvatarDemo();
   }
 
   function makeItem(entry, kind) {
@@ -201,6 +248,77 @@
       li.textContent = "All fields are already on the tag.";
       availableList.appendChild(li);
     }
+    // SENTRY-HUD-Source#42: the live demo mirrors the current picker state
+    // (avatar toggles, layout, shown fields) with the current scale.
+    renderAvatarDemo();
+  }
+
+  // --- SENTRY-HUD-Source#42: avatar size live demo ------------------------
+  //
+  // One sample tag drawn with the SAME overlay module + CSS the in-game
+  // overlay uses (window.SentryOverlayUi + sentry-overlay-ui.css, both
+  // loaded by settings.html), so the preview matches the overlay exactly.
+  // Neutral synthetic data only - no real player handles or org SIDs.
+  const DEMO_NAME = "SYNTHPILOT";
+  const DEMO_PLAYER_AVATAR = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOoffyfJMQwqmFUw/DVAAAvf18fqzM4igAAAABJRU5ErkJggg==";
+  const DEMO_ORG_AVATAR = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGP4v92XJMQwqmFUw/DVAAB7SwMfT16z3QAAAABJRU5ErkJggg==";
+  const DEMO_SAMPLE_VALUES = {
+    mainOrg: "SYNTHORG",
+    "mainOrg.sid": "SYNTHORG",
+    "mainOrg.primaryActivity": "Transport",
+    "mainOrg.secondaryActivity": "Trading",
+    reputation: "Rep 72",
+    "player.repScore": "Rep 72",
+    title: "Citizen",
+    location: "Stanton",
+    "player.homeStation": "Stanton · Porter",
+    tags: "Friendly · Helpful",
+    "player.conductTags": "Friendly · Helpful",
+    auxOrgs: "OTHER · THIRD",
+    "affiliateOrgs.sids": "OTHER · THIRD",
+  };
+  const DEMO_TONES = { reputation: "good", "player.repScore": "good" };
+  let demoUi = null;
+
+  function demoLines() {
+    const out = [];
+    for (const id of fields) {
+      if (out.length >= 3) break;
+      const sample = DEMO_SAMPLE_VALUES[id];
+      const entry = byId(id);
+      const text = sample || (entry && entry.label) || id;
+      out.push({ text: String(text), tone: DEMO_TONES[id] || "neutral" });
+    }
+    return out;
+  }
+
+  function renderAvatarDemo() {
+    if (!demoStage) return;
+    const mod = (typeof window !== "undefined" && window.SentryOverlayUi)
+      ? window.SentryOverlayUi
+      : null;
+    if (!mod || typeof mod.create !== "function") return;
+    if (!demoUi) demoUi = mod.create();
+    try {
+      const width = Math.max(200, demoStage.clientWidth || 640);
+      const height = Math.max(120, demoStage.clientHeight || 180);
+      const tag = {
+        id: "demo-synthpilot",
+        display: DEMO_NAME,
+        x: 0.5,
+        y: 0.5,
+        lines: demoLines(),
+      };
+      if (showPlayerAvatar) tag.playerAvatar = DEMO_PLAYER_AVATAR;
+      if (showMainOrgAvatar) tag.orgAvatar = DEMO_ORG_AVATAR;
+      demoUi.render(demoStage, { mode: "play", tags: [tag] }, { width: width, height: height }, {
+        enabled: true,
+        layout: currentLayout(),
+        anchor: "right",
+        gapPx: 4,
+        avatarPx: scalePx(avatarScalePct),
+      });
+    } catch { /* the demo is best-effort; the picker keeps working */ }
   }
 
   function fillAnchors(anchors, selected) {
@@ -274,8 +392,15 @@
       if (radio) radio.checked = true;
       showPlayerAvatar = p.showPlayerAvatar === true;
       showMainOrgAvatar = p.showMainOrgAvatar === true;
+      showNameTagFieldLabels = p.showNameTagFieldLabels === true;
       if (playerAvatarBox) playerAvatarBox.checked = showPlayerAvatar;
       if (orgAvatarBox) orgAvatarBox.checked = showMainOrgAvatar;
+      // SENTRY-HUD-Source#42: initial scale from the stored settings
+      // (missing or junk falls back to 100 = 42 px).
+      avatarScalePct = Number.isFinite(Number(p.avatarScalePct)) ? normalizeScale(p.avatarScalePct) : AVATAR_SCALE_DEFAULT;
+      if (avatarScaleBox) avatarScaleBox.value = String(avatarScalePct);
+      if (avatarScaleValue) avatarScaleValue.textContent = scaleLabel(avatarScalePct);
+      if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
       applyAccount(account && account.account ? account.account : account);
       showError(null);
       render();
@@ -295,6 +420,28 @@
     if (orgAvatarBox) {
       orgAvatarBox.addEventListener("change", () => persist({ showMainOrgAvatar: orgAvatarBox.checked }));
     }
+    // SENTRY-HUD-Source#42: the slider updates the label and the live demo
+    // in real time while it moves (input) and persists on release (change).
+    if (avatarScaleBox) {
+      avatarScaleBox.addEventListener("input", () => {
+        avatarScalePct = normalizeScale(avatarScaleBox.value);
+        if (avatarScaleValue) avatarScaleValue.textContent = scaleLabel(avatarScalePct);
+        renderAvatarDemo();
+      });
+      avatarScaleBox.addEventListener("change", () => {
+        avatarScalePct = normalizeScale(avatarScaleBox.value);
+        if (avatarScaleValue) avatarScaleValue.textContent = scaleLabel(avatarScalePct);
+        persist({ avatarScalePct: avatarScalePct });
+      });
+    }
+    if (avatarScaleReset) {
+      avatarScaleReset.addEventListener("click", () => {
+        persist({ avatarScalePct: AVATAR_SCALE_DEFAULT });
+      });
+    }
+    if (fieldLabelsBox) {
+      fieldLabelsBox.addEventListener("change", () => persist({ showNameTagFieldLabels: fieldLabelsBox.checked }));
+    }
     if (resetBtn) {
       resetBtn.addEventListener("click", () => {
         api.reset().then((payload) => {
@@ -307,8 +454,14 @@
           if (radio) radio.checked = true;
           showPlayerAvatar = payload.showPlayerAvatar === true;
           showMainOrgAvatar = payload.showMainOrgAvatar === true;
+          showNameTagFieldLabels = payload.showNameTagFieldLabels === true;
           if (playerAvatarBox) playerAvatarBox.checked = showPlayerAvatar;
           if (orgAvatarBox) orgAvatarBox.checked = showMainOrgAvatar;
+          // SENTRY-HUD-Source#42: full reset restores the 100% scale too.
+          avatarScalePct = Number.isFinite(Number(payload.avatarScalePct)) ? normalizeScale(payload.avatarScalePct) : AVATAR_SCALE_DEFAULT;
+          if (avatarScaleBox) avatarScaleBox.value = String(avatarScalePct);
+          if (avatarScaleValue) avatarScaleValue.textContent = scaleLabel(avatarScalePct);
+          if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
           showError(null);
           render();
         }, (err) => {

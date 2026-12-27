@@ -35,6 +35,9 @@ const fs = require("fs");
 const path = require("path");
 const contactsSettings = require("./contacts-settings");
 const widgetPositions = require("./widget-positions");
+// Issue #43: the overlay layout block (tag offset/scale + list sizes)
+// edited in the control window's Overlay Layout editor.
+const overlayLayout = require("./overlay-layout");
 const contactLists = require("./contact-lists");
 const listTable = require("../shared/list-table.js");
 const OBSERVED_TABLE_KEY = "observedTable";
@@ -113,6 +116,8 @@ function createSettingsStore(deps) {
       raw[widgetPositions.POSITIONS_KEY],
     );
     out[contactLists.SETTINGS_KEY] = contactLists.normalizeContactLists(raw[contactLists.SETTINGS_KEY]);
+    // Issue #43: the overlay layout block (garbage -> defaults).
+    out[overlayLayout.LAYOUT_KEY] = overlayLayout.normalizeOverlayLayout(raw[overlayLayout.LAYOUT_KEY]);
     // HUD-13: the keep-visible choice persists as a real boolean only.
     out[overlayVisibility.KEEP_VISIBLE_KEY] = overlayVisibility.normalizeKeepOverlayVisible(
       raw[overlayVisibility.KEEP_VISIBLE_KEY],
@@ -124,21 +129,38 @@ function createSettingsStore(deps) {
   }
 
   // Apply a partial patch (only known keys survive) and persist. Returns
-  // the full settings object after the write.
+  // the full settings object after the write. The patch may arrive flat
+  // (widget-settings:set) or nested under contactsWidgets
+  // (contacts-widgets:set); issue #48 made the boolean name-tag settings
+  // (showPlayerAvatar, showMainOrgAvatar, showNameTagFieldLabels) survive
+  // both shapes. A patch that does not mention a flag leaves it unchanged.
   function patch(p) {
     const next = load();
     const src = p && typeof p === "object" ? p : {};
+    const nested = src[contactsSettings.SETTINGS_KEY]
+      && typeof src[contactsSettings.SETTINGS_KEY] === "object"
+      ? src[contactsSettings.SETTINGS_KEY] : {};
+    const pick = (key, value) => (typeof src[key] === "boolean" ? src[key] : nested[key]);
+    const merged = { ...next[contactsSettings.SETTINGS_KEY] };
+    let touched = false;
     if (typeof src.enabled === "boolean" || Array.isArray(src.fields)
       || src.layout === "inline" || src.layout === "stacked"
       || typeof src.anchor === "string" || Number.isFinite(Number(src.gapPx))) {
-      next[contactsSettings.SETTINGS_KEY] = contactsSettings.normalizeContactsWidgets({
-        ...next[contactsSettings.SETTINGS_KEY],
-        ...(typeof src.enabled === "boolean" ? { enabled: src.enabled } : {}),
-        ...(Array.isArray(src.fields) ? { fields: src.fields } : {}),
-        ...(src.layout === "inline" || src.layout === "stacked" ? { layout: src.layout } : {}),
-        ...(typeof src.anchor === "string" ? { anchor: src.anchor } : {}),
-        ...(Number.isFinite(Number(src.gapPx)) ? { gapPx: src.gapPx } : {}),
-      });
+      if (typeof src.enabled === "boolean") { merged.enabled = src.enabled; touched = true; }
+      if (Array.isArray(src.fields)) { merged.fields = src.fields; touched = true; }
+      if (src.layout === "inline" || src.layout === "stacked") { merged.layout = src.layout; touched = true; }
+      if (typeof src.anchor === "string") { merged.anchor = src.anchor; touched = true; }
+      if (Number.isFinite(Number(src.gapPx))) { merged.gapPx = src.gapPx; touched = true; }
+    }
+    // Issue #48: the avatar toggles and the field-label checkbox persist
+    // whether the patch is flat (widget-settings:set) or nested
+    // (contacts-widgets:set). Untouched flags keep their stored value.
+    for (const key of ["showPlayerAvatar", "showMainOrgAvatar", "showNameTagFieldLabels"]) {
+      const value = pick(key);
+      if (typeof value === "boolean") { merged[key] = value; touched = true; }
+    }
+    if (touched) {
+      next[contactsSettings.SETTINGS_KEY] = contactsSettings.normalizeContactsWidgets(merged);
     }
     // HUD-4 correction: the positions book ({ id -> {x, y} }, 0..1
     // fractions). Only well-formed entries survive; a drag payload with
@@ -147,10 +169,22 @@ function createSettingsStore(deps) {
       const merged = { ...next[widgetPositions.POSITIONS_KEY] };
       const rawBook = src[widgetPositions.POSITIONS_KEY];
       for (const key of Object.keys(rawBook)) {
-        const entry = widgetPositions.normalizePositionEntry({ id: key, x: rawBook[key] && rawBook[key].x, y: rawBook[key] && rawBook[key].y });
-        if (entry) merged[entry.id] = { x: entry.x, y: entry.y };
+        const entry = widgetPositions.normalizePositionEntry({ id: key, x: rawBook[key] && rawBook[key].x, y: rawBook[key] && rawBook[key].y, wPct: rawBook[key] && rawBook[key].wPct, hPct: rawBook[key] && rawBook[key].hPct });
+        if (entry) {
+          merged[entry.id] = entry.wPct !== undefined
+            ? { x: entry.x, y: entry.y, wPct: entry.wPct, hPct: entry.hPct }
+            : { x: entry.x, y: entry.y };
+        }
       }
       next[widgetPositions.POSITIONS_KEY] = widgetPositions.normalizePositions(merged);
+    }
+    // Issue #43: a partial overlay-layout patch (only the known keys of
+    // the block are applied; the result is normalized as a unit).
+    if (src[overlayLayout.LAYOUT_KEY] && typeof src[overlayLayout.LAYOUT_KEY] === "object") {
+      next[overlayLayout.LAYOUT_KEY] = overlayLayout.applyPatch(
+        next[overlayLayout.LAYOUT_KEY],
+        src[overlayLayout.LAYOUT_KEY],
+      );
     }
     writeRaw(next);
     return next;
@@ -159,12 +193,14 @@ function createSettingsStore(deps) {
   // HUD-4 correction: store one dragged widget position. Validates the
   // entry, merges it into the book, persists. Returns the normalized book
   // after the write, or null when the entry was junk (nothing stored).
-  function setPosition(id, x, y) {
-    const entry = widgetPositions.normalizePositionEntry({ id, x, y });
+  function setPosition(id, x, y, size) {
+    const entry = widgetPositions.normalizePositionEntry({ id, x, y, wPct: size && size.wPct, hPct: size && size.hPct });
     if (!entry) return null;
     const next = load();
     const book = { ...next[widgetPositions.POSITIONS_KEY] };
-    book[entry.id] = { x: entry.x, y: entry.y };
+    book[entry.id] = entry.wPct !== undefined
+      ? { x: entry.x, y: entry.y, wPct: entry.wPct, hPct: entry.hPct }
+      : { x: entry.x, y: entry.y };
     next[widgetPositions.POSITIONS_KEY] = widgetPositions.normalizePositions(book);
     writeRaw(next);
     return next[widgetPositions.POSITIONS_KEY];
@@ -178,6 +214,28 @@ function createSettingsStore(deps) {
     next[widgetPositions.POSITIONS_KEY] = widgetPositions.normalizePositions(null);
     writeRaw(next);
     return next;
+  }
+
+  // Issue #43: load / partial-patch / reset the overlay layout block.
+  function loadOverlayLayout() {
+    return overlayLayout.fromSettings(readRaw());
+  }
+
+  function patchOverlayLayout(patch) {
+    const next = load();
+    next[overlayLayout.LAYOUT_KEY] = overlayLayout.applyPatch(
+      next[overlayLayout.LAYOUT_KEY],
+      patch,
+    );
+    writeRaw(next);
+    return next[overlayLayout.LAYOUT_KEY];
+  }
+
+  function resetOverlayLayout() {
+    const next = load();
+    next[overlayLayout.LAYOUT_KEY] = overlayLayout.defaults();
+    writeRaw(next);
+    return next[overlayLayout.LAYOUT_KEY];
   }
 
   // --- HUD-7: contacts book (public identities only) ---
@@ -300,6 +358,7 @@ function createSettingsStore(deps) {
     loadContacts, addContact, removeContact, loadLists, saveLists, setKeepOverlayVisible, file,
     loadRememberedWindow, saveRememberedWindow, clearRememberedWindow,
     loadObservedTable, saveObservedTable,
+    loadOverlayLayout, patchOverlayLayout, resetOverlayLayout,
   };
 }
 
