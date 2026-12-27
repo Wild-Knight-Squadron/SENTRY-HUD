@@ -56,6 +56,8 @@ contextBridge.exposeInMainWorld("sentryHudLists", {
   catalog: () => ipcRenderer.invoke("contact-lists:catalog"),
   set: (book) => ipcRenderer.invoke("contact-lists:set", book),
   refresh: () => ipcRenderer.invoke("contact-lists:refresh"),
+  groupOptionsGet: () => ipcRenderer.invoke("grouped-lists:options-get"),
+  groupOptionsSet: (opts) => ipcRenderer.invoke("grouped-lists:options-set", opts),
 });
 
 contextBridge.exposeInMainWorld("sentryHudObserved", {

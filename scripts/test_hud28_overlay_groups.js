@@ -188,11 +188,12 @@ const cl = require(path.join(root, "src", "main", "contact-lists.js"));
   // Walk the card: name, then per group a header + a rows list, then count.
   const groupHeads = card.children.filter((c) => c.className === "overlay-lists-group-head");
   assert.strictEqual(groupHeads.length, 2, "each group renders one header");
-  assert.strictEqual(groupHeads[0].children[0].className, "overlay-lists-group-title");
-  assert.strictEqual(groupHeads[0].children[0].textContent, "Wing Watch");
-  assert.strictEqual(groupHeads[0].children[1].className, "overlay-lists-group-count");
-  assert.strictEqual(groupHeads[0].children[1].textContent, "1");
-  assert.strictEqual(groupHeads[1].children[0].textContent, "No value", "the No value group renders last");
+  assert.strictEqual(groupHeads[0].children[0].className, "overlay-lists-group-chev");
+  assert.strictEqual(groupHeads[0].children[1].className, "overlay-lists-group-title");
+  assert.strictEqual(groupHeads[0].children[1].textContent, "Wing Watch");
+  assert.strictEqual(groupHeads[0].children[2].className, "overlay-lists-group-count");
+  assert.strictEqual(groupHeads[0].children[2].textContent, "1");
+  assert.strictEqual(groupHeads[1].children[1].textContent, "No value", "the No value group renders last");
 
   // Each group renders its own rows list under its header.
   const rowLists = card.children.filter((c) => c.className === "overlay-lists-rows");
@@ -263,7 +264,8 @@ const cl = require(path.join(root, "src", "main", "contact-lists.js"));
   assert.ok(sec, "the combined layout renders one section per list");
   const gheads = sec.children.filter((c) => c.className === "overlay-lists-group-head");
   assert.strictEqual(gheads.length, 1, "the grouped section renders its group header");
-  assert.strictEqual(gheads[0].children[0].textContent, "Wing Watch");
+  assert.strictEqual(gheads[0].children[1].textContent, "Wing Watch");
+  assert.strictEqual(gheads[0].children[2].textContent, "1", "the combined group header keeps its count");
 
   console.log("overlay.js: grouped compact/combined rendering + needs-sign-in note: ok");
 }

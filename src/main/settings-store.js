@@ -41,6 +41,23 @@ const overlayLayout = require("./overlay-layout");
 const contactLists = require("./contact-lists");
 const listTable = require("../shared/list-table.js");
 const OBSERVED_TABLE_KEY = "observedTable";
+
+// Issue #45: the grouped-lists options. Two booleans, both enabled by
+// default: collapsedGroupNewPlayerPeek (temporarily show a new player
+// under a collapsed group for 10 seconds) and collapsedGroupFlashNewPlayer
+// (flash that temporary row). Kept in their own settings key, outside the
+// per-list book, so saving lists never resets them.
+const GROUPED_LISTS_KEY = "groupedLists";
+
+function normalizeGroupedListsOptions(v) {
+  const s = v && typeof v === "object" ? v : {};
+  // A real boolean false turns an option off; anything missing or junk
+  // falls back to the enabled default (true).
+  return {
+    collapsedGroupNewPlayerPeek: s.collapsedGroupNewPlayerPeek === false ? false : true,
+    collapsedGroupFlashNewPlayer: s.collapsedGroupFlashNewPlayer === false ? false : true,
+  };
+}
 const authSession = require("./auth-session");
 const overlayVisibility = require("./overlay-visibility");
 const windowMemory = require("./window-memory");
@@ -125,6 +142,8 @@ function createSettingsStore(deps) {
     // Issue #16: the remembered window pick (a name/id match key only, never
     // a capture token). Garbage falls back to null so the HUD asks once.
     out[REMEMBERED_WINDOW_KEY] = windowMemory.normalizeRemembered(raw[REMEMBERED_WINDOW_KEY]);
+    // Issue #45: the grouped-lists options (both default on).
+    out[GROUPED_LISTS_KEY] = normalizeGroupedListsOptions(raw[GROUPED_LISTS_KEY]);
     return out;
   }
 
@@ -327,6 +346,19 @@ function createSettingsStore(deps) {
     return saveRememberedWindow(null);
   }
 
+  // --- Issue #45: grouped-lists options (two booleans, default on) ---
+  function loadGroupedLists() {
+    const raw = readRaw();
+    return normalizeGroupedListsOptions(raw[GROUPED_LISTS_KEY]);
+  }
+
+  function saveGroupedLists(opts) {
+    const next = load();
+    next[GROUPED_LISTS_KEY] = normalizeGroupedListsOptions(opts);
+    writeRaw(next);
+    return next[GROUPED_LISTS_KEY];
+  }
+
   // --- HUD-5: account book (method/handle + safeStorage ciphertext only) ---
   function loadAuth() {
     const raw = readRaw();
@@ -359,7 +391,11 @@ function createSettingsStore(deps) {
     loadRememberedWindow, saveRememberedWindow, clearRememberedWindow,
     loadObservedTable, saveObservedTable,
     loadOverlayLayout, patchOverlayLayout, resetOverlayLayout,
+    loadGroupedLists, saveGroupedLists,
   };
 }
 
-module.exports = { createSettingsStore, normalizeContactEntry, normalizeContacts, CONTACTS_KEY, CONTACTS_MAX };
+module.exports = {
+  createSettingsStore, normalizeContactEntry, normalizeContacts,
+  CONTACTS_KEY, CONTACTS_MAX, GROUPED_LISTS_KEY, normalizeGroupedListsOptions,
+};

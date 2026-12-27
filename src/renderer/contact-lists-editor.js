@@ -546,7 +546,7 @@
 
     const note = document.createElement("p");
     note.className = "cl-note";
-    note.textContent = "The player name is always the first column. Use Expand on the list widget (interact mode) to show the table.";
+    note.textContent = "The player name is always the first column. Chosen columns show on the list widget at all times; use Expand there (interact mode) to show more rows.";
     box.appendChild(note);
 
     const chosen = Array.isArray(list.tableColumns) ? list.tableColumns : [];

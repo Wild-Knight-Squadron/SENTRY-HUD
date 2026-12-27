@@ -175,6 +175,11 @@ fn is_plausible_handle(s: &str) -> bool {
 /// Crop the name region for one detected nameplate candidate using its
 /// predicted row edges (falling back to candidate box + name_top when edge
 /// heads are absent) and run the shipped PixelReader on that BGR crop.
+/// Issue #47: when the finder reports two or more rows the candidate is also
+/// read as ONE joined strip covering every row (top cap to bottom ink), so a
+/// player name wrapped onto two lines is read as one handle instead of
+/// one-line-at-a-time fragments. The joined strip wins when it is plausible
+/// and scores at least the best single row.
 fn read_candidate_name(
     reader: &mut PixelReader,
     bgr: &[u8],
@@ -187,38 +192,76 @@ fn read_candidate_name(
         return None;
     }
     let mut best: Option<(String, f64, f64)> = None;
-    let mut consider = |ink_left: f64, ink_right: f64, cap_top: f64| {
+    let consider = |reader: &mut PixelReader, ink_left: f64, ink_right: f64, cap_top: f64| -> Option<(String, f64, f64)> {
         if !(ink_left.is_finite() && ink_right.is_finite() && cap_top.is_finite()) {
-            return;
+            return None;
         }
         if ink_right <= ink_left {
-            return;
+            return None;
         }
-        if let Some(letters) = reader.read_name(bgr, width, height, ink_left, ink_right, cap_top, unit) {
-            let trimmed = letters.text.trim();
-            let margin = letters.min_margin();
-            if is_plausible_handle(trimmed) && margin.is_finite() && margin >= MIN_NAME_MARGIN {
-                let better = match &best {
-                    None => true,
-                    Some((_, best_m, _)) => margin > *best_m,
-                };
-                if better {
-                    best = Some((trimmed.to_string(), margin, letters.logp));
-                }
-            }
+        let letters = reader.read_name(bgr, width, height, ink_left, ink_right, cap_top, unit)?;
+        let trimmed = letters.text.trim();
+        let margin = letters.min_margin();
+        if !(is_plausible_handle(trimmed) && margin.is_finite() && margin >= MIN_NAME_MARGIN) {
+            return None;
+        }
+        Some((trimmed.to_string(), margin, letters.logp))
+    };
+    let note = |best: &mut Option<(String, f64, f64)>, read: Option<(String, f64, f64)>| {
+        let (name, margin, logp) = match read {
+            Some(v) => v,
+            None => return,
+        };
+        let better = match best {
+            None => true,
+            Some((_, best_m, _)) => margin > *best_m,
+        };
+        if better {
+            *best = Some((name, margin, logp));
         }
     };
 
     if let Some(edges) = &c.row_edges {
         if !edges.is_empty() {
             for r in edges {
-                consider(r.left, r.right, r.cap);
+                note(&mut best, consider(reader, r.left, r.right, r.cap));
+            }
+            // Issue #47: wrapped two-line (or multi-row) names. Read the
+            // rows joined top-to-bottom as one strip spanning the full
+            // candidate box: left = min row left, right = max row right,
+            // cap = the topmost row's cap. The joined read must be plausible
+            // and score at least as well as the best single row to win.
+            if edges.len() >= 2 {
+                let mut j_left = f64::INFINITY;
+                let mut j_right = f64::NEG_INFINITY;
+                let mut j_cap = f64::INFINITY;
+                let mut finite = true;
+                for r in edges {
+                    if !(r.left.is_finite() && r.right.is_finite() && r.cap.is_finite()) {
+                        finite = false;
+                        break;
+                    }
+                    j_left = j_left.min(r.left);
+                    j_right = j_right.max(r.right);
+                    j_cap = j_cap.min(r.cap);
+                }
+                if finite && j_right > j_left {
+                    let joined = consider(reader, j_left, j_right, j_cap);
+                    let joined_wins = match (&joined, &best) {
+                        (Some((_, jm, _)), Some((_, bm, _))) => *jm >= *bm,
+                        (Some(_), None) => true,
+                        _ => false,
+                    };
+                    if joined_wins {
+                        best = joined;
+                    }
+                }
             }
             return best;
         }
     }
     if c.name_top.is_finite() && c.w > 0.0 {
-        consider(c.x, c.x + c.w, c.name_top);
+        note(&mut best, consider(reader, c.x, c.x + c.w, c.name_top));
     }
     best
 }

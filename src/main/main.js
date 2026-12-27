@@ -1129,6 +1129,13 @@ function contactListsPayload() {
     // v0.1.6 (issue #27): an expanded table may show more rows (up to
     // tableLimit, capped by LIST_PUSH_CAP); the compact view keeps v.limit.
     const expanded = v.expanded === true;
+    // v0.1.6 (issue #44): the selected table columns (and avatar toggles)
+    // always draw, in both modes. The hydrated field map therefore rides
+    // along whenever columns are selected - not only while expanded - and
+    // the expanded flag only switches the row budget (tableLimit vs limit).
+    const tableCols = Array.isArray(v.tableColumns) ? v.tableColumns : [];
+    const wantsTable = tableCols.length > 0
+      || v.tablePlayerAvatar === true || v.tableMainOrgAvatar === true;
     const rowCap = expanded
       ? Math.min(LIST_PUSH_CAP, Number(v.tableLimit) || contactLists.TABLE_LIMIT_DEFAULT)
       : Math.min(LIST_PUSH_CAP, v.limit || 8);
@@ -1136,28 +1143,45 @@ function contactListsPayload() {
     if (expanded) {
       orderedRows = listTable.sortRows(selectedRows.map((r) => ({ ...r, name: r.handle })), v.tableSort, v.tableDir);
     }
-    const rows = orderedRows.slice(0, rowCap)
-      .map((r) => {
-        const row = {
-          id: r.id,
-          name: r.handle,
-          org: r.org,
-          rep: r.rep,
-          conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
-          playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
-        };
-        // Hydrated catalog values (issue #25) ride along for table columns.
-        const rf = expanded ? fieldsForRow(r) : null;
-        if (rf) row.fields = { ...rf };
-        return row;
-      });
+    // Issue #44 + #45: one shared row shaper for flat AND grouped rows, so
+    // the rows under a group header carry the identical shape (name: r.handle,
+    // plus hydrated fields for the table view) as the flat rows.
+    const shapeRow = (r) => {
+      const row = {
+        id: r.id,
+        name: r.handle,
+        org: r.org,
+        rep: r.rep,
+        conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
+        playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+      };
+      // Hydrated catalog values (issue #25) ride along for table columns.
+      // Issue #44: columns selected draw them in both modes; #45: an
+      // expanded list also hydrates the rows for the table view.
+      const rf = (wantsTable || expanded) ? fieldsForRow(r) : null;
+      if (rf) row.fields = { ...rf };
+      return row;
+    };
+    const rows = orderedRows.slice(0, rowCap).map(shapeRow);
+    const groupBy = typeof v.groupBy === "string" ? v.groupBy : "";
     // v0.1.6 (issue #28 part 3): the overlay list widgets render group
     // headers and the "needs sign-in" note. The payload carries the list's
     // grouping field, the grouped rows (group value + count; "No value"
     // last) and needsSignIn (boolean only, never the credential itself).
-    const groupBy = typeof v.groupBy === "string" ? v.groupBy : "";
-    const groups = groupBy && typeof contactLists.groupRows === "function"
+    // Issue #44: the group rows are shaped through the same shapeRow so
+    // they carry row.fields exactly like the flat rows.
+    const rawGroups = groupBy && typeof contactLists.groupRows === "function"
       ? contactLists.groupRows(selectedRows, groupBy)
+      : null;
+    // Issue #45: shape the grouped rows exactly like the flat rows (the
+    // group rows used to carry only raw handles, so the overlay drew an
+    // empty line per player). Group metadata (key/label/count/noValue)
+    // is unchanged.
+    const groups = Array.isArray(rawGroups)
+      ? rawGroups.map((g) => ({
+        key: g.key, label: g.label, count: g.count, noValue: g.noValue === true,
+        rows: Array.isArray(g.rows) ? g.rows.map(shapeRow) : [],
+      }))
       : null;
     const needsSignIn = !signedInForLists && typeof contactLists.listUsesPrivate === "function"
       && contactLists.listUsesPrivate(v);
@@ -1169,13 +1193,13 @@ function contactListsPayload() {
       fallOffMinutes: Number(v.fallOffMinutes) || Number(listsBook.defaultFallOffMinutes) || 10,
       fields: v.fields.slice(),
       groupBy,
-      groups: Array.isArray(groups) ? groups : null,
+      groups,
       needsSignIn: Boolean(needsSignIn),
       rows,
       total: selectedRows.length,
       // v0.1.6 (issue #27): expanded table view state, remembered per list.
       expanded,
-      tableColumns: Array.isArray(v.tableColumns) ? v.tableColumns.slice() : [],
+      tableColumns: tableCols.slice(),
       tableSort: typeof v.tableSort === "string" ? v.tableSort : "player.handle",
       tableDir: v.tableDir === "desc" ? "desc" : "asc",
       tableLimit: Number(v.tableLimit) || contactLists.TABLE_LIMIT_DEFAULT,
@@ -1183,11 +1207,22 @@ function contactListsPayload() {
       tableMainOrgAvatar: v.tableMainOrgAvatar === true,
     });
   }
+  // Issue #45: the grouped-lists options (temporarily show + flash new
+  // players in collapsed groups) travel with the payload so a settings
+  // change reaches the overlay without a restart. Defaults are on when
+  // the store is unavailable (the sandbox/test seam).
+  const groupedListsRaw = (settingsStore && typeof settingsStore.loadGroupedLists === "function")
+    ? settingsStore.loadGroupedLists()
+    : null;
   return {
     state: contactRowsState,
     repAvailable: anyRep,
     overlayLayout: listsBook.overlayLayout === "combined" ? "combined" : "per-list",
     defaultFallOffMinutes: Number(listsBook.defaultFallOffMinutes) || 10,
+    groupedLists: {
+      collapsedGroupNewPlayerPeek: !(groupedListsRaw && groupedListsRaw.collapsedGroupNewPlayerPeek === false),
+      collapsedGroupFlashNewPlayer: !(groupedListsRaw && groupedListsRaw.collapsedGroupFlashNewPlayer === false),
+    },
     lists: out,
     message: contactRowsState === "error" ? "The contact lookups did not answer. Try again." : "",
   };
@@ -1342,10 +1377,13 @@ function selectedFieldKeys() {
   const ids = contactsSettings.selectionIds(widgetSettings);
   for (const list of Array.isArray(listsBook.lists) ? listsBook.lists : []) {
     for (const f of Array.isArray(list.fields) ? list.fields : []) ids.push(String(f));
-    // v0.1.6 (issue #27): an expanded table's columns (and avatars) need
-    // hydration too; a collapsed list shows none of them, so it adds none.
-    if (list.expanded === true) {
-      for (const f of Array.isArray(list.tableColumns) ? list.tableColumns : []) ids.push(String(f));
+    // v0.1.6 (issue #44): the selected table columns (plus table sort and
+    // the avatar toggles) are hydrated for every list that shows them, in
+    // both modes and collapsed or not - the columns are always visible,
+    // so their values must always be loaded. A list with no columns adds
+    // none of them.
+    if (Array.isArray(list.tableColumns) && list.tableColumns.length > 0) {
+      for (const f of list.tableColumns) ids.push(String(f));
       if (typeof list.tableSort === "string") ids.push(list.tableSort);
       if (list.tablePlayerAvatar === true) ids.push("player.avatar");
       if (list.tableMainOrgAvatar === true) ids.push("mainOrg.avatar");
@@ -1734,7 +1772,7 @@ function readerRound(frameBytes, reply, frame) {
   const seq = ++tagsPushSeq;
   if (typeof process !== "undefined" && process.env && process.env.HUD_READER_DEBUG && result && result.debug) {
     const db = result.debug;
-    console.log(`[hud:reader] ${db.frameW}x${db.frameH} unchanged=${db.unchanged} delayMs=${db.delayMs} candidates=${db.candidateCount} names=${db.readNamesCount} unconfirmed=${db.unconfirmedCount} confirmed=${db.confirmedCount}`);
+    console.log(`[hud:reader] ${db.frameW}x${db.frameH} unchanged=${db.unchanged} delayMs=${db.delayMs} candidates=${db.candidateCount} names=${db.readNamesCount} unread=${db.unreadCandidateCount || 0} unconfirmed=${db.unconfirmedCount} confirmed=${db.confirmedCount}`);
   }
   if (result.tags.length) {
     // HUD-3 + issue #24: draw immediately and enrich with sequence guard.
@@ -2274,7 +2312,12 @@ async function readerCaptureRound() {
     const unchanged = Boolean(fp) && fp === lastCapturedFingerprint;
     // Issue #30: keep reading unchanged frames while any plate is still unconfirmed
     // so a steady nameplate confirms within a few seconds instead of waiting on backoff.
-    const needRead = !unchanged || Boolean(typeof supervisor !== "undefined" && supervisor && supervisor.hasUnconfirmedPlates);
+    // Issue #47: keep reading unchanged frames while the supervisor still has
+    // detected-but-unread candidates to retry (the first read of a nameplate
+    // failed and the steady picture will not change on its own), so a missed
+    // steady target is retried instead of skipped until the backoff grows to 10 s.
+    const needRead = !unchanged
+      || Boolean(typeof supervisor !== "undefined" && supervisor && (supervisor.hasUnconfirmedPlates || supervisor.hasUnreadCandidates));
     if (needRead) {
       if (fp) lastCapturedFingerprint = fp;
       const reader = ensureIrisReader();
@@ -2672,6 +2715,32 @@ ipcMain.handle("contact-lists:refresh", async () => refreshContactLists());
 
 // Push the current payload without rebuilding (the overlay reload path).
 ipcMain.handle("contact-lists:payload", () => contactListsPayload());
+
+// Issue #45: the grouped-lists options (two booleans, both default on).
+// The control window's Filter Lists tab edits them; a change is persisted
+// and pushed to the overlay immediately (no restart needed). Only real
+// booleans are accepted; anything else normalizes to the enabled default.
+function groupedListsOptionsOf(o) {
+  const s = o && typeof o === "object" ? o : {};
+  return {
+    collapsedGroupNewPlayerPeek: s.collapsedGroupNewPlayerPeek === false ? false : true,
+    collapsedGroupFlashNewPlayer: s.collapsedGroupFlashNewPlayer === false ? false : true,
+  };
+}
+ipcMain.handle("grouped-lists:options-get", () => {
+  const raw = (settingsStore && typeof settingsStore.loadGroupedLists === "function")
+    ? settingsStore.loadGroupedLists()
+    : null;
+  return groupedListsOptionsOf(raw);
+});
+ipcMain.handle("grouped-lists:options-set", (_event, optsIn) => {
+  const next = groupedListsOptionsOf(optsIn);
+  if (settingsStore && typeof settingsStore.saveGroupedLists === "function") {
+    try { settingsStore.saveGroupedLists(next); } catch { /* live change still applies */ }
+  }
+  pushContactListsToOverlay();
+  return next;
+});
 
 // --- HUD-5: optional sign-in (ticket 1416) ---
 //

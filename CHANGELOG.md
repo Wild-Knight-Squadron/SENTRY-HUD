@@ -30,6 +30,36 @@ the version numbers follow the SENTRY Overlay release line.
   plate shifts right by the avatar strip, and the drawn box is exactly
   the configured size including the 1 px border (border-box).
 
+- **Filter lists show the selected extra columns at all times (issue #44).**
+  The columns picked under "Expanded table columns" in a filter list's
+  settings now show on the overlay list widget all the time: in play mode as
+  well as interact mode, and without clicking Expand. Grouped lists keep
+  their group headers and show the columns under each group, and the
+  combined overlay layout does the same. Expand only changes how many rows
+  the list shows; it no longer hides the chosen columns. The sort headers
+  and the Expand button stay interact-only, because the overlay is
+  click-through in play mode. A list that picked no columns keeps the
+  compact rows, and those rows now also show the Main org, Reputation,
+  Conduct and Playstyle details when they are checked under "Shown on each
+  row".
+- **Grouped filter lists drew blank player rows in the overlay (issue #45).**
+  A grouped list widget showed the group header (value + count) but one
+  empty line per player underneath: the grouped rows carried only the raw
+  player identity, not the display name the overlay renders. The grouped
+  rows now carry the same display shape as the flat rows (display name, and
+  the hydrated field values for the table view), and the overlay falls back
+  to the player handle when a name is missing, so every player shows under
+  their group.
+- **Name reader missed a steady target for several seconds (issue #47).**
+  Looking at a target for a few seconds no longer depends on the picture
+  changing: a steady frame whose first read of a nameplate failed keeps the
+  reader retrying (detected-but-unread candidates keep the round coming and
+  cap the backoff), the frame fingerprint now hashes every pixel so a small
+  nameplate appearing on a steady 3440x1440 picture counts as a change, a
+  moving plate is proven non-steady by its own region hash, and a player
+  name wrapped onto two lines is read as one joined handle instead of
+  one-line-at-a-time fragments. The HUD_READER_DEBUG per-round log now also
+  reports the unread-candidate count.
 - **Ctrl+Shift+S interact-mode shortcut on Wayland (issue #3).** A crashed HUD
   copy no longer leaves its Wayland shortcut helper running while it holds
   the Ctrl+Shift+S binding, and a fresh HUD start is not left without its
@@ -108,6 +138,25 @@ the version numbers follow the SENTRY Overlay release line.
   while the slider moves, and follows the avatar toggles, the layout and
   the shown fields. The chosen size applies to the live overlay at once
   and is persisted across restarts.
+
+- **Grouped filter lists: players under each group, collapse/expand, and
+  new-player attention (issue #45).** A grouped list now shows all of the
+  players of a group under the group header (group name or identifier +
+  player count), expanded by default, in both the per-list cards and the
+  combined layout. In interact mode, clicking a group header collapses or
+  expands just that group (a chevron and an accessible button-style
+  control); the state is kept for the session, across re-renders and the
+  periodic refresh, and in play mode the overlay stays click-through with
+  the groups keeping their state. When a new player joins a collapsed
+  group, that player briefly appears as a row under the group for 10
+  seconds to grab your attention, then folds back into the collapsed group;
+  a new player in an expanded group can have their row flash for the same
+  window instead. Two options on the Filter Lists tab's "Grouped lists"
+  section - "Temporarily show new players in collapsed groups (10 seconds)"
+  and "Flash new players in collapsed groups" - are both on by default and
+  can be turned off independently (the flash checkbox is disabled while the
+  temporary display is off); changes save immediately and reach the overlay
+  without a restart.
 
 - **Tray icon.** Every running SENTRY HUD instance shows a system tray icon
   on Linux and Windows. Its tooltip and menu show that instance's version

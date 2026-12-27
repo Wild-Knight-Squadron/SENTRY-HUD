@@ -107,6 +107,27 @@ lists" section:
 Shown lists appear in the overlay: arranged in interact mode, and visible
 but dimmed and click-through in play mode.
 
+### Grouped lists
+
+A list can be grouped by a field (for example the main org): the overlay
+then shows one header per group with the group name or identifier and the
+number of players in it, and the players of that group under the header,
+expanded by default.
+
+- In **interact mode**, clicking a group header collapses or expands just
+  that group (a chevron shows the state). The collapsed state is kept for
+  the session, across re-renders and the periodic refresh; in **play mode**
+  the overlay stays click-through and the groups keep their state.
+- When a **new player joins a collapsed group**, that player briefly
+  appears as a row under the group for 10 seconds to grab your attention,
+  then folds back into the collapsed group. A new player in an expanded
+  group can have their row flash for the same window instead.
+- The **Grouped lists** section of this tab has two options, both on by
+  default: "Temporarily show new players in collapsed groups (10 seconds)"
+  and "Flash new players in collapsed groups" (the flash option is disabled
+  while the temporary display is off). Changes save immediately and reach
+  the overlay without a restart.
+
 ## Privacy
 
 SENTRY-HUD reads no Star Citizen telemetry, never injects into the game,
