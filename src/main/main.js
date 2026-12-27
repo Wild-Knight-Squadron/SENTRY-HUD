@@ -24,10 +24,10 @@
 
 "use strict";
 
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell, Tray, Menu, nativeImage, session } = require("electron");
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, globalShortcut, safeStorage, shell, Tray, Menu, nativeImage, session, clipboard } = require("electron");
 const fs = require("fs");
 const path = require("path");
-const { execFile } = require("child_process");
+const { execFile, spawn } = require("child_process");
 const {
   isStarCitizenWindow,
   isStarCitizenProcessCmdline,
@@ -2632,6 +2632,10 @@ function broadcastDeviceSignIn(info) {
     userCode: typeof payload.userCode === "string" ? payload.userCode : "",
     verificationDisplay: typeof payload.verificationDisplay === "string" ? payload.verificationDisplay : "",
   };
+  // HUD-41: an optional progress/note line ("requesting code…", busy
+  // server, browser-launch failure). Still display values only - the
+  // secret flow values never travel.
+  if (typeof payload.status === "string" && payload.status) out.status = payload.status;
   if (controlWindow && !controlWindow.isDestroyed()) {
     controlWindow.webContents.send("hud:device-signin", out);
   }
@@ -2669,10 +2673,42 @@ function restoreAccount() {
 
 // Open the NAVCOM verification address in the system browser (the same
 // handoff rule SENTRY Overlay uses: the API is never loaded in-window).
-function openVerification(url) {
+// HUD-41: inside a Linux AppImage the AppImage environment (APPDIR,
+// APPIMAGE, ARGV0, OWD, the /tmp/.mount_... LD_LIBRARY_PATH) breaks
+// xdg-open and the host browser, so there the launch goes through
+// xdg-open and then gio with a sanitized environment and falls back to
+// Electron's opener. Resolves { ok, via } and calls onResult when given;
+// a failed launch never kills the sign-in flow.
+function spawnBrowser(cmd, args, opts) {
+  return spawn(cmd, args, opts);
+}
+
+function openVerification(url, onResult) {
   const safe = navcomSignin.safeVerificationUrl(url);
-  if (!safe) return;
-  shell.openExternal(safe).catch(() => { /* the code path still works */ });
+  const report = (result) => {
+    if (typeof onResult === "function") {
+      try { onResult(result); } catch { /* the note is best effort */ }
+    }
+    return result;
+  };
+  if (!safe) return Promise.resolve(report({ ok: false, via: "" }));
+  const p = (typeof process !== "undefined" && process) || {};
+  const ctx = {
+    platform: typeof p.platform === "string" ? p.platform : "",
+    env: p.env && typeof p.env === "object" ? p.env : null,
+    spawnBrowser,
+    shellOpenExternal: (u) => shell.openExternal(u),
+  };
+  return Promise.resolve(navcomSignin.launchBrowserUrl(safe, ctx)).then((result) => {
+    const r = result && typeof result === "object" ? result : { ok: false, via: "" };
+    return report({ ok: Boolean(r.ok), via: typeof r.via === "string" ? r.via : "" });
+  });
+}
+
+// The verification URL of the running sign-in flow (the "Open browser"
+// button); "" when no sign-in is running.
+function currentVerificationUrl() {
+  return activeSignIn && typeof activeSignIn.verificationUrl === "string" ? activeSignIn.verificationUrl : "";
 }
 
 // The NAVCOM-ID device-code flow: start (with quiet retries), show the
@@ -2705,17 +2741,34 @@ function startNavcomSignIn() {
     (async () => {
       let started = await navcomSignin.startDeviceLoginWithRetry(ACCOUNT_API_BASE, fetch, {
         stopped: () => cancelled,
+        onProgress: (progress) => {
+          if (cancelled || settled) return;
+          broadcastDeviceSignIn({ status: navcomSignin.deviceStartProgressText(progress) });
+        },
       });
       if (cancelled || !started || started.error) {
         const err = started && started.error ? started.error : "unavailable";
         finish({ ok: false, error: err === "cancelled" ? "cancelled" : navcomSignin.deviceStatusText(err), account: authAccountPayload() });
         return;
       }
+      activeSignIn.verificationUrl = started.verificationUriComplete || started.verificationUri;
       broadcastDeviceSignIn({
         userCode: started.userCode,
         verificationDisplay: started.verificationDisplay,
       });
-      openVerification(started.verificationUriComplete || started.verificationUri);
+      openVerification(activeSignIn.verificationUrl, (result) => {
+        if (cancelled || settled) return;
+        if (!result || !result.ok) {
+          // The browser launch failed: the sign-in stays active and the
+          // Account tab gets an actionable note (the Copy code and Open
+          // browser buttons sit right next to the code row).
+          broadcastDeviceSignIn({
+            userCode: started.userCode,
+            verificationDisplay: started.verificationDisplay,
+            status: "The browser did not open. Use the Copy code and Open browser buttons, or open " + activeSignIn.verificationUrl + " in your browser.",
+          });
+        }
+      });
       const mine = navcomSignin.createDevicePoller({
         apiBase: ACCOUNT_API_BASE,
         poll: started.poll,
@@ -2792,6 +2845,32 @@ ipcMain.handle("account:signout", () => {
   broadcastAccount();
   pendingReportTarget = null;
   return { ok: true, account: authAccountPayload() };
+});
+
+// HUD-41: the "Open browser" button re-launches the verification address
+// of the running sign-in through the same sanitized launch path.
+ipcMain.handle("account:open-verification", () => {
+  const url = currentVerificationUrl();
+  if (!url) return Promise.resolve({ ok: false, via: "", error: "No sign-in is running." });
+  return openVerification(url).then((result) => ({
+    ok: Boolean(result && result.ok),
+    via: result && typeof result.via === "string" ? result.via : "",
+    error: result && result.ok ? "" : "The browser did not open.",
+  }));
+});
+
+// HUD-41: the "Copy code" button copies the user code to the clipboard.
+// Only display text travels (the same rule as the rest of the account
+// payloads); the credential never does.
+ipcMain.handle("account:copy-text", (_event, text) => {
+  const t = String(text == null ? "" : text).trim();
+  if (!t) return { ok: false };
+  try {
+    clipboard.writeText(t);
+  } catch {
+    return { ok: false };
+  }
+  return { ok: true };
 });
 
 // --- HUD-6: public reputation reports (ticket 1417) ---
@@ -3772,6 +3851,8 @@ module.exports = {
     restoreAccount,
     startNavcomSignIn,
     startApiKeySignIn,
+    openVerification,
+    currentVerificationUrl,
     setAuthSession: (ctl) => { authSessionCtl = ctl; },
     hasActiveSignIn: () => Boolean(activeSignIn),
     // HUD-6 test seams (public reputation reports).

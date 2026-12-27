@@ -8,6 +8,19 @@ the version numbers follow the SENTRY Overlay release line.
 
 ### Fixed
 
+- **Sign in with NAVCOM-ID on the Linux AppImage (issue #41).** Clicking
+  "Sign in with NAVCOM-ID" now shows "Requesting sign-in code…" immediately,
+  and while the code request retries against a busy server (HTTP 503) or an
+  unreachable server the Account tab says what is happening instead of
+  waiting in silence; Cancel stays active the whole time. On a Linux
+  AppImage the verification page now opens through the system browser with
+  a cleaned environment (the AppImage variables and the AppImage-injected
+  library paths no longer leak into the launcher, which broke host
+  browsers on Wayland), falling back across launchers to Electron's own
+  opener. If no browser opens, the sign-in stays active and the Account
+  tab gets an actionable note. The code row now has Copy code and Open
+  browser buttons, and the empty Code / Verify at rows no longer stay
+  visible while signed out (the CSS hidden-attribute override is gone).
 - **Ctrl+Shift+S interact-mode shortcut on Wayland (issue #3).** A crashed HUD
   copy no longer leaves its Wayland shortcut helper running while it holds
   the Ctrl+Shift+S binding, and a fresh HUD start is not left without its
