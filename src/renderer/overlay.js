@@ -369,12 +369,13 @@
   // v0.1.6 (issue #27): expanded table view helpers (pure module loaded by
   // overlay.html). Missing module -> compact view only.
   const listTable = window.SentryHudListTable || null;
-  // Issue #31 (v0.1.6 combine): the expanded table is a view for the current
-  // interact session. It only draws in interact mode; when interact mode
-  // ends the widget falls back to the compact rows. The persisted expanded
-  // flag is never touched by the mode change, so re-entering interact mode
-  // shows the expanded table again (issue #27: the state survives leaving
-  // interact mode and restarting).
+  // v0.1.6 (issue #44): the selected table columns are part of the list
+  // view itself: they draw in play mode as well as interact mode, and the
+  // expanded flag only switches the row budget (compact limit vs
+  // tableLimit). Only the interact controls (the Expand/Collapse toggle and
+  // the clickable sort headers) stay interact-only, because the overlay is
+  // click-through in play mode. The persisted expanded flag is still never
+  // touched by a mode change.
 
   function sendTableView(change) {
     if (mode !== "interact") return;
@@ -388,7 +389,8 @@
   }
 
   // Expand/collapse toggle, interact mode only (the overlay is click-through
-  // in play mode). The expanded state itself stays visible in play mode.
+  // in play mode). It only switches the row budget (issue #44): the
+  // selected table columns stay visible in both states and in both modes.
   function appendExpandToggle(v, container) {
     if (mode !== "interact") return;
     const btn = document.createElement("button");
@@ -415,7 +417,16 @@
     return img;
   }
 
-  function buildTableContent(v, container) {
+  // Issue #44: the table draws for any list whose rules picked table
+  // columns (or avatar toggles), in both modes and expanded or not. A list
+  // with no columns keeps the compact rows.
+  function wantsTable(v) {
+    if (!listTable) return false;
+    if (Array.isArray(v.tableColumns) && v.tableColumns.length > 0) return true;
+    return v.tablePlayerAvatar === true || v.tableMainOrgAvatar === true;
+  }
+
+  function buildTableContent(v, container, overrideRows) {
     const wrap = document.createElement("div");
     wrap.className = "overlay-lists-table-wrap";
     const table = document.createElement("table");
@@ -453,7 +464,10 @@
     thead.appendChild(hr);
     table.appendChild(thead);
     const tbody = document.createElement("tbody");
-    const rows = Array.isArray(v.rows) ? v.rows : [];
+    // A grouped table passes the group's rows; otherwise the flat rows.
+    const rows = Array.isArray(overrideRows)
+      ? overrideRows
+      : (Array.isArray(v.rows) ? v.rows : []);
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;
       const tr = document.createElement("tr");
@@ -515,10 +529,14 @@
       note.textContent = "Reputation not available yet";
       container.appendChild(note);
     }
-    const viewExpanded = v.expanded === true && mode === "interact";
+    const viewExpanded = v.expanded === true;
     const groups = Array.isArray(v.groups) ? v.groups : [];
     const hasGroups = Boolean(v.groupBy) && groups.length > 0;
-    if (viewExpanded && listTable && !hasGroups) {
+    // Issue #44: the selected table columns always draw (both modes,
+    // expanded or not); the expanded flag only changes the row budget in
+    // the payload. Grouped lists keep their group headers and draw each
+    // group's rows as a table under them.
+    if (wantsTable(v) && !hasGroups) {
       buildTableContent(v, container);
       const tcount = document.createElement("p");
       tcount.className = "overlay-lists-count";
@@ -527,25 +545,24 @@
       container.appendChild(tcount);
       return;
     }
+    if (wantsTable(v) && hasGroups) {
+      for (const g of groups) {
+        if (!g || typeof g !== "object") continue;
+        container.appendChild(buildGroupHead(g));
+        buildTableContent(v, container, g && Array.isArray(g.rows) ? g.rows : null);
+      }
+      appendGroupedCount(v, container);
+      return;
+    }
     // v0.1.6 (issue #28 part 3): a grouped list renders one header per
     // group (value + count; "No value" last). Without a grouping the flat
-    // row list renders exactly as before. A list expanded into the table
-    // (issue #27) never carries grouping rows; when one somehow does, the
+    // row list renders exactly as before. A list showing a table (issue #27,
+    // #44) never carries grouping rows here; when one somehow does, the
     // compact grouped rendering is the safe fallback.
     if (hasGroups) {
       for (const g of groups) {
         if (!g || typeof g !== "object") continue;
-        const ghead = document.createElement("div");
-        ghead.className = "overlay-lists-group-head";
-        const gtitle = document.createElement("span");
-        gtitle.className = "overlay-lists-group-title";
-        gtitle.textContent = String(g.label == null || g.label === "" ? "No value" : g.label);
-        ghead.appendChild(gtitle);
-        const gcount = document.createElement("span");
-        gcount.className = "overlay-lists-group-count";
-        gcount.textContent = String(Number(g.count) || 0);
-        ghead.appendChild(gcount);
-        container.appendChild(ghead);
+        container.appendChild(buildGroupHead(g));
         appendListRows(g && Array.isArray(g.rows) ? g.rows : [], fieldsOf(v), container);
       }
     } else if (v.repUnavailable) {
@@ -562,6 +579,31 @@
     const total = Number(v.total);
     count.textContent = Number.isFinite(total) ? String(total) + " player" + (total === 1 ? "" : "s") : "";
     container.appendChild(count);
+  }
+
+  // One group header (value + count). Shared by the grouped table and the
+  // compact grouped renderings (issue #28 part 3, #44).
+  function buildGroupHead(g) {
+    const ghead = document.createElement("div");
+    ghead.className = "overlay-lists-group-head";
+    const gtitle = document.createElement("span");
+    gtitle.className = "overlay-lists-group-title";
+    gtitle.textContent = String(g.label == null || g.label === "" ? "No value" : g.label);
+    ghead.appendChild(gtitle);
+    const gcount = document.createElement("span");
+    gcount.className = "overlay-lists-group-count";
+    gcount.textContent = String(Number(g.count) || 0);
+    ghead.appendChild(gcount);
+    return ghead;
+  }
+
+  // Total count line for a grouped table (issue #44).
+  function appendGroupedCount(v, container) {
+    const tcount = document.createElement("p");
+    tcount.className = "overlay-lists-count";
+    const ttotal = Number(v.total);
+    tcount.textContent = Number.isFinite(ttotal) ? String(ttotal) + " player" + (ttotal === 1 ? "" : "s") : "";
+    container.appendChild(tcount);
   }
 
   function fieldsOf(v) {
@@ -606,9 +648,21 @@
         li.addEventListener("pointercancel", () => { rowDownAt = null; });
       }
       const detail = [];
-      if (fields.indexOf("mainOrg") !== -1 && r.org) detail.push(String(r.org));
-      if (fields.indexOf("reputation") !== -1 && r.rep !== null && r.rep !== undefined) {
+      // Issue #44: honor the saved "Shown on each row" ids through the
+      // catalog aliases (org/mainOrg, rep/reputation, conduct, playstyle
+      // and the catalog keys). The compact fallback is only drawn when the
+      // list selected no table columns, so this is what a plain list shows.
+      const hasField = (id) => fields.some((f) => f === id
+        || (typeof f === "string" && listTable && typeof listTable.columnsInclude === "function" && listTable.columnsInclude([id], f)));
+      if (hasField("org") && r.org) detail.push(String(r.org));
+      if (hasField("rep") && r.rep !== null && r.rep !== undefined) {
         detail.push("Rep " + String(r.rep));
+      }
+      if (hasField("conduct") && Array.isArray(r.conduct) && r.conduct.length) {
+        detail.push(r.conduct.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 "));
+      }
+      if (hasField("playstyle") && Array.isArray(r.playstyle) && r.playstyle.length) {
+        detail.push(r.playstyle.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 "));
       }
       if (detail.length) {
         const meta = document.createElement("span");

@@ -5,9 +5,9 @@
  * Covers: per-list expanded state + table settings normalization (including
  * legacy ids), column normalization, sorting, avatar fallback, and the
  * overlay renderer drawing the expand toggle (interact mode only) and the
- * table while expanded; issue #31 (v0.1.6 combine): the expanded table is a
- * view state for the current interact session and collapses when interact
- * mode ends (the persisted expanded flag is untouched).
+ * table. Issue #44: the selected table columns draw at all times (play and
+ * interact mode, expanded or not); the expand toggle only switches the row
+ * budget and never hides the selected columns.
  */
 "use strict";
 
@@ -167,7 +167,9 @@ const lt = require(path.join(root, "src", "shared", "list-table.js"));
     lists: [
       { id: "compact", name: "Compact", fields: ["mainOrg"], rows: [{ name: "SynthPilotA", org: "WKS" }], total: 1 },
       {
-        id: "wide", name: "Wide", fields: [], expanded: true,
+        // Issue #44: the table draws for a COLLAPSED list too - the
+        // expanded flag only switches the row budget in the payload.
+        id: "wide", name: "Wide", fields: [], expanded: false,
         tableColumns: ["mainOrg.sid", "affiliateOrgs.names"], tableSort: "mainOrg.sid", tableDir: "asc",
         tablePlayerAvatar: true, tableMainOrgAvatar: true,
         rows: [
@@ -183,8 +185,8 @@ const lt = require(path.join(root, "src", "shared", "list-table.js"));
   const all = walk(inter.panel);
   const toggles = all.filter((e) => e.className === "overlay-lists-expand");
   assert.strictEqual(toggles.length, 2, "one expand/collapse toggle per list in interact mode");
-  assert.strictEqual(toggles[0].textContent, "Expand");
-  assert.strictEqual(toggles[1].textContent, "Collapse");
+  assert.strictEqual(toggles[0].textContent, "Expand", "the compact list offers Expand");
+  assert.strictEqual(toggles[1].textContent, "Expand", "issue #44: a collapsed table list also offers Expand (it no longer hides the columns)");
   toggles[0].listeners.click[0]({ stopPropagation() {} });
   assert.deepStrictEqual(JSON.parse(JSON.stringify(inter.sent[0])), { id: "compact", expanded: true });
 
@@ -205,13 +207,16 @@ const lt = require(path.join(root, "src", "shared", "list-table.js"));
   const play = render("play", payload);
   const playAll = walk(play.panel);
   assert.strictEqual(playAll.filter((e) => e.className === "overlay-lists-expand").length, 0, "no toggle in play mode");
-  // Issue #31: a fresh play-mode render (no interact session yet) shows the
-  // compact rows; the expanded table only draws inside an interact session.
-  assert.strictEqual(playAll.filter((e) => e.tagName === "table").length, 0, "no expanded table before an interact session");
+  // Issue #44: a collapsed list with selected columns draws its table in
+  // play mode too; the selected columns stay visible at all times.
+  assert.strictEqual(playAll.filter((e) => e.tagName === "table").length, 1, "a collapsed list with columns draws its table in play mode");
   assert.strictEqual(playAll.filter((e) => e.className === "overlay-lists-sort").length, 0, "no sort buttons in play mode");
+  const playTexts = walk(playAll.filter((e) => e.tagName === "table")[0]).map((e) => e._text);
+  assert.ok(playTexts.includes("ORGX"), "the column value renders in play mode");
 
-  // Issue #31 regression: leaving interact mode collapses the expanded table
-  // (view-only), and the collapse never changes the persisted state.
+  // Issue #44 regression: a mode change never hides the selected columns.
+  // The same payload renders the table in interact AND play mode, and the
+  // mode change never writes the persisted table state.
   {
     const panel = makeEl("div");
     const byId = { "hud-lists": panel, "hud-stage": makeEl("div") };
@@ -248,14 +253,25 @@ const lt = require(path.join(root, "src", "shared", "list-table.js"));
     vm.runInContext(overlaySrc, sandbox);
     handlers.mode("interact");
     handlers.lists(payload);
-    assert.strictEqual(walk(panel).filter((e) => e.tagName === "table").length, 1, "interact mode draws the expanded table");
+    assert.strictEqual(walk(panel).filter((e) => e.tagName === "table").length, 1, "interact mode draws the table");
     handlers.mode("play");
     const afterExit = walk(panel);
-    assert.strictEqual(afterExit.filter((e) => e.tagName === "table").length, 0, "leaving interact mode collapses the expanded table");
-    assert.strictEqual(afterExit.filter((e) => e.className === "overlay-lists-row").length >= 1, true, "compact rows are drawn after the collapse");
+    assert.strictEqual(afterExit.filter((e) => e.tagName === "table").length, 1, "leaving interact mode keeps the table (issue #44)");
+    assert.strictEqual(afterExit.filter((e) => e.className === "overlay-lists-sort").length, 0, "sort buttons are interact-only");
     assert.deepStrictEqual(sent, [], "the mode change never writes the persisted table state");
     handlers.mode("interact");
-    assert.strictEqual(walk(panel).filter((e) => e.tagName === "table").length, 1, "re-entering interact mode restores the expanded table (the persisted state survives, issue #27)");
+    assert.strictEqual(walk(panel).filter((e) => e.tagName === "table").length, 1, "re-entering interact mode keeps the table");
+  }
+  // Issue #44: the expand toggle never hides the selected columns - it only
+  // reports the new state to the main process (which switches the row
+  // budget there).
+  {
+    const collapsed = { ...payload, lists: payload.lists.map((l) => (l.id === "wide" ? { ...l, expanded: false } : l)) };
+    const inter2 = render("interact", collapsed);
+    const tables2 = walk(inter2.panel).filter((e) => e.tagName === "table");
+    assert.strictEqual(tables2.length, 1, "a collapsed list still draws its table in interact mode");
+    const txt2 = walk(tables2[0]).map((e) => e._text);
+    assert.ok(txt2.includes("ORGX"), "the collapsed table shows the column values");
   }
   console.log("overlay.js: expand toggle + table rendering: ok");
 }

@@ -1113,6 +1113,13 @@ function contactListsPayload() {
     // v0.1.6 (issue #27): an expanded table may show more rows (up to
     // tableLimit, capped by LIST_PUSH_CAP); the compact view keeps v.limit.
     const expanded = v.expanded === true;
+    // v0.1.6 (issue #44): the selected table columns (and avatar toggles)
+    // always draw, in both modes. The hydrated field map therefore rides
+    // along whenever columns are selected - not only while expanded - and
+    // the expanded flag only switches the row budget (tableLimit vs limit).
+    const tableCols = Array.isArray(v.tableColumns) ? v.tableColumns : [];
+    const wantsTable = tableCols.length > 0
+      || v.tablePlayerAvatar === true || v.tableMainOrgAvatar === true;
     const rowCap = expanded
       ? Math.min(LIST_PUSH_CAP, Number(v.tableLimit) || contactLists.TABLE_LIMIT_DEFAULT)
       : Math.min(LIST_PUSH_CAP, v.limit || 8);
@@ -1120,28 +1127,38 @@ function contactListsPayload() {
     if (expanded) {
       orderedRows = listTable.sortRows(selectedRows.map((r) => ({ ...r, name: r.handle })), v.tableSort, v.tableDir);
     }
-    const rows = orderedRows.slice(0, rowCap)
-      .map((r) => {
-        const row = {
-          id: r.id,
-          name: r.handle,
-          org: r.org,
-          rep: r.rep,
-          conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
-          playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
-        };
-        // Hydrated catalog values (issue #25) ride along for table columns.
-        const rf = expanded ? fieldsForRow(r) : null;
-        if (rf) row.fields = { ...rf };
-        return row;
-      });
+    // Issue #44: one shared row shaper so the flat rows and the grouped
+    // rows carry the identical shape (including row.fields).
+    const shapeRow = (r) => {
+      const row = {
+        id: r.id,
+        name: r.handle,
+        org: r.org,
+        rep: r.rep,
+        conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
+        playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+      };
+      // Hydrated catalog values (issue #25) ride along for table columns.
+      const rf = wantsTable ? fieldsForRow(r) : null;
+      if (rf) row.fields = { ...rf };
+      return row;
+    };
+    const rows = orderedRows.slice(0, rowCap).map(shapeRow);
+    const groupBy = typeof v.groupBy === "string" ? v.groupBy : "";
     // v0.1.6 (issue #28 part 3): the overlay list widgets render group
     // headers and the "needs sign-in" note. The payload carries the list's
     // grouping field, the grouped rows (group value + count; "No value"
     // last) and needsSignIn (boolean only, never the credential itself).
-    const groupBy = typeof v.groupBy === "string" ? v.groupBy : "";
-    const groups = groupBy && typeof contactLists.groupRows === "function"
+    // Issue #44: the group rows are shaped through the same shapeRow so
+    // they carry row.fields exactly like the flat rows.
+    const rawGroups = groupBy && typeof contactLists.groupRows === "function"
       ? contactLists.groupRows(selectedRows, groupBy)
+      : null;
+    const groups = Array.isArray(rawGroups)
+      ? rawGroups.map((g) => ({
+        key: g.key, label: g.label, count: g.count, noValue: g.noValue === true,
+        rows: Array.isArray(g.rows) ? g.rows.map(shapeRow) : [],
+      }))
       : null;
     const needsSignIn = !signedInForLists && typeof contactLists.listUsesPrivate === "function"
       && contactLists.listUsesPrivate(v);
@@ -1153,13 +1170,13 @@ function contactListsPayload() {
       fallOffMinutes: Number(v.fallOffMinutes) || Number(listsBook.defaultFallOffMinutes) || 10,
       fields: v.fields.slice(),
       groupBy,
-      groups: Array.isArray(groups) ? groups : null,
+      groups,
       needsSignIn: Boolean(needsSignIn),
       rows,
       total: selectedRows.length,
       // v0.1.6 (issue #27): expanded table view state, remembered per list.
       expanded,
-      tableColumns: Array.isArray(v.tableColumns) ? v.tableColumns.slice() : [],
+      tableColumns: tableCols.slice(),
       tableSort: typeof v.tableSort === "string" ? v.tableSort : "player.handle",
       tableDir: v.tableDir === "desc" ? "desc" : "asc",
       tableLimit: Number(v.tableLimit) || contactLists.TABLE_LIMIT_DEFAULT,
@@ -1326,10 +1343,13 @@ function selectedFieldKeys() {
   const ids = contactsSettings.selectionIds(widgetSettings);
   for (const list of Array.isArray(listsBook.lists) ? listsBook.lists : []) {
     for (const f of Array.isArray(list.fields) ? list.fields : []) ids.push(String(f));
-    // v0.1.6 (issue #27): an expanded table's columns (and avatars) need
-    // hydration too; a collapsed list shows none of them, so it adds none.
-    if (list.expanded === true) {
-      for (const f of Array.isArray(list.tableColumns) ? list.tableColumns : []) ids.push(String(f));
+    // v0.1.6 (issue #44): the selected table columns (plus table sort and
+    // the avatar toggles) are hydrated for every list that shows them, in
+    // both modes and collapsed or not - the columns are always visible,
+    // so their values must always be loaded. A list with no columns adds
+    // none of them.
+    if (Array.isArray(list.tableColumns) && list.tableColumns.length > 0) {
+      for (const f of list.tableColumns) ids.push(String(f));
       if (typeof list.tableSort === "string") ids.push(list.tableSort);
       if (list.tablePlayerAvatar === true) ids.push("player.avatar");
       if (list.tableMainOrgAvatar === true) ids.push("mainOrg.avatar");
