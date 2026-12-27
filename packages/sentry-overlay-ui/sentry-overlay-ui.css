@@ -112,10 +112,13 @@
 }
 
 /* Issue #26: optional player / main-org avatars left of the name. Size and
-   position are applied through the CSSOM (CSP style-src 'self'). */
+   position are applied through the CSSOM (CSP style-src 'self').
+   SENTRY-HUD-Source#42: border-box so the drawn box (1 px border included)
+   is exactly the avatarPx the placement sets (42 px at 100% scale). */
 .sou-avatar {
   position: absolute;
   pointer-events: none;
+  box-sizing: border-box;
   border-radius: 2px;
   border: 1px solid rgba(0, 180, 216, 0.7);
   background: rgba(8, 20, 32, 0.55);

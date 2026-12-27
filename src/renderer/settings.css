@@ -326,6 +326,45 @@ select {
   color: #ffb4b8;
 }
 
+/* SENTRY-HUD-Source#42: avatar size option + live demo. The demo stage is
+   a fixed-size 16:9 slice so the overlay module's vh-relative sizing and
+   placement behave like the in-game overlay at a known host size. */
+.avatar-scale-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.avatar-scale-row input[type="range"] {
+  flex: 1;
+  min-width: 120px;
+}
+.avatar-scale-value {
+  min-width: 88px;
+  text-align: right;
+  color: #cdeef7;
+  font-variant-numeric: tabular-nums;
+}
+.avatar-scale-row button {
+  white-space: nowrap;
+}
+.avatar-scale-hint {
+  color: #9fc6d4;
+  font-size: 12px;
+}
+.avatar-demo {
+  margin: 4px 0 10px;
+  border: 1px dashed rgba(0, 180, 216, 0.35);
+  border-radius: 4px;
+  background: rgba(8, 20, 32, 0.35);
+  overflow: hidden;
+}
+.avatar-demo-stage {
+  position: relative;
+  width: 100%;
+  height: 180px;
+  overflow: hidden;
+}
+
 /* HUD-8: filtered contact lists editor (contact-lists-editor.js). */
 .cl-item {
   display: flex;

@@ -281,4 +281,98 @@ try {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+// --- 4. #42 join: the editor demo uses the #42 avatar settings ----------
+//
+// The review correction: the #43 branch was cut from main without #42's
+// avatar work. This block pins the join: the demo sample tags follow the
+// avatar toggles, the render config carries the #42 avatarPx mapping
+// (round(42 * avatarScalePct / 100)), and settings.html loads the overlay
+// module at the path that actually resolves (../../packages/...).
+{
+  // avatarPxFor mirrors the #42 mapping and the contacts-settings rule.
+  assert.strictEqual(editor.AVATAR_BASE_PX, 42, "base avatar size is the 42 px default");
+  assert.strictEqual(editor.avatarPxFor(100), 42, "100% = 42 px");
+  assert.strictEqual(editor.avatarPxFor(50), 21, "50% = 21 px");
+  assert.strictEqual(editor.avatarPxFor(25), 11, "25% = 11 px");
+  assert.strictEqual(editor.avatarPxFor(200), 84, "200% = 84 px");
+  assert.strictEqual(editor.avatarPxFor("junk"), 42, "garbage scale falls back to 42 px");
+  assert.strictEqual(editor.avatarPxFor(undefined), 42, "missing scale falls back to 42 px");
+  assert.strictEqual(editor.normalizeAvatarScalePct(24), 25, "below range clamps to 25");
+  assert.strictEqual(editor.normalizeAvatarScalePct(201), 200, "above range clamps to 200");
+
+  // sampleTagsFor follows the toggles (the img is omitted when off, same
+  // rule as the real overlay) and never mutates the sample data.
+  const all = editor.sampleTagsFor({});
+  assert.strictEqual(all.length, editor.SAMPLE_TAGS.length, "every sample tag is kept");
+  assert.ok(all[0].playerAvatar && all[0].orgAvatar, "defaults keep both avatars");
+  const noPlayer = editor.sampleTagsFor({ showPlayerAvatar: false });
+  assert.ok(!noPlayer[0].playerAvatar, "player avatar off -> the sample tag carries none");
+  assert.ok(noPlayer[0].orgAvatar, "org avatar stays on");
+  const noOrg = editor.sampleTagsFor({ showMainOrgAvatar: false });
+  assert.ok(!noOrg[3].orgAvatar, "org avatar off -> the sample tag carries none");
+  const none = editor.sampleTagsFor({ showPlayerAvatar: false, showMainOrgAvatar: false });
+  for (const t of none) {
+    assert.ok(!t.playerAvatar && !t.orgAvatar, "both off -> no sample tag carries an avatar");
+  }
+  assert.ok(editor.SAMPLE_TAGS[0].playerAvatar, "the base sample data is never mutated");
+  assert.ok(editor.SAMPLE_TAGS[3].orgAvatar, "the base sample data is never mutated");
+
+  // The drawn demo really applies the #42 size: render the sample tags
+  // through the real module at the mapped avatarPx and check the placed
+  // avatar boxes (the #42 behavior, through the #43 demo path).
+  const ui = require(path.join(root, "packages", "sentry-overlay-ui", "sentry-overlay-ui.js"));
+  const placed = ui.layoutTag(ui.normalizeTag(all[0]), { width: 1920, height: 1080 },
+    { avatarPx: editor.avatarPxFor(50) });
+  assert.strictEqual(placed.avatarPx, 21, "the mapped size reaches the module placement");
+  console.log("#42 join: editor demo avatar settings: ok");
+}
+
+// settings.html join pins: the overlay module + stylesheet load at the
+// path that resolves from src/renderer/ (the package sits two levels up,
+// the same path overlay.html uses), the #42 avatar controls and the #43
+// layout tab coexist, and the layout model loads before the editor.
+{
+  const html = fs.readFileSync(path.join(root, "src", "renderer", "settings.html"), "utf8");
+  assert.ok(html.indexOf('../../packages/sentry-overlay-ui/sentry-overlay-ui.js') !== -1,
+    "the overlay module script path resolves from src/renderer/");
+  assert.ok(html.indexOf('../../packages/sentry-overlay-ui/sentry-overlay-ui.css') !== -1,
+    "the overlay stylesheet path resolves from src/renderer/");
+  assert.ok(html.indexOf('src="../packages/sentry-overlay-ui') === -1
+    && html.indexOf('href="../packages/sentry-overlay-ui') === -1,
+    "no resource may load from ../packages (it would resolve to the nonexistent src/packages/)");
+  // The #42 controls and the #43 tab coexist in one document.
+  assert.ok(/id="cw-avatar-scale"/.test(html), "the #42 avatar slider is present");
+  assert.ok(/id="cw-avatar-demo-stage"/.test(html), "the #42 avatar demo stage is present");
+  assert.ok(/data-tab-panel="layout"/.test(html), "the #43 layout tab panel is present");
+  assert.ok(/id="ole-canvas"/.test(html), "the #43 editor canvas is present");
+  // Load order: module -> layout model -> editor -> settings.js.
+  const modAt = html.indexOf('sentry-overlay-ui.js');
+  const layoutAt = html.indexOf('../main/overlay-layout.js');
+  const editorAt = html.indexOf('overlay-editor.js');
+  const settingsAt = html.indexOf('<script src="settings.js"></script>');
+  assert.ok(modAt !== -1 && layoutAt !== -1 && editorAt !== -1 && settingsAt !== -1,
+    "all four scripts load");
+  assert.ok(modAt < layoutAt && layoutAt < editorAt && editorAt < settingsAt,
+    "load order: overlay module, layout model, editor, settings.js");
+  console.log("#42 join: settings.html module path + tab coexistence: ok");
+}
+
+// overlay.js join pins: the real overlay applies BOTH #42 (avatarPx from
+// avatarScalePct) and #43 (tagOffset/tagScalePct/list sizes) from the one
+// widget-settings payload.
+{
+  const src = fs.readFileSync(path.join(root, "src", "renderer", "overlay.js"), "utf8");
+  assert.ok(/avatarPx:\s*avatarPxFor\(widgetCfg\.avatarScalePct\)/.test(src),
+    "the render config carries the #42 avatarPx");
+  assert.ok(/avatarScalePct:\s*normalizeAvatarScalePct\(s\.avatarScalePct\)/.test(src),
+    "the settings handler reads avatarScalePct (#42)");
+  assert.ok(/tagOffset:\s*layout\.tagOffset/.test(src) && /tagScalePct:\s*layout\.tagScalePct/.test(src),
+    "the render config carries the #43 tag offset/scale");
+  assert.ok(/layout = normalizeLayoutBlock\(s\.overlayLayout\)/.test(src),
+    "the settings handler reads the #43 layout block");
+  assert.ok(/applyListSizes\(\);/.test(src),
+    "the settings handler applies the #43 list sizes");
+  console.log("#42 join: overlay.js applies #42 + #43 together: ok");
+}
+
 console.log("# done test_hud43_overlay_layout_editor.js");

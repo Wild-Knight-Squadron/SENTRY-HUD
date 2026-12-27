@@ -171,6 +171,49 @@
     };
   }
 
+  // SENTRY-HUD-Source#42: the player-tag avatar base size (the overlay-ui
+  // module default and the contacts-settings default must agree).
+  var AVATAR_BASE_PX = 42;
+  var AVATAR_SCALE_MIN = 25;
+  var AVATAR_SCALE_MAX = 200;
+
+  // The avatar scale percent from the widget settings (junk -> 100).
+  function normalizeAvatarScalePct(raw) {
+    var n = Number(raw);
+    if (!Number.isFinite(n)) return 100;
+    return clampNum(Math.trunc(n), AVATAR_SCALE_MIN, AVATAR_SCALE_MAX);
+  }
+
+  // round(42 * pct / 100), the same mapping the overlay uses (the #42 rule).
+  function avatarPxFor(scalePct) {
+    return Math.round((AVATAR_BASE_PX * normalizeAvatarScalePct(scalePct)) / 100);
+  }
+
+  // SENTRY-HUD-Source#42 + #43: the demo sample tags follow the saved
+  // avatar settings: the player/org avatar toggles decide which sample
+  // tags carry an avatar (same rule as the real overlay: the img is
+  // omitted when the setting is off), and the size comes from
+  // avatarScalePct through the render config's avatarPx (the module
+  // draws it at that size). Junk settings fall back to the defaults
+  // (toggles on, 100% = 42 px) so the demo never breaks.
+  function sampleTagsFor(settings) {
+    var s = settings && typeof settings === "object" ? settings : {};
+    var showPlayer = s.showPlayerAvatar !== false;
+    var showOrg = s.showMainOrgAvatar !== false;
+    var tags = [];
+    for (var i = 0; i < SAMPLE_TAGS.length; i += 1) {
+      var t = SAMPLE_TAGS[i];
+      var copy = {};
+      for (var k in t) {
+        if (Object.prototype.hasOwnProperty.call(t, k)) copy[k] = t[k];
+      }
+      if (copy.playerAvatar && !showPlayer) delete copy.playerAvatar;
+      if (copy.orgAvatar && !showOrg) delete copy.orgAvatar;
+      tags.push(copy);
+    }
+    return tags;
+  }
+
   // --- The editor controller -------------------------------------------
 
   function createEditor(deps) {
@@ -222,11 +265,16 @@
         layout: settings && settings.layout === "inline" ? "inline" : "stacked",
         anchor: settings && typeof settings.anchor === "string" ? settings.anchor : "right",
         gapPx: Number.isFinite(Number(settings && settings.gapPx)) ? Number(settings.gapPx) : 4,
+        // SENTRY-HUD-Source#42: the demo draws the sample tags at the
+        // saved avatar size (round(42 * avatarScalePct / 100)).
+        avatarPx: avatarPxFor(settings ? settings.avatarScalePct : 100),
         tagOffset: layout ? layout.tagOffset : { dx: 0, dy: 0 },
         tagScalePct: layout ? layout.tagScalePct : 100,
       };
       var ui = overlayUi.create();
-      ui.render(stage, { mode: "interact", tags: SAMPLE_TAGS }, size, cfg);
+      // SENTRY-HUD-Source#42: the sample tags follow the avatar toggles
+      // (the img is omitted when the setting is off, same as the overlay).
+      ui.render(stage, { mode: "interact", tags: sampleTagsFor(settings) }, size, cfg);
     }
 
     function buildListCard(v) {
@@ -724,11 +772,15 @@
       probe.setAttribute("aria-hidden", "true");
       var ui = overlayUi.create();
       // The probe stage needs the module's layer; render into the probe.
-      ui.render(probe, { mode: "play", tags: [SAMPLE_TAGS[0]] }, size, {
+      // SENTRY-HUD-Source#42: the probe carries the same avatar size as
+      // the visible demo, so the measured base place matches the drawn
+      // tag (the avatar strip widens the name box).
+      ui.render(probe, { mode: "play", tags: sampleTagsFor(settings).slice(0, 1) }, size, {
         enabled: true,
         layout: settings && settings.layout === "inline" ? "inline" : "stacked",
         anchor: settings && typeof settings.anchor === "string" ? settings.anchor : "right",
         gapPx: Number.isFinite(Number(settings && settings.gapPx)) ? Number(settings.gapPx) : 4,
+        avatarPx: avatarPxFor(settings ? settings.avatarScalePct : 100),
       });
       var tagNode = probe.querySelector ? probe.querySelector(".sou-tag") : null;
       if (tagNode) {
@@ -880,6 +932,12 @@
     listSizesFromPixels: listSizesFromPixels,
     boxToFractions: boxToFractions,
     tagScaleFromResize: tagScaleFromResize,
+    // SENTRY-HUD-Source#42: avatar size helpers + settings-aware sample
+    // tags (the demo draws the sample tags at the saved avatar size).
+    avatarPxFor: avatarPxFor,
+    normalizeAvatarScalePct: normalizeAvatarScalePct,
+    sampleTagsFor: sampleTagsFor,
+    AVATAR_BASE_PX: AVATAR_BASE_PX,
     ASPECT_FALLBACK: ASPECT_FALLBACK,
     GRID_PX: GRID_PX,
     SAMPLE_TAGS: SAMPLE_TAGS,

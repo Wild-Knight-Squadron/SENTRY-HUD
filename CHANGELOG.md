@@ -8,6 +8,15 @@ the version numbers follow the SENTRY Overlay release line.
 
 ### Fixed
 
+- **Player-tag avatars drew far too large (issue #42).** The avatar
+  sizing/placement code never ran (it sat after an early return in the
+  placement step), so every avatar drew at its source image's intrinsic
+  size (about 167 px for a standard 165x165 RSI player avatar), on top of
+  each other and covering the name plate. Avatars now draw at a 42 px
+  default (25% of that size) left of the name in slot order, the name
+  plate shifts right by the avatar strip, and the drawn box is exactly
+  the configured size including the 1 px border (border-box).
+
 - **Ctrl+Shift+S interact-mode shortcut on Wayland (issue #3).** A crashed HUD
   copy no longer leaves its Wayland shortcut helper running while it holds
   the Ctrl+Shift+S binding, and a fresh HUD start is not left without its
@@ -66,6 +75,26 @@ the version numbers follow the SENTRY Overlay release line.
   no longer wait behind the reader.
 
 ### Added
+
+- **Overlay layout editor (issue #43).** The Settings window gains an
+  Overlay Layout tab: a live, scaled-down demonstration of the in-game
+  name-reader overlay drawn with the real overlay modules and the current
+  settings (sample players only - no real handles, no network). Drag a
+  name tag to shift every detected tag by that offset, drag a filter-list
+  widget to move it, and drag any item's edges or corners to resize it
+  (name tags scale, list widgets scale their content). Grid snapping,
+  alignment guides, arrow-key nudges and a Reset layout button are built
+  in. Every change applies to the real overlay immediately and persists
+  across restarts.
+
+- **Avatar size option with live demo (issue #42).** The Name Tags tab
+  gains an Avatar size slider (25-200%, step 5; 100% = 42 px, about
+  11-84 px) with a percent + pixel readout and a reset-to-100% button.
+  Beside it, a live demo draws a sample player tag with the SAME overlay
+  module and stylesheet the in-game overlay uses, updates in real time
+  while the slider moves, and follows the avatar toggles, the layout and
+  the shown fields. The chosen size applies to the live overlay at once
+  and is persisted across restarts.
 
 - **Tray icon.** Every running SENTRY HUD instance shows a system tray icon
   on Linux and Windows. Its tooltip and menu show that instance's version
