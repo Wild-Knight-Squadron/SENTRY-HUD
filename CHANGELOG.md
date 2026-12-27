@@ -8,6 +8,19 @@ the version numbers follow the SENTRY Overlay release line.
 
 ### Fixed
 
+- **Filter lists show the selected extra columns at all times (issue #44).**
+  The columns picked under "Expanded table columns" in a filter list's
+  settings now show on the overlay list widget all the time: in play mode as
+  well as interact mode, and without clicking Expand. Grouped lists keep
+  their group headers and show the columns under each group, and the
+  combined overlay layout does the same. Expand only changes how many rows
+  the list shows; it no longer hides the chosen columns. The sort headers
+  and the Expand button stay interact-only, because the overlay is
+  click-through in play mode. A list that picked no columns keeps the
+  compact rows, and those rows now also show the Main org, Reputation,
+  Conduct and Playstyle details when they are checked under "Shown on each
+  row".
+
 - **Ctrl+Shift+S interact-mode shortcut on Wayland (issue #3).** A crashed HUD
   copy no longer leaves its Wayland shortcut helper running while it holds
   the Ctrl+Shift+S binding, and a fresh HUD start is not left without its
