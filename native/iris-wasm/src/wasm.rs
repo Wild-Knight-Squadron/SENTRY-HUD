@@ -207,7 +207,7 @@ fn read_candidate_name(
         }
         Some((trimmed.to_string(), margin, letters.logp))
     };
-    let mut note = |best: &mut Option<(String, f64, f64)>, read: Option<(String, f64, f64)>| {
+    let note = |best: &mut Option<(String, f64, f64)>, read: Option<(String, f64, f64)>| {
         let (name, margin, logp) = match read {
             Some(v) => v,
             None => return,
