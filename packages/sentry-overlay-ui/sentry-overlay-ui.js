@@ -167,7 +167,12 @@
     const avatarStrip = (hasPlayerAv ? AVATAR_PX + AVATAR_GAP : 0) + (hasOrgAv ? AVATAR_PX + AVATAR_GAP : 0);
     const nameWidth = nameWidthOf(tag.name, size) + avatarStrip;
     const nameHeight = Math.max(NAME_LINE_HEIGHT, Math.ceil(nameFontPxOf(size) * 1.25) + 6);
-    const blockLines = layout === "inline" && lines.length
+    // SENTRY-HUD-Source#49: the host may pass cfg.keepLineBreaks (the
+    // custom name-tag template is on). Template mode keeps the user's
+    // line breaks as separate lines even in inline layout; standard mode
+    // (no flag) keeps the today's " · " join unchanged.
+    const keepLineBreaks = opts.keepLineBreaks === true;
+    const blockLines = !keepLineBreaks && layout === "inline" && lines.length
       ? [{ text: lines.map((l) => l.text).join(" · "), tone: lines[0].tone }]
       : lines;
     const blockLineWidth = blockLineWidthOf(blockLines, size);

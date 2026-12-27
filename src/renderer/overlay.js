@@ -65,7 +65,7 @@
 
   let tags = [];
   // HUD-3 placement options; defaults match the settings model.
-  let widgetCfg = { enabled: true, layout: "stacked", anchor: "right", gapPx: 4 };
+  let widgetCfg = { enabled: true, layout: "stacked", anchor: "right", gapPx: 4, useCustomNameTagTemplate: false };
   // HUD-4 correction: the arranged widget positions ({ id -> {x, y} })
   // from the main process; applied to every render through the module's
   // overrides so moved widgets keep their place.
@@ -302,6 +302,9 @@
       layout: widgetCfg.layout,
       anchor: widgetCfg.anchor,
       gapPx: widgetCfg.gapPx,
+      // Issue #49: template mode keeps the user's line breaks in inline
+      // layout too (no " · " join). Standard mode keeps joining.
+      keepLineBreaks: widgetCfg.useCustomNameTagTemplate === true,
       overrides: positions,
       onTag: bindDraggable,
       // HUD-4 correction 3: the module applies every placed box through the
@@ -804,6 +807,11 @@
       layout: s.layout === "inline" ? "inline" : "stacked",
       anchor: typeof s.anchor === "string" ? s.anchor : "right",
       gapPx: Number.isFinite(Number(s.gapPx)) ? Number(s.gapPx) : 4,
+      // Issue #49: with the custom template on, the main process sends
+      // lines[] already split at the user's line breaks; inline layout
+      // must keep them as separate lines instead of joining with " · "
+      // (the user asked for line breaks). Standard mode keeps joining.
+      useCustomNameTagTemplate: s.useCustomNameTagTemplate === true,
     };
     positions = normalizePositionsBook(s.positions);
     repaint();

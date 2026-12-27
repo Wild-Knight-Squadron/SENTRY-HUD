@@ -16,7 +16,13 @@
  *     anchor: "right",
  *     gapPx: 4,
  *     showPlayerAvatar: false,
- *     showMainOrgAvatar: false
+ *     showMainOrgAvatar: false,
+ *     // v0.1.6 issue #49: advanced custom name-tag template. When the flag
+ *     // is on and the template is non-blank, name-tag lines come from the
+ *     // template instead of the field picker (both persist; garbage falls
+ *     // back to false / "").
+ *     useCustomNameTagTemplate: false,
+ *     customNameTagTemplate: ""
  *   }
  * }
  */
@@ -33,6 +39,27 @@ const DEFAULT_LAYOUT = "stacked";
 const DEFAULT_GAP_PX = 4;
 const GAP_MIN = 0;
 const GAP_MAX = 24;
+
+// Issue #49: the custom template is user free text. Cap the stored length
+// and drop control characters other than \n and \t; keep the user's text
+// otherwise exactly as typed (leading/trailing spaces, blank lines).
+const TEMPLATE_MAX = 2000;
+
+function normalizeTemplate(raw) {
+  if (typeof raw !== "string") return "";
+  // Normalize line endings, then drop control characters other than \n and
+  // \t (C0 controls below space, DEL, and the C1 range). The user's text is
+  // otherwise kept exactly as typed, including spaces and blank lines.
+  let s = raw.replace(/\r\n?/g, "\n");
+  let out = "";
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    if (ch === "\n" || ch === "\t") { out += ch; continue; }
+    if (c < 0x20 || c === 0x7f || (c >= 0x80 && c <= 0x9f)) continue;
+    out += ch;
+  }
+  return out.slice(0, TEMPLATE_MAX);
+}
 
 // Group labels for the picker UI (issue #26). Order matches the catalog.
 const GROUP_LABELS = Object.freeze({
@@ -124,6 +151,10 @@ function normalizeContactsWidgets(raw) {
     gapPx: gap,
     showPlayerAvatar: src.showPlayerAvatar === true,
     showMainOrgAvatar: src.showMainOrgAvatar === true,
+    // Issue #49: the advanced custom name-tag template (default off; only
+    // a literal true turns it on, garbage -> false / "").
+    useCustomNameTagTemplate: src.useCustomNameTagTemplate === true,
+    customNameTagTemplate: normalizeTemplate(src.customNameTagTemplate),
   };
 }
 
@@ -149,12 +180,14 @@ module.exports = {
   DEFAULT_GAP_PX,
   GAP_MIN,
   GAP_MAX,
+  TEMPLATE_MAX,
   GROUP_LABELS,
   FIELD_FIELDS,
   FIELD_IDS,
   DEFAULT_FIELDS,
   IMAGE_KEYS,
   normalizeFields,
+  normalizeTemplate,
   normalizeContactsWidgets,
   fromSettings,
   selectionIds,

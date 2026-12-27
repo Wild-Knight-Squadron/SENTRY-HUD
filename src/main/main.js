@@ -932,6 +932,11 @@ function widgetSettingsPayload() {
     gapPx: widgetSettings.gapPx,
     showPlayerAvatar: widgetSettings.showPlayerAvatar === true,
     showMainOrgAvatar: widgetSettings.showMainOrgAvatar === true,
+    // v0.1.6 (issue #49): the advanced custom name-tag template. Both keys
+    // ride with the settings so the overlay renderer can keep the template
+    // lines as separate lines in inline layout, and the picker can load them.
+    useCustomNameTagTemplate: widgetSettings.useCustomNameTagTemplate === true,
+    customNameTagTemplate: String(widgetSettings.customNameTagTemplate || ""),
     // HUD-4 correction: the arranged positions ride with the settings so
     // the overlay renderer can re-apply them on every repaint.
     positions: { ...widgetPositionBook },
@@ -1250,7 +1255,7 @@ async function enrichTagsForOverlay(tags) {
     if (res.state === "ready") {
       tag.display = citizenFieldsDisplayName(res.record, tag.display);
       tag.repHandle = String((res.record && res.record.profile && res.record.profile.handle) || tag.display);
-      tag.lines = citizenInfoLines(res.record, widgetSettings.fields);
+      tag.lines = citizenInfoLines(res.record, widgetSettings.fields, null, null);
       tag.state = "ready";
       records.set(tag.id, res.record);
     } else if (res.state === "looking") {
@@ -1268,9 +1273,13 @@ async function enrichTagsForOverlay(tags) {
   }
   // HUD-6: attach the public reputation view when the user picked the
   // reputation/tags fields OR when any saved filter list uses reputation.
+  // v0.1.6 (issue #49): a custom template whose placeholders use reputation
+  // or intel keys counts the same way (no extra requests when the template
+  // is off or uses none of them).
   const wantRep = widgetSettings.fields.indexOf("reputation") !== -1
     || widgetSettings.fields.indexOf("tags") !== -1
-    || listsNeedReputation(listsBook.lists);
+    || listsNeedReputation(listsBook.lists)
+    || customTemplateRepNeeded();
   if (wantRep) {
     const repTargets = out
       .filter((t) => Boolean(t.repHandle))
@@ -1322,6 +1331,10 @@ async function enrichTagsForOverlay(tags) {
 
 // Collect every selected/needed catalog key from the widget fields, the
 // saved list row fields and the saved filter rules. Pure: no fetches.
+// v0.1.6 (issue #49): when the advanced custom name-tag template is on,
+// the catalog keys its placeholders reference are collected too, so
+// hydration fetches what the template uses even when the standard picker
+// does not pick it. The template off adds nothing extra.
 function selectedFieldKeys() {
   const ids = contactsSettings.selectionIds(widgetSettings);
   for (const list of Array.isArray(listsBook.lists) ? listsBook.lists : []) {
@@ -1356,6 +1369,16 @@ function selectedFieldKeys() {
   }
   if (observedTableSettings.playerAvatar === true) ids.push("player.avatar");
   if (observedTableSettings.mainOrgAvatar === true) ids.push("mainOrg.avatar");
+  // Issue #49: template-referenced catalog keys (canonical keys; image
+  // keys only flip the avatar toggle when the matching checkbox is on).
+  if (widgetSettings.useCustomNameTagTemplate === true) {
+    const tmplKeys = citizenTemplateFieldKeys(String(widgetSettings.customNameTagTemplate || ""));
+    for (const k of tmplKeys) {
+      if (k === "player.avatar" && widgetSettings.showPlayerAvatar !== true) continue;
+      if (k === "mainOrg.avatar" && widgetSettings.showMainOrgAvatar !== true) continue;
+      ids.push(k);
+    }
+  }
   return ids;
 }
 
@@ -1579,6 +1602,8 @@ async function hydrateOverlayTags(tags, records, rowsById) {
         }
         // Issue #26: rebuild info lines from the hydrated catalog map so
         // any picked field (Main org vs Affiliate, rep, intel, ...) shows.
+        // Issue #49: with the custom template on and non-blank, the lines
+        // come from the template instead (same hydrated map).
         tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, tag.repView || null, fields);
         // Avatar toggles: only data: URIs (or empty). Missing avatar -> omit.
         if (widgetSettings.showPlayerAvatar === true) {
@@ -1611,12 +1636,42 @@ function citizenFieldsDisplayName(record, fallback) {
 
 function citizenInfoLines(record, fields, repView, fieldsMap) {
   const mod = require("../renderer/citizen-fields.js");
+  // Issue #49: the advanced custom name-tag template replaces the field
+  // picker lines when it is on and non-blank. The hydrated map wins; the
+  // record + repView partial map fills the pre-hydration path.
+  if (widgetSettings.useCustomNameTagTemplate === true
+    && String(widgetSettings.customNameTagTemplate || "").trim()) {
+    return mod.renderNameTagTemplate(widgetSettings.customNameTagTemplate, {
+      record: record || null,
+      repView: repView || null,
+      fieldsMap: fieldsMap && typeof fieldsMap === "object" ? fieldsMap : null,
+    });
+  }
   return mod.infoLines({
     record,
     fields: Array.isArray(fields) ? fields : [],
     repView: repView || null,
     fieldsMap: fieldsMap && typeof fieldsMap === "object" ? fieldsMap : null,
   });
+}
+
+// Issue #49 helper (issue #48-style thin wrapper around the renderer
+// module so main.js stays a single require site). Never throws.
+function citizenTemplateFieldKeys(template) {
+  try {
+    const mod = require("../renderer/citizen-fields.js");
+    return Array.isArray(mod.templateFieldKeys) ? mod.templateFieldKeys(template) : [];
+  } catch { return []; }
+}
+
+// True when the custom template is on and its placeholders need the
+// reputation or private-intel fetches (the wantRep decision counts it).
+function customTemplateRepNeeded() {
+  if (widgetSettings.useCustomNameTagTemplate !== true) return false;
+  try {
+    const mod = require("../renderer/citizen-fields.js");
+    return mod.templateNeedsReputation(String(widgetSettings.customNameTagTemplate || "")) === true;
+  } catch { return false; }
 }
 
 // --- HUD-2: reader on/off + capture rounds (ticket 1413) ---
@@ -2417,6 +2472,9 @@ ipcMain.handle("contacts-widgets:set", (_e, patch) => {
   if (p.gapPx !== undefined) next.gapPx = p.gapPx;
   if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
   if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
+  // Issue #49: the advanced custom name-tag template keys.
+  if (typeof p.useCustomNameTagTemplate === "boolean") next.useCustomNameTagTemplate = p.useCustomNameTagTemplate;
+  if (typeof p.customNameTagTemplate === "string") next.customNameTagTemplate = p.customNameTagTemplate;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   if (settingsStore) {
     try { settingsStore.patch({ [contactsSettings.SETTINGS_KEY]: widgetSettings }); } catch { /* live change still applies */ }
@@ -2447,6 +2505,9 @@ ipcMain.handle("widget-settings:set", (_e, patch) => {
   if (p.gapPx !== undefined) next.gapPx = p.gapPx;
   if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
   if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
+  // Issue #49: the advanced custom name-tag template keys.
+  if (typeof p.useCustomNameTagTemplate === "boolean") next.useCustomNameTagTemplate = p.useCustomNameTagTemplate;
+  if (typeof p.customNameTagTemplate === "string") next.customNameTagTemplate = p.customNameTagTemplate;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   // Persist (a failed write never blocks the live change).
   if (settingsStore) {
@@ -3759,6 +3820,8 @@ module.exports = {
     citizenFieldsDisplayName,
     citizenInfoLines,
     widgetSettingsPayload,
+    citizenTemplateFieldKeys,
+    customTemplateRepNeeded,
     widgetPositionsPayload,
     getWidgetSettings: () => widgetSettings,
     getWidgetPositionBook: () => widgetPositionBook,

@@ -450,3 +450,36 @@ select {
   vertical-align: middle;
   margin-right: 3px;
 }
+
+/* v0.1.6 (issue #49): advanced custom name-tag template controls in the
+   Name Tags tab. The preview is a <pre> with textContent-only lines. */
+.cw-template-row {
+  display: block;
+}
+#cw-template-text {
+  width: 100%;
+  max-width: 420px;
+  box-sizing: border-box;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  resize: vertical;
+}
+.cw-template-preview {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.25);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  min-height: 1.4em;
+}
+.cw-template-preview-line {
+  min-height: 1.4em;
+}
+#cw-template-error {
+  margin: 4px 0;
+}
