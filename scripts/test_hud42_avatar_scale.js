@@ -300,9 +300,12 @@ function demoTag(avatars) {
   assert.ok(/id="cw-avatar-scale"[^>]*min="25"[^>]*max="200"/.test(settingsHtml), "slider bound 25-200");
   assert.ok(/id="cw-avatar-scale-reset"/.test(settingsHtml), "reset control present");
   assert.ok(/id="cw-avatar-demo-stage"/.test(settingsHtml), "demo stage present");
-  assert.ok(/<script src="\.\.\/packages\/sentry-overlay-ui\/sentry-overlay-ui\.js">/.test(settingsHtml),
+  // The package sits two levels up from src/renderer/ (the same path
+  // overlay.html uses); ../packages would resolve to the nonexistent
+  // src/packages/ and the demo would draw nothing.
+  assert.ok(/<script src="\.\.\/\.\.\/packages\/sentry-overlay-ui\/sentry-overlay-ui\.js">/.test(settingsHtml),
     "settings loads the SAME overlay module for the demo (script-src 'self')");
-  assert.ok(/<link rel="stylesheet" href="\.\.\/packages\/sentry-overlay-ui\/sentry-overlay-ui\.css">/.test(settingsHtml),
+  assert.ok(/<link rel="stylesheet" href="\.\.\/\.\.\/packages\/sentry-overlay-ui\/sentry-overlay-ui\.css">/.test(settingsHtml),
     "settings loads the SAME overlay stylesheet for the demo");
 
   const picker = read("src/renderer/contacts-widget-picker.js");

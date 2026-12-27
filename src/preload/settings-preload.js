@@ -35,6 +35,21 @@ contextBridge.exposeInMainWorld("sentryHudSettings", {
   getFieldCatalog: () => ipcRenderer.invoke("widget-field-catalog"),
 });
 
+// Issue #43: the overlay layout block (name-tag offset/scale + list widget
+// sizes) edited in the control window's Overlay Layout editor.
+contextBridge.exposeInMainWorld("sentryHudOverlayLayout", {
+  get: () => ipcRenderer.invoke("overlay-layout:get"),
+  set: (patch) => ipcRenderer.invoke("overlay-layout:set", patch),
+  reset: () => ipcRenderer.invoke("overlay-layout:reset"),
+  moveWidget: (entry) => ipcRenderer.invoke("hud:widget-move", entry),
+  // Issue #43: the editor also reads the widget settings (name-tag layout,
+  // anchor, gap, avatar toggles) and the arranged positions book so the
+  // live demonstration matches the real overlay exactly.
+  widgetSettings: () => ipcRenderer.invoke("widget-settings:get"),
+  lists: () => ipcRenderer.invoke("contact-lists:get"),
+  positions: () => ipcRenderer.invoke("widget-positions:get"),
+});
+
 contextBridge.exposeInMainWorld("sentryHudLists", {
   get: () => ipcRenderer.invoke("contact-lists:get"),
   book: () => ipcRenderer.invoke("contact-lists:book"),

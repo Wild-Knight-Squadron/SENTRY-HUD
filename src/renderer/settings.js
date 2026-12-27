@@ -497,7 +497,45 @@
     wireObserved();
     wireUpdates();
     wireAccount();
+    initOverlayLayoutEditor();
     return true;
+  }
+
+  // Issue #43: the Overlay Layout editor (compositor-style live demo).
+  // The editor module is loaded before settings.js; when the bridge or the
+  // module is missing (older preload) the tab simply stays inert.
+  let overlayLayoutEditor = null;
+  function initOverlayLayoutEditor() {
+    if (overlayLayoutEditor) return;
+    const editor = window.SentryHudOverlayEditor;
+    const bridge = window.sentryHudOverlayLayout;
+    if (!editor || typeof editor.createEditor !== "function" || !bridge) return;
+    const canvas = document.getElementById("ole-canvas");
+    const stage = document.getElementById("ole-stage");
+    if (!canvas || !stage) return;
+    overlayLayoutEditor = editor.createEditor({
+      document: document,
+      bridge: bridge,
+      canvas: canvas,
+      stage: stage,
+      status: document.getElementById("ole-status"),
+      error: document.getElementById("ole-error"),
+      snap: document.getElementById("ole-snap"),
+      reset: document.getElementById("ole-reset"),
+    });
+    overlayLayoutEditor.bind();
+    overlayLayoutEditor.refresh();
+    // The demo follows the panel width (the canvas keeps the 16:9 aspect
+    // ratio); re-measure on resize so the placed boxes stay inside.
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("resize", () => {
+        if (!overlayLayoutEditor) return;
+        const panel = canvas.parentElement;
+        const w = panel && typeof panel.clientWidth === "number" ? panel.clientWidth : 0;
+        const h = panel && typeof panel.clientHeight === "number" ? panel.clientHeight : 0;
+        if (w > 0) overlayLayoutEditor.resize(w, h > 0 ? h : Math.round(w / 1.7778));
+      });
+    }
   }
 
   let accountWired = false;

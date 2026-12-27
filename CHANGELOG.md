@@ -89,6 +89,17 @@ the version numbers follow the SENTRY Overlay release line.
 
 ### Added
 
+- **Overlay layout editor (issue #43).** The Settings window gains an
+  Overlay Layout tab: a live, scaled-down demonstration of the in-game
+  name-reader overlay drawn with the real overlay modules and the current
+  settings (sample players only - no real handles, no network). Drag a
+  name tag to shift every detected tag by that offset, drag a filter-list
+  widget to move it, and drag any item's edges or corners to resize it
+  (name tags scale, list widgets scale their content). Grid snapping,
+  alignment guides, arrow-key nudges and a Reset layout button are built
+  in. Every change applies to the real overlay immediately and persists
+  across restarts.
+
 - **Avatar size option with live demo (issue #42).** The Name Tags tab
   gains an Avatar size slider (25-200%, step 5; 100% = 42 px, about
   11-84 px) with a percent + pixel readout and a reset-to-100% button.

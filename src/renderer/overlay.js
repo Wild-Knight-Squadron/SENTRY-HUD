@@ -86,6 +86,13 @@
   // from the main process; applied to every render through the module's
   // overrides so moved widgets keep their place.
   let positions = {};
+  // Issue #43 (compositor-style layout editor): the overlay layout block
+  // from the main process. tagOffset shifts every detected tag (fractions
+  // of the overlay size), tagScalePct scales the tag font/plate/avatar
+  // together, and the lists sizes scale the list widgets on the real
+  // overlay. Defaults match the persisted model (no shift, 100%, no
+  // resize); junk falls back to them everywhere.
+  let layout = { tagOffset: { dx: 0, dy: 0 }, tagScalePct: 100, lists: {} };
   // HUD-4: the mode the main process last sent ("play" | "interact").
   let mode = "play";
 
@@ -323,6 +330,12 @@
       avatarPx: avatarPxFor(widgetCfg.avatarScalePct),
       overrides: positions,
       onTag: bindDraggable,
+      // Issue #43: the tag offset/scale ride with the render config. The
+      // module applies the offset to every normalized tag before placement
+      // and the scale through the tag layer's CSS transform (font, plate
+      // and avatar scale together; 100% -> no transform).
+      tagOffset: layout.tagOffset,
+      tagScalePct: layout.tagScalePct,
       // HUD-4 correction 3: the module applies every placed box through the
       // CSSOM after insertion (placeTagNode); style-src 'self' on this page
       // refuses inline style attributes, so the default (no applier) is
@@ -827,9 +840,71 @@
       avatarScalePct: normalizeAvatarScalePct(s.avatarScalePct),
     };
     positions = normalizePositionsBook(s.positions);
+    // Issue #43: the overlay layout block rides with the widget settings
+    // payload (the main process pushes it on every editor change). Junk
+    // falls back to the defaults (no offset, 100%, no list resize).
+    layout = normalizeLayoutBlock(s.overlayLayout);
+    applyListSizes();
     // The repaint below applies the new avatar size immediately (the
-    // live-update rule: a scale change re-renders the tags at once).
+    // live-update rule: a scale change re-renders the tags at once), and
+    // also the new layout block (offset/scale/list sizes) on the same pass.
     repaint();
+  }
+
+  // Issue #43: normalize the overlay layout block from the payload. Junk
+  // fields fall back to the model defaults; never throws.
+  function normalizeLayoutBlock(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const off = src.tagOffset && typeof src.tagOffset === "object" ? src.tagOffset : {};
+    const dx = Number(off.dx);
+    const dy = Number(off.dy);
+    const scale = Number(src.tagScalePct);
+    const listsSrc = src.lists && typeof src.lists === "object" ? src.lists : {};
+    const lists = {};
+    for (const key of Object.keys(listsSrc)) {
+      const entry = listsSrc[key];
+      if (!entry || typeof entry !== "object") continue;
+      const w = Number(entry.wPct);
+      const h = Number(entry.hPct);
+      lists[key] = {
+        wPct: Number.isFinite(w) ? Math.min(300, Math.max(50, Math.round(w))) : 100,
+        hPct: Number.isFinite(h) ? Math.min(300, Math.max(50, Math.round(h))) : 100,
+      };
+    }
+    return {
+      tagOffset: {
+        dx: Number.isFinite(dx) ? Math.min(0.5, Math.max(-0.5, dx)) : 0,
+        dy: Number.isFinite(dy) ? Math.min(0.5, Math.max(-0.5, dy)) : 0,
+      },
+      tagScalePct: Number.isFinite(scale) ? Math.min(200, Math.max(50, Math.round(scale))) : 100,
+      lists,
+    };
+  }
+
+  // Issue #43: apply the persisted list widget sizes on the real overlay.
+  // Each sized list widget is scaled through the CSSOM on the card itself
+  // (CSP style-src 'self' refuses inline style attributes); the scale is
+  // relative to the widget's natural size (transform scale around the top
+  // left, so the stored position stays the widget's top-left).
+  function applyListSizes() {
+    if (!listsPanelEl) return;
+    const sizes = layout.lists || {};
+    const cards = typeof listsPanelEl.querySelectorAll === "function"
+      ? listsPanelEl.querySelectorAll("[data-list]")
+      : [];
+    for (let i = 0; i < cards.length; i += 1) {
+      const card = cards[i];
+      if (!card || !card.style) continue;
+      const id = card.getAttribute ? card.getAttribute("data-list") : null;
+      const size = id ? sizes[id] : null;
+      if (size && (size.wPct !== 100 || size.hPct !== 100)) {
+        card.style.transform = "scale(" + (size.wPct / 100) + ", " + (size.hPct / 100) + ")";
+        card.style.transformOrigin = "0 0";
+      } else if (card.style.transform !== undefined) {
+        card.style.transform = "";
+        card.style.transformOrigin = "";
+      }
+    }
   }
 
   // HUD-4 correction: keep only well-formed position entries ({ id ->

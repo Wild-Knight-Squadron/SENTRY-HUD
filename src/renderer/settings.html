@@ -7,10 +7,12 @@
         content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
   <title>SENTRY-HUD</title>
   <link rel="stylesheet" href="settings.css">
-  <!-- SENTRY-HUD-Source#42: the avatar-size live demo reuses the exact
+  <!-- Issues #42 + #43: the avatar-size demo (Name Tags tab) and the
+       Overlay Layout editor's live demonstration both reuse the exact
        overlay module and stylesheet the in-game overlay draws with, so
-       the demo matches the overlay pixel for pixel. -->
-  <link rel="stylesheet" href="../packages/sentry-overlay-ui/sentry-overlay-ui.css">
+       the demos match the overlay pixel for pixel. The path is relative
+       to this file (src/renderer/): the package sits two levels up. -->
+  <link rel="stylesheet" href="../../packages/sentry-overlay-ui/sentry-overlay-ui.css">
 </head>
 <body>
   <main class="panel">
@@ -29,6 +31,7 @@
       <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="overview">Overview</button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="observed">Observed Players <span id="observed-count-badge" class="tab-count">0</span></button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="tags">Name Tags</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="layout">Overlay Layout</button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="lists">Filter Lists</button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="account">Account</button>
     </nav>
@@ -155,6 +158,32 @@
       </section>
     </div>
 
+    <div class="tab-panel" data-tab-panel="layout" hidden>
+      <section class="card" id="overlay-layout-editor">
+        <div class="section-head">
+          <div>
+            <h2>Overlay Layout</h2>
+            <p class="tagline">Live demonstration of the overlay with your
+              current settings. Drag items to move them, drag the edges or
+              corners to resize them. Changes apply to the real overlay
+              immediately and persist.</p>
+          </div>
+          <div class="action-row">
+            <label class="inline-check">
+              <input type="checkbox" id="ole-snap" checked>
+              Snap to grid
+            </label>
+            <button type="button" id="ole-reset">Reset layout</button>
+          </div>
+        </div>
+        <div id="ole-canvas" class="ole-canvas" tabindex="0" aria-label="Overlay layout demonstration">
+          <div id="ole-stage" class="ole-stage"></div>
+        </div>
+        <p id="ole-status" class="status-line" role="status">Select an item to move or resize it. Arrow keys nudge by 1 px (Shift: 10 px); Escape clears the selection.</p>
+        <div id="ole-error" class="cw-error" hidden></div>
+      </section>
+    </div>
+
     <div class="tab-panel" data-tab-panel="lists" hidden>
       <section class="card" id="lists-editor">
         <h2>Filtered contact lists</h2>
@@ -207,10 +236,18 @@
        to DOMContentLoaded when they are still missing. -->
   <script src="../shared/field-catalog.js"></script>
   <script src="../shared/list-table.js"></script>
-  <!-- SENTRY-HUD-Source#42: the overlay drawing module (window.SentryOverlayUi),
-       loaded before settings.js / the picker so the avatar-size live demo
-       can render a sample tag with the same code path as the overlay. -->
-  <script src="../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
+  <!-- Issues #42 + #43: the overlay drawing module (window.SentryOverlayUi),
+       loaded before settings.js / the picker / the layout editor so the
+       avatar-size demo, the picker and the Overlay Layout editor can all
+       render with the same code path as the in-game overlay. The path is
+       relative to this file (src/renderer/): the package sits two levels
+       up (the same path overlay.html uses). -->
+  <script src="../../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
+  <!-- Issue #43: the pure overlay-layout model (shared with the main
+       process; UMD) must load BEFORE the editor that uses its geometry
+       helpers. -->
+  <script src="../main/overlay-layout.js"></script>
+  <script src="overlay-editor.js"></script>
   <script src="settings.js"></script>
   <script src="auth-state.js"></script>
   <script src="contacts-widget-picker.js"></script>
