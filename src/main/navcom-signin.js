@@ -101,9 +101,9 @@ function normalizeUserCode(value) {
 function parseDeviceStart(httpStatus, body) {
   const status = Number(httpStatus) || 0;
   const data = body && typeof body === "object" ? body : null;
-  if (status === 429) return { error: "rate_limited" };
-  if (status === 0 || status === 499 || (status >= 500 && status <= 599)) return { error: "transient" };
-  if (status !== 200 || !data) return { error: "failed" };
+  if (status === 429) return { error: "rate_limited", lastStatus: 429 };
+  if (status === 0 || status === 499 || (status >= 500 && status <= 599)) return { error: "transient", lastStatus: status };
+  if (status !== 200 || !data) return { error: "failed", lastStatus: status };
   const poll = String(data.poll || "");
   const userCode = normalizeUserCode(data.user_code);
   const verify = safeVerificationUrl(data.verification_uri);
@@ -159,6 +159,20 @@ function deviceStatusText(state) {
   }
 }
 
+/**
+ * Progress text for the "requesting sign-in code" phase (HUD-41). Shown
+ * in the Account tab while the /device/start retries run, so a 503
+ * ("Service busy"), a 429 or a network failure never looks like a dead
+ * button.
+ */
+function deviceStartProgressText(progress) {
+  const p = progress && typeof progress === "object" ? progress : {};
+  if (p.error === "rate_limited" || Number(p.lastStatus) === 429) return "Too many codes requested. Waiting a moment…";
+  if (Number(p.lastStatus) === 503) return "The server is busy (HTTP 503). Retrying…";
+  if (p.lastStatus !== undefined && Number(p.lastStatus) === 0) return "Can't reach the sign-in server. Retrying…";
+  return "Requesting sign-in code…";
+}
+
 async function readJson(res) {
   try {
     return res && typeof res.json === "function" ? await res.json() : null;
@@ -174,7 +188,7 @@ function isTransientStartError(err) {
 
 async function startDeviceLogin(apiBase, fetchImpl) {
   const base = normalizeApiBase(apiBase);
-  if (!base) return { error: "unavailable" };
+  if (!base) return { error: "unavailable", lastStatus: 0 };
   try {
     const res = await fetchImpl(deviceStartUrl(base), {
       method: "POST",
@@ -183,30 +197,47 @@ async function startDeviceLogin(apiBase, fetchImpl) {
     });
     return parseDeviceStart(res && res.status, await readJson(res));
   } catch {
-    return { error: "unavailable" };
+    return { error: "unavailable", lastStatus: 0 };
   }
 }
 
 /**
- * startDeviceLogin with quiet retries/backoff on transient errors. Gives up
+ * startDeviceLogin with retries/backoff on transient errors. Gives up
  * (returns the last error) only after maxAttempts or when stopped().
+ * HUD-41: opts.onProgress(progress) is invoked before every retry sleep
+ * and once for the final failure, with { attempt, maxAttempts, error,
+ * lastStatus, retrying } - the caller shows the user what is happening
+ * (busy server, unreachable, ...) instead of waiting in silence.
  */
 async function startDeviceLoginWithRetry(apiBase, fetchImpl, opts) {
   const o = opts && typeof opts === "object" ? opts : {};
   const max = Number(o.maxAttempts) || 6;
   const sleep = typeof o.sleep === "function" ? o.sleep : (ms) => new Promise((r) => setTimeout(r, ms));
   const stopped = typeof o.stopped === "function" ? o.stopped : () => false;
+  const onProgress = typeof o.onProgress === "function" ? o.onProgress : null;
+  const report = (attempt, retrying, lastErr) => {
+    if (!onProgress) return;
+    onProgress({
+      attempt,
+      maxAttempts: max,
+      error: lastErr && lastErr.error ? lastErr.error : "unavailable",
+      lastStatus: lastErr && Number(lastErr.lastStatus) || 0,
+      retrying: Boolean(retrying),
+    });
+  };
   let delay = Number(o.baseDelayMs) || 1000;
-  let last = { error: "unavailable" };
+  let last = { error: "unavailable", lastStatus: 0 };
   for (let i = 0; i < max; i += 1) {
     if (stopped()) return { error: "cancelled" };
     last = await startDeviceLogin(apiBase, fetchImpl);
     if (!last || !last.error || !isTransientStartError(last.error)) return last;
     if (i + 1 < max) {
+      report(i + 1, true, last);
       await sleep(delay);
       delay = Math.min(15000, delay * 2);
     }
   }
+  report(max, false, last);
   return last;
 }
 
@@ -353,18 +384,143 @@ function pickupFromDoneUrl(value) {
   }
 }
 
+/**
+ * HUD-41: clean the AppImage environment for a child process. Inside a
+ * Linux AppImage, APPIMAGE/APPDIR/ARGV0/OWD point into the extracted
+ * image (a /tmp/.mount_... directory) and the AppImage-injected
+ * LD_LIBRARY_PATH entries break host browsers started through xdg-open.
+ * Returns a NEW env object with those stripped (the caller's env is
+ * never mutated); outside an AppImage this is a plain copy.
+ */
+function sanitizeAppImageEnv(env) {
+  const src = env && typeof env === "object" ? env : {};
+  const out = {};
+  for (const [k, v] of Object.entries(src)) out[k] = v;
+  if (!out.APPIMAGE && !out.APPDIR) return out;
+  const appdir = String(out.APPDIR || "");
+  const appimage = String(out.APPIMAGE || "");
+  delete out.APPIMAGE;
+  delete out.APPDIR;
+  delete out.ARGV0;
+  delete out.OWD;
+  if (typeof out.LD_LIBRARY_PATH === "string" && out.LD_LIBRARY_PATH.length > 0) {
+    const kept = out.LD_LIBRARY_PATH.split(":")
+      .map((e) => e.trim())
+      .filter((e) => {
+        if (!e) return false;
+        if (e.includes(".mount_")) return false;
+        if (e.includes("AppRun")) return false;
+        if (appdir && (e === appdir || e.startsWith(appdir + "/"))) return false;
+        if (appimage && e.includes(appimage)) return false;
+        return true;
+      });
+    if (kept.length === 0) delete out.LD_LIBRARY_PATH;
+    else out.LD_LIBRARY_PATH = kept.join(":");
+  }
+  return out;
+}
+
+// Ordered Linux browser launchers (each gets the sanitized env).
+const BROWSER_CMD_CHAIN = [
+  ["xdg-open"],
+  ["gio", "open"],
+];
+
+/**
+ * HUD-41: spawn one launcher for the URL. Resolves true when the process
+ * exits 0 (a handler opened the URL), false on a spawn error, a non-zero
+ * exit or a timeout. Never throws.
+ */
+function spawnBrowserAttempt(cmdArgs, url, ctx) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    if (typeof ctx.spawnBrowser !== "function") { finish(false); return; }
+    let child = null;
+    try {
+      child = ctx.spawnBrowser(cmdArgs[0], cmdArgs.slice(1).concat(url), {
+        env: ctx.env,
+        stdio: "ignore",
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+    const timeoutMs = Number(ctx.spawnTimeoutMs) > 0 ? Number(ctx.spawnTimeoutMs) : 5000;
+    let timer = null;
+    if (typeof setTimeout === "function") timer = setTimeout(() => finish(false), timeoutMs);
+    if (child && typeof child.once === "function") {
+      child.once("error", () => { if (timer) clearTimeout(timer); finish(false); });
+      child.once("exit", (code) => { if (timer) clearTimeout(timer); finish(code === 0); });
+    } else {
+      if (timer) clearTimeout(timer);
+      finish(false);
+    }
+  });
+}
+
+/**
+ * HUD-41: launch a URL in the system browser. On a Linux AppImage,
+ * xdg-open and then gio are spawned with a sanitized environment
+ * (sanitizeAppImageEnv); everywhere else the injected
+ * shellOpenExternal (Electron's opener) is used. The URL must be a safe
+ * verification address. Returns { ok, via } where via is "xdg-open",
+ * "gio" or "shell" ("all" when every AppImage launcher failed and no
+ * opener was left, "" when nothing could be done). Never throws.
+ */
+async function launchBrowserUrl(url, ctx) {
+  const c = ctx && typeof ctx === "object" ? ctx : {};
+  const safe = safeVerificationUrl(url);
+  if (!safe) return { ok: false, via: "" };
+  const inAppImage = Boolean(c.env && (c.env.APPIMAGE || c.env.APPDIR));
+  if (c.platform === "linux" && inAppImage) {
+    const env = sanitizeAppImageEnv(c.env);
+    for (const cmd of BROWSER_CMD_CHAIN) {
+      const ok = await spawnBrowserAttempt(cmd, safe, {
+        env,
+        spawnBrowser: c.spawnBrowser,
+        spawnTimeoutMs: c.spawnTimeoutMs,
+      });
+      if (ok) return { ok: true, via: cmd[0] };
+    }
+    if (typeof c.shellOpenExternal === "function") {
+      try {
+        await c.shellOpenExternal(safe);
+        return { ok: true, via: "shell" };
+      } catch { /* last resort failed too */ }
+    }
+    return { ok: false, via: "all" };
+  }
+  if (typeof c.shellOpenExternal === "function") {
+    try {
+      await c.shellOpenExternal(safe);
+      return { ok: true, via: "shell" };
+    } catch {
+      return { ok: false, via: "shell" };
+    }
+  }
+  return { ok: false, via: "" };
+}
+
 module.exports = {
   API_BASE_ALLOWLIST,
+  BROWSER_CMD_CHAIN,
   DEVICE_MAX_INTERVAL_S,
   DEVICE_MIN_INTERVAL_S,
   checkApiKey,
   classifyDevicePoll,
   createDevicePoller,
   devicePollUrl,
+  deviceStartProgressText,
   deviceStartUrl,
   deviceStatusText,
   displayUrl,
   isTransientStartError,
+  launchBrowserUrl,
   normalizeApiBase,
   normalizeUserCode,
   parseDeviceStart,
@@ -373,6 +529,8 @@ module.exports = {
   meUrl,
   redeemPickup,
   safeVerificationUrl,
+  sanitizeAppImageEnv,
+  spawnBrowserAttempt,
   startDeviceLogin,
   startDeviceLoginWithRetry,
 };

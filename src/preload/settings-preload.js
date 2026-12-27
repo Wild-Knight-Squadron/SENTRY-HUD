@@ -65,6 +65,8 @@ contextBridge.exposeInMainWorld("sentryHudAccount", {
   signInApiKey: (key) => ipcRenderer.invoke("account:signin-api-key", String(key == null ? "" : key)),
   signOut: () => ipcRenderer.invoke("account:signout"),
   cancelSignIn: () => ipcRenderer.invoke("account:cancel-signin"),
+  openVerification: () => ipcRenderer.invoke("account:open-verification"),
+  copyText: (text) => ipcRenderer.invoke("account:copy-text", String(text == null ? "" : text)),
   onAccount: (callback) => {
     if (typeof callback !== "function") return;
     ipcRenderer.on("hud:account", (_event, payload) => callback(payload));

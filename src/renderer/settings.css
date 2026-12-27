@@ -285,6 +285,23 @@ select {
 .cw-row.action-row {
   display: flex;
 }
+/* HUD-41: the device-code rows (label + value + button) stay on one
+   line; the buttons sit at the right edge. */
+#account-device,
+#account-device-url {
+  align-items: center;
+  gap: 10px;
+}
+#account-device button,
+#account-device-url button {
+  margin-left: auto;
+}
+/* HUD-41: the HTML hidden attribute must win over the display rules
+   above, or the empty Code / Verify at rows stay visible while signed
+   out (the UA [hidden] rule is weaker than author display rules). */
+[hidden] {
+  display: none !important;
+}
 .cw-row label {
   margin-right: 14px;
 }
