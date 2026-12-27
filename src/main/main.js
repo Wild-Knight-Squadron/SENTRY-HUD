@@ -79,6 +79,8 @@ const listTable = require("../shared/list-table.js");
 const fieldHydration = require("./field-hydration");
 const avatarCacheModule = require("./avatar-cache");
 const intelClientModule = require("./intel-client");
+// Issue #51 (part 1 of #46): the shared 1-hour SENTRY-API record cache.
+const recordCacheModule = require("./record-cache");
 // v0.1.6 (issue #29): the in-overlay SENTRY profile viewer. profile-viewer
 // is the pure shared module (click-vs-drag, history, shaping); profile-loader
 // loads one full citizen/org profile through the paced, cached clients.
@@ -884,6 +886,62 @@ let widgetPositionBook = {};
 let overlayLayoutBook = overlayLayout.defaults();
 const lookupClients = new Map(); // lookup client per reader session (reset on reader off)
 
+// Issue #51 (part 1 of #46): the shared 1-hour record cache singleton. ONE
+// cache serves every SENTRY-API client (wired in part 2); public records
+// and per-account private intel records persist under the userData path so
+// they survive restarts within the hour. Created lazily so unit-test vm
+// slices of the account block do not need Electron; load() drops expired
+// and malformed entries and a corrupt file starts empty (never blocks the
+// startup). The credential is NEVER part of a key and never written.
+let recordCacheInstance = null;
+function recordCache() {
+  if (!recordCacheInstance) {
+    const userDataPath = (app && typeof app.getPath === "function") ? app.getPath("userData") : "";
+    recordCacheInstance = recordCacheModule.createRecordCache({
+      persistPath: userDataPath ? path.join(userDataPath, recordCacheModule.CACHE_FILE_NAME) : "",
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+    });
+    recordCacheInstance.load();
+  }
+  return recordCacheInstance;
+}
+
+// Test seam (issue #51): swap the shared record cache instance (e.g. an
+// in-memory fake with a real persistPath) and return the previous one.
+function setRecordCacheForTests(cache) {
+  const prev = recordCacheInstance;
+  recordCacheInstance = cache || null;
+  return prev;
+}
+
+// Issue #51: the signed-in account's auth partition for the shared record
+// cache ("account:<handle>+<method>"), or null when signed out. Derived
+// from the account payload only (method + display handle): the credential
+// is NEVER part of a partition, key or persisted value.
+function intelAccountPartition() {
+  const acc = authAccountPayload();
+  if (!acc || !acc.signedIn) return null;
+  return recordCacheModule.partitionForAccount(acc);
+}
+
+// Issue #51: on sign-in, sign-out or an account/API-key change, drop the
+// private (intel) cache entries of the PREVIOUS account partition from
+// memory and disk. Public records stay cached across auth changes. Never
+// touches the credential. typeof-guarded so unit-test vm slices of the
+// account block run without the cache wired.
+function onAuthChanged(previousPartition) {
+  try {
+    if (previousPartition && typeof recordCache === "function") {
+      const cache = recordCache(); // lazy: creates + loads under userData
+      if (cache && typeof cache.clearAccount === "function"
+        && recordCacheModule.isPrivatePartition(previousPartition)) {
+        cache.clearAccount(previousPartition);
+      }
+    }
+  } catch { /* a cache failure never blocks the auth change */ }
+}
+
 // HUD-3: load the persisted contacts widget settings at startup (a missing
 // or garbage file falls back to defaults; never crashes the app).
 function initSettingsStore() {
@@ -945,6 +1003,11 @@ function widgetSettingsPayload() {
     // Issue #48: one global flag for the field-name prefixes on the
     // name-tag lines; the overlay repushes enriched tags on change.
     showNameTagFieldLabels: widgetSettings.showNameTagFieldLabels === true,
+    // v0.1.6 (issue #49): the advanced custom name-tag template. Both keys
+    // ride with the settings so the overlay renderer can keep the template
+    // lines as separate lines in inline layout, and the picker can load them.
+    useCustomNameTagTemplate: widgetSettings.useCustomNameTagTemplate === true,
+    customNameTagTemplate: String(widgetSettings.customNameTagTemplate || ""),
     // HUD-4 correction: the arranged positions ride with the settings so
     // the overlay renderer can re-apply them on every repaint.
     positions: { ...widgetPositionBook },
@@ -1272,12 +1335,22 @@ async function refreshContactLists() {
 // their position and get a "Looking up..." line (placeholder state) or
 // nothing extra (not_found / error keep the raw detected name).
 async function enrichTagsForOverlay(tags) {
-  const base = (Array.isArray(tags) ? tags : []).map((t) => ({
-    id: t.id, display: t.display, x: t.x, y: t.y, state: "ready", lines: [],
-    // HUD-6: the confirmed handle for the public reputation view (optional
-    // widget display). Set when the lookup resolved to a citizen record.
-    repHandle: "",
-  }));
+  const base = (Array.isArray(tags) ? tags : []).map((t) => {
+    const out = {
+      id: t.id, display: t.display, x: t.x, y: t.y, state: "ready", lines: [],
+      // HUD-6: the confirmed handle for the public reputation view (optional
+      // widget display). Set when the lookup resolved to a citizen record.
+      repHandle: "",
+    };
+    // SENTRY-HUD-Source#50: additive detected plate box size (0..1
+    // fractions) carried through enrichment so the overlay can keep tags
+    // off the in-game names (soft obstacle). Missing/junk -> absent.
+    const bw = Number(t.w);
+    const bh = Number(t.h);
+    if (Number.isFinite(bw) && bw > 0 && bw <= 1) out.w = bw;
+    if (Number.isFinite(bh) && bh > 0 && bh <= 1) out.h = bh;
+    return out;
+  });
   if (!widgetSettings.enabled) return base;
   const client = citizenLookupClient();
   const out = [];
@@ -1319,9 +1392,13 @@ async function enrichTagsForOverlay(tags) {
   }
   // HUD-6: attach the public reputation view when the user picked the
   // reputation/tags fields OR when any saved filter list uses reputation.
+  // v0.1.6 (issue #49): a custom template whose placeholders use reputation
+  // or intel keys counts the same way (no extra requests when the template
+  // is off or uses none of them).
   const wantRep = widgetSettings.fields.indexOf("reputation") !== -1
     || widgetSettings.fields.indexOf("tags") !== -1
-    || listsNeedReputation(listsBook.lists);
+    || listsNeedReputation(listsBook.lists)
+    || customTemplateRepNeeded();
   if (wantRep) {
     const repTargets = out
       .filter((t) => Boolean(t.repHandle))
@@ -1373,6 +1450,10 @@ async function enrichTagsForOverlay(tags) {
 
 // Collect every selected/needed catalog key from the widget fields, the
 // saved list row fields and the saved filter rules. Pure: no fetches.
+// v0.1.6 (issue #49): when the advanced custom name-tag template is on,
+// the catalog keys its placeholders reference are collected too, so
+// hydration fetches what the template uses even when the standard picker
+// does not pick it. The template off adds nothing extra.
 function selectedFieldKeys() {
   const ids = contactsSettings.selectionIds(widgetSettings);
   for (const list of Array.isArray(listsBook.lists) ? listsBook.lists : []) {
@@ -1410,6 +1491,16 @@ function selectedFieldKeys() {
   }
   if (observedTableSettings.playerAvatar === true) ids.push("player.avatar");
   if (observedTableSettings.mainOrgAvatar === true) ids.push("mainOrg.avatar");
+  // Issue #49: template-referenced catalog keys (canonical keys; image
+  // keys only flip the avatar toggle when the matching checkbox is on).
+  if (widgetSettings.useCustomNameTagTemplate === true) {
+    const tmplKeys = citizenTemplateFieldKeys(String(widgetSettings.customNameTagTemplate || ""));
+    for (const k of tmplKeys) {
+      if (k === "player.avatar" && widgetSettings.showPlayerAvatar !== true) continue;
+      if (k === "mainOrg.avatar" && widgetSettings.showMainOrgAvatar !== true) continue;
+      ids.push(k);
+    }
+  }
   return ids;
 }
 
@@ -1633,6 +1724,8 @@ async function hydrateOverlayTags(tags, records, rowsById) {
         }
         // Issue #26: rebuild info lines from the hydrated catalog map so
         // any picked field (Main org vs Affiliate, rep, intel, ...) shows.
+        // Issue #49: with the custom template on and non-blank, the lines
+        // come from the template instead (same hydrated map).
         tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, tag.repView || null, fields, widgetSettings.showNameTagFieldLabels === true);
         // Avatar toggles: only data: URIs (or empty). Missing avatar -> omit.
         if (widgetSettings.showPlayerAvatar === true) {
@@ -1665,6 +1758,17 @@ function citizenFieldsDisplayName(record, fallback) {
 
 function citizenInfoLines(record, fields, repView, fieldsMap, showFieldLabels) {
   const mod = require("../renderer/citizen-fields.js");
+  // Issue #49: the advanced custom name-tag template replaces the field
+  // picker lines when it is on and non-blank. The hydrated map wins; the
+  // record + repView partial map fills the pre-hydration path.
+  if (widgetSettings.useCustomNameTagTemplate === true
+    && String(widgetSettings.customNameTagTemplate || "").trim()) {
+    return mod.renderNameTagTemplate(widgetSettings.customNameTagTemplate, {
+      record: record || null,
+      repView: repView || null,
+      fieldsMap: fieldsMap && typeof fieldsMap === "object" ? fieldsMap : null,
+    });
+  }
   return mod.infoLines({
     record,
     fields: Array.isArray(fields) ? fields : [],
@@ -1673,6 +1777,25 @@ function citizenInfoLines(record, fields, repView, fieldsMap, showFieldLabels) {
     // Issue #48: off by default (bare values on the name tags).
     showFieldLabels: showFieldLabels === true,
   });
+}
+
+// Issue #49 helper (issue #48-style thin wrapper around the renderer
+// module so main.js stays a single require site). Never throws.
+function citizenTemplateFieldKeys(template) {
+  try {
+    const mod = require("../renderer/citizen-fields.js");
+    return Array.isArray(mod.templateFieldKeys) ? mod.templateFieldKeys(template) : [];
+  } catch { return []; }
+}
+
+// True when the custom template is on and its placeholders need the
+// reputation or private-intel fetches (the wantRep decision counts it).
+function customTemplateRepNeeded() {
+  if (widgetSettings.useCustomNameTagTemplate !== true) return false;
+  try {
+    const mod = require("../renderer/citizen-fields.js");
+    return mod.templateNeedsReputation(String(widgetSettings.customNameTagTemplate || "")) === true;
+  } catch { return false; }
 }
 
 // --- HUD-2: reader on/off + capture rounds (ticket 1413) ---
@@ -2482,6 +2605,9 @@ ipcMain.handle("contacts-widgets:set", (_e, patch) => {
   // clamps it to 25..200 (garbage falls back to 100).
   if (p.avatarScalePct !== undefined) next.avatarScalePct = p.avatarScalePct;
   if (typeof p.showNameTagFieldLabels === "boolean") next.showNameTagFieldLabels = p.showNameTagFieldLabels;
+  // Issue #49: the advanced custom name-tag template keys.
+  if (typeof p.useCustomNameTagTemplate === "boolean") next.useCustomNameTagTemplate = p.useCustomNameTagTemplate;
+  if (typeof p.customNameTagTemplate === "string") next.customNameTagTemplate = p.customNameTagTemplate;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   if (settingsStore) {
     try { settingsStore.patch({ [contactsSettings.SETTINGS_KEY]: widgetSettings }); } catch { /* live change still applies */ }
@@ -2516,6 +2642,9 @@ ipcMain.handle("widget-settings:set", (_e, patch) => {
   // normalizer; garbage falls back to 100).
   if (p.avatarScalePct !== undefined) next.avatarScalePct = p.avatarScalePct;
   if (typeof p.showNameTagFieldLabels === "boolean") next.showNameTagFieldLabels = p.showNameTagFieldLabels;
+  // Issue #49: the advanced custom name-tag template keys.
+  if (typeof p.useCustomNameTagTemplate === "boolean") next.useCustomNameTagTemplate = p.useCustomNameTagTemplate;
+  if (typeof p.customNameTagTemplate === "string") next.customNameTagTemplate = p.customNameTagTemplate;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   // Persist (a failed write never blocks the live change).
   if (settingsStore) {
@@ -2887,6 +3016,12 @@ function startNavcomSignIn() {
       },
     };
     broadcastAccount();
+    // Issue #51: capture the account partition the session is leaving (or
+    // null when signed out) BEFORE the sign-in mutates the state, so the
+    // previous account's private intel entries are the ones dropped.
+    // typeof-guarded: the unit-test vm slice of this block does not load
+    // the cache helpers.
+    const prevPartition = typeof intelAccountPartition === "function" ? intelAccountPartition() : null;
     (async () => {
       let started = await navcomSignin.startDeviceLoginWithRetry(ACCOUNT_API_BASE, fetch, {
         stopped: () => cancelled,
@@ -2941,6 +3076,11 @@ function startNavcomSignIn() {
       const res = authSessionCtl.signInNavcom(redeemed.token, redeemed.handle);
       persistAccount();
       broadcastAccount();
+      // Issue #51: a sign-in (or a switch from another account) changes the
+      // private partition: drop the previous partition's intel entries.
+      // typeof-guarded so unit-test vm slices of this block run without
+      // the cache helpers wired.
+      if (res.ok && typeof onAuthChanged === "function") onAuthChanged(prevPartition);
       finish({ ok: res.ok, error: res.ok ? "" : "missing token", account: authAccountPayload() });
     })().catch(() => {
       if (!settled) finish({ ok: false, error: "Sign-in could not be completed. Try again.", account: authAccountPayload() });
@@ -2955,6 +3095,8 @@ function startApiKeySignIn(key) {
   if (!authSession.isApiKeyShape(key)) {
     return Promise.resolve({ ok: false, error: "invalid key format", account: authAccountPayload() });
   }
+  // Issue #51: capture the partition being left before the key replaces it.
+  const prevPartition = typeof intelAccountPartition === "function" ? intelAccountPartition() : null;
   activeSignIn = { kind: "api-key", cancel: () => {} };
   return navcomSignin.checkApiKey(ACCOUNT_API_BASE, key, { fetchImpl: fetch })
     .then((result) => {
@@ -2966,6 +3108,10 @@ function startApiKeySignIn(key) {
       if (res.ok && result.handle) authSessionCtl.setHandle(result.handle);
       persistAccount();
       broadcastAccount();
+      // Issue #51: same rule as the NAVCOM path - a key change switches the
+      // private partition; the previous one's intel entries are dropped.
+      // typeof-guarded for the unit-test vm slice of this block.
+      if (res.ok && typeof onAuthChanged === "function") onAuthChanged(prevPartition);
       return { ok: res.ok, error: res.ok ? "" : (res.error || "key rejected"), account: authAccountPayload() };
     })
     .catch(() => {
@@ -2989,9 +3135,13 @@ ipcMain.handle("account:signout", () => {
   if (activeSignIn && typeof activeSignIn.cancel === "function") {
     try { activeSignIn.cancel(); } catch { /* never block the sign-out */ }
   }
+  // Issue #51: remember the previous account partition so its private intel
+  // cache entries are dropped from memory and disk (public records stay).
+  const prevPartition = intelAccountPartition();
   if (authSessionCtl) authSessionCtl.signOut();
   persistAccount();
   broadcastAccount();
+  onAuthChanged(prevPartition);
   pendingReportTarget = null;
   return { ok: true, account: authAccountPayload() };
 });
@@ -3987,6 +4137,8 @@ module.exports = {
     citizenFieldsDisplayName,
     citizenInfoLines,
     widgetSettingsPayload,
+    citizenTemplateFieldKeys,
+    customTemplateRepNeeded,
     widgetPositionsPayload,
     getWidgetSettings: () => widgetSettings,
     getWidgetPositionBook: () => widgetPositionBook,
@@ -4004,6 +4156,12 @@ module.exports = {
     currentVerificationUrl,
     setAuthSession: (ctl) => { authSessionCtl = ctl; },
     hasActiveSignIn: () => Boolean(activeSignIn),
+    // Issue #51 (record cache part 1) test seams.
+    recordCacheModule,
+    recordCache,
+    setRecordCacheForTests,
+    intelAccountPartition,
+    onAuthChanged,
     // HUD-6 test seams (public reputation reports).
     reputationReportsModule,
     reputationReportsClient,

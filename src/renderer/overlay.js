@@ -65,7 +65,7 @@
 
   let tags = [];
   // HUD-3 placement options; defaults match the settings model.
-  let widgetCfg = { enabled: true, layout: "stacked", anchor: "right", gapPx: 4, avatarScalePct: 100 };
+  let widgetCfg = { enabled: true, layout: "stacked", anchor: "right", gapPx: 4, avatarScalePct: 100, useCustomNameTagTemplate: false };
 
   // SENTRY-HUD-Source#42: avatar scale. avatarScalePct (25..200, default
   // 100) becomes the render config's avatarPx = round(42 * pct / 100), so
@@ -93,6 +93,14 @@
   // overlay. Defaults match the persisted model (no shift, 100%, no
   // resize); junk falls back to them everywhere.
   let layout = { tagOffset: { dx: 0, dy: 0 }, tagScalePct: 100, lists: {} };
+  // SENTRY-HUD-Source#50: frame-to-frame placement memory
+  // ({ id -> { left, top } }) so small detection jitter does not make tags
+  // flip or oscillate. The overlay module keeps it in place across repaints
+  // (DOM nodes are recreated every repaint; the memory is renderer state).
+  let tagPlacementMemory = {};
+  // The tag currently being dragged (interact mode): its preferred spot
+  // follows the pointer and the collision layout never fights the drag.
+  let draggingTagId = null;
   // HUD-4: the mode the main process last sent ("play" | "interact").
   let mode = "play";
 
@@ -353,6 +361,9 @@
     node.addEventListener("pointerdown", (ev) => {
       if (mode !== "interact" || !ev || ev.button !== 0) return;
       dragging = true;
+      // SENTRY-HUD-Source#50: the dragged tag follows the pointer; the
+      // collision layout must not fight the drag (its slot is pinned).
+      draggingTagId = entry && entry.tag ? String(entry.tag.id) : null;
       // Issue #29: remember the press place so pointerup can tell a click
       // (open the profile) from a drag (move the widget).
       downAt = { x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0 };
@@ -382,6 +393,10 @@
     const finish = (ev) => {
       if (!dragging) return;
       dragging = false;
+      // SENTRY-HUD-Source#50: the drag is over; the next repaint re-solves
+      // with the stored override as the dropped tag's preferred spot (the
+      // layout may still nudge it only if it would overlap another tag).
+      draggingTagId = null;
       // Issue #29: a small movement between press and release is a click
       // (open the player's SENTRY profile in interact mode); a larger one
       // is a drag and keeps the existing drop behavior. Play mode is
@@ -454,7 +469,7 @@
   }
 
   function renderCfg() {
-    return {
+    const cfg = {
       enabled: widgetCfg.enabled !== false,
       layout: widgetCfg.layout,
       anchor: widgetCfg.anchor,
@@ -462,6 +477,9 @@
       // SENTRY-HUD-Source#42: avatar size from the scale setting (the
       // module defaults to 42 px when this is missing).
       avatarPx: avatarPxFor(widgetCfg.avatarScalePct),
+      // Issue #49: template mode keeps the user's line breaks in inline
+      // layout too (no " · " join). Standard mode keeps joining.
+      keepLineBreaks: widgetCfg.useCustomNameTagTemplate === true,
       overrides: positions,
       onTag: bindDraggable,
       // Issue #43: the tag offset/scale ride with the render config. The
@@ -475,6 +493,47 @@
       // refuses inline style attributes, so the default (no applier) is
       // what keeps the drawn widget at its stored place.
     };
+    // SENTRY-HUD-Source#50: collision-aware placement. The pure layout
+    // module (name-tag-layout.js) solves tag-vs-tag non-overlap with
+    // hysteresis; the detected name boxes are soft obstacles (never overlap
+    // another tag just to avoid a name). Junk payload shapes never set them.
+    const layout = window.NameTagLayout;
+    if (layout && typeof layout.layoutNameTags === "function") {
+      cfg.collision = {
+        solve: layout.layoutNameTags,
+        memory: tagPlacementMemory,
+        pinnedId: mode === "interact" && draggingTagId ? draggingTagId : null,
+        obstacles: nameObstacleBoxes(),
+      };
+    }
+    return cfg;
+  }
+
+  // SENTRY-HUD-Source#50: the detected in-game name boxes as soft obstacles.
+  // Preferred: the plate box size passed through from the reader as the
+  // additive { w, h } fractions (or the { x, y, w, h } nameBox shape). The
+  // FALLBACK when w/h are missing: a small box estimated from the detected
+  // point (top-left of the plate) using the name length (about 10 px per
+  // character, one name line tall), per the issue's "say which you chose".
+  function nameObstacleBoxes() {
+    const out = [];
+    const size = hostSize();
+    for (const t of tags) {
+      if (!t) continue;
+      const px = t.x * size.width;
+      const py = t.y * size.height;
+      const wFrac = Number.isFinite(Number(t.w)) && Number(t.w) > 0 && Number(t.w) <= 1 ? Number(t.w) : 0;
+      const hFrac = Number.isFinite(Number(t.h)) && Number(t.h) > 0 && Number(t.h) <= 1 ? Number(t.h) : 0;
+      if (wFrac > 0 && hFrac > 0) {
+        out.push({ left: px, top: py, width: wFrac * size.width, height: hFrac * size.height });
+      } else {
+        // Fallback estimate: the name plate box the reader measured.
+        const estW = Math.min(260, Math.max(48, String(t.display).length * 10 + 12));
+        const estH = 22;
+        out.push({ left: px, top: py, width: estW, height: estH });
+      }
+    }
+    return out;
   }
 
   // HUD-8: draw the filtered contact lists into the panel (interact mode
@@ -1115,6 +1174,11 @@
           display: t.display,
           x: Number(t.x),
           y: Number(t.y),
+          // SENTRY-HUD-Source#50: additive detected plate box size (0..1
+          // fractions), used as the soft name obstacle. Missing/junk ->
+          // undefined; the renderer falls back to a length-based estimate.
+          w: Number.isFinite(Number(t.w)) && Number(t.w) > 0 && Number(t.w) <= 1 ? Number(t.w) : undefined,
+          h: Number.isFinite(Number(t.h)) && Number(t.h) > 0 && Number(t.h) <= 1 ? Number(t.h) : undefined,
           state,
           lines,
           playerAvatar: dataUri(t.playerAvatar),
@@ -1138,6 +1202,11 @@
       gapPx: Number.isFinite(Number(s.gapPx)) ? Number(s.gapPx) : 4,
       // SENTRY-HUD-Source#42: junk scale falls back to 100 (= 42 px).
       avatarScalePct: normalizeAvatarScalePct(s.avatarScalePct),
+      // Issue #49: with the custom template on, the main process sends
+      // lines[] already split at the user's line breaks; inline layout
+      // must keep them as separate lines instead of joining with " · "
+      // (the user asked for line breaks). Standard mode keeps joining.
+      useCustomNameTagTemplate: s.useCustomNameTagTemplate === true,
     };
     positions = normalizePositionsBook(s.positions);
     // Issue #43: the overlay layout block rides with the widget settings

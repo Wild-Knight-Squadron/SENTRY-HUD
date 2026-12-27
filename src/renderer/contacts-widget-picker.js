@@ -34,6 +34,12 @@
   const avatarScaleReset = $("cw-avatar-scale-reset");
   const demoStage = $("cw-avatar-demo-stage");
   const fieldLabelsBox = $("cw-field-labels");
+  // Issue #49: the advanced custom name-tag template controls.
+  const templateBox = $("cw-template-enabled");
+  const templateText = $("cw-template-text");
+  const templateHint = $("cw-template-hint");
+  const templatePreview = $("cw-template-preview");
+  const templateError = $("cw-template-error");
   if (!shownList || !availableList || !enabledBox || !gapBox || !anchorBox) return;
 
   // SENTRY-HUD-Source#42: the avatar scale range mirrors the persisted
@@ -73,7 +79,111 @@
   let showMainOrgAvatar = false;
   let avatarScalePct = AVATAR_SCALE_DEFAULT;
   let showNameTagFieldLabels = false;
+  // Issue #49: the custom template state (saved through widget-settings:set
+  // like every other control; the preview is local sample data only).
+  let useCustomNameTagTemplate = false;
+  let customNameTagTemplate = "";
   let persistTimer = null;
+
+  // Sample player data for the local preview ONLY (no player data, no
+  // network). Mirrors the main-process rendering rules: raw values (no
+  // prefixes), %% literal, unknown tokens kept, blank lines dropped.
+  const SAMPLE_FIELDS = {
+    "player.handle": "SynthPilotA",
+    "player.displayName": "Synth Pilot",
+    "player.title": "Cadet",
+    "player.enlisted": "2954",
+    "player.location": "Orison",
+    "player.fluency": "English",
+    "player.repScore": 72,
+    "player.conductTags": ["Helpful", "Friendly"],
+    "player.playstyleTags": ["Exploration"],
+    "mainOrg.sid": "ABCD",
+    "mainOrg.name": "Example Org",
+    "mainOrg.rank": "Operative",
+  };
+
+  function sampleValueFor(token) {
+    const lower = String(token).toLowerCase();
+    if (lower === "%%") return "%";
+    const e = catalog.find((x) => x.id.toLowerCase() === lower);
+    if (!e) return null;
+    const keys = Array.isArray(e.keys) && e.keys.length ? e.keys : [e.id];
+    // Legacy alias (tags -> conduct + playstyle, rep -> repScore, ...):
+    // resolve its first catalog key; the sample map holds that key.
+    if (e.legacy === true) return sampleValueFor(keys[0]);
+    return Object.hasOwn(SAMPLE_FIELDS, e.id) ? String(SAMPLE_FIELDS[e.id]) : null;
+  }
+
+  function renderTemplatePreview() {
+    if (!templatePreview) return;
+    // textContent only - never innerHTML (the user's text and the sample
+    // values must display literally, CSP script-src 'self').
+    templatePreview.textContent = "";
+    const src = String(customNameTagTemplate || "");
+    if (!useCustomNameTagTemplate || !templateBox || templateBox.checked !== true || !src.trim()) {
+      templateHint.hidden = false;
+      return;
+    }
+    const lines = src.replace(/\r\n?/g, "\n").split("\n");
+    let shown = 0;
+    for (const rawLine of lines) {
+      if (shown >= 8) break;
+      // Same character-scanner shape as the main-process renderer: %% is
+      // one literal percent, known tokens substitute the sample value,
+      // unknown tokens stay exactly as typed.
+      let text = "";
+      let i = 0;
+      while (i < rawLine.length) {
+        if (rawLine.startsWith("%%", i)) {
+          text += "%";
+          i += 2;
+          continue;
+        }
+        if (rawLine[i] === "%") {
+          const m = /^%([A-Za-z0-9_.]+)%/.exec(rawLine.slice(i));
+          if (m) {
+            const val = sampleValueFor(m[1]);
+            if (val !== null) {
+              text += val;
+            } else {
+              text += m[0]; // unknown token: keep as typed
+            }
+            i += m[0].length;
+            continue;
+          }
+        }
+        text += rawLine[i];
+        i += 1;
+      }
+      if (!text.trim()) continue;
+      const line = document.createElement("div");
+      line.className = "cw-template-preview-line";
+      line.textContent = text;
+      templatePreview.appendChild(line);
+      shown += 1;
+    }
+    if (!shown) {
+      const line = document.createElement("div");
+      line.className = "cw-template-preview-line";
+      line.textContent = "(no lines to preview)";
+      templatePreview.appendChild(line);
+    }
+    templateHint.hidden = false;
+  }
+
+  function showTemplateError(msg) {
+    if (!templateError) return;
+    if (!msg) { templateError.hidden = true; templateError.textContent = ""; return; }
+    templateError.hidden = false;
+    templateError.textContent = String(msg);
+  }
+
+  function syncTemplateControls() {
+    if (templateBox) templateBox.checked = useCustomNameTagTemplate;
+    if (templateText) templateText.value = customNameTagTemplate;
+    renderTemplatePreview();
+  }
 
   function showError(msg) {
     if (!errorBox) return;
@@ -105,6 +215,9 @@
       avatarScalePct: avatarScalePct,
       // Issue #48: global field-name prefixes on the name-tag lines.
       showNameTagFieldLabels: fieldLabelsBox ? fieldLabelsBox.checked === true : showNameTagFieldLabels,
+      // Issue #49: the custom template keys ride with every save.
+      useCustomNameTagTemplate: templateBox ? templateBox.checked === true : useCustomNameTagTemplate,
+      customNameTagTemplate: templateText ? String(templateText.value) : customNameTagTemplate,
     }, extra || {});
     return api.set(body).then((payload) => {
       if (!payload || typeof payload !== "object") throw new Error("bad payload");
@@ -117,6 +230,9 @@
       if (orgAvatarBox) orgAvatarBox.checked = showMainOrgAvatar;
       syncScaleControl();
       if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
+      useCustomNameTagTemplate = payload.useCustomNameTagTemplate === true;
+      customNameTagTemplate = typeof payload.customNameTagTemplate === "string" ? payload.customNameTagTemplate : "";
+      syncTemplateControls();
       showError(null);
       render();
       return payload;
@@ -373,12 +489,13 @@
             type: first ? first.type : "text",
             auth: false,
             legacy: true,
+            keys: Array.isArray(keys) ? keys.slice() : [keys],
           });
         }
       } else if (Array.isArray(c.fields)) {
         catalog = c.fields.map((f) => ({
           id: f.id, label: f.label, group: f.group || "player", type: f.type || "text",
-          auth: Boolean(f.auth), legacy: Boolean(f.legacy),
+          auth: Boolean(f.auth), legacy: Boolean(f.legacy), keys: [f.id],
         }));
       }
       const p = payload && typeof payload === "object" ? payload : {};
@@ -401,6 +518,10 @@
       if (avatarScaleBox) avatarScaleBox.value = String(avatarScalePct);
       if (avatarScaleValue) avatarScaleValue.textContent = scaleLabel(avatarScalePct);
       if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
+      // Issue #49: load the custom template state.
+      useCustomNameTagTemplate = p.useCustomNameTagTemplate === true;
+      customNameTagTemplate = typeof p.customNameTagTemplate === "string" ? p.customNameTagTemplate : "";
+      syncTemplateControls();
       applyAccount(account && account.account ? account.account : account);
       showError(null);
       render();
@@ -442,6 +563,24 @@
     if (fieldLabelsBox) {
       fieldLabelsBox.addEventListener("change", () => persist({ showNameTagFieldLabels: fieldLabelsBox.checked }));
     }
+    // Issue #49: the custom template controls. The checkbox saves
+    // immediately; the textarea previews live and saves on change/blur
+    // (debounced so one pause in typing is one save).
+    if (templateBox) {
+      templateBox.addEventListener("change", () => { persist({}); });
+    }
+    if (templateText) {
+      templateText.addEventListener("input", () => {
+        customNameTagTemplate = String(templateText.value);
+        renderTemplatePreview();
+        if (persistTimer) clearTimeout(persistTimer);
+        persistTimer = setTimeout(() => { persistTimer = null; persist({}); }, 400);
+      });
+      templateText.addEventListener("change", () => {
+        if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
+        persist({});
+      });
+    }
     if (resetBtn) {
       resetBtn.addEventListener("click", () => {
         api.reset().then((payload) => {
@@ -462,6 +601,10 @@
           if (avatarScaleBox) avatarScaleBox.value = String(avatarScalePct);
           if (avatarScaleValue) avatarScaleValue.textContent = scaleLabel(avatarScalePct);
           if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
+          // Issue #49: reset restores the template off and empty.
+          useCustomNameTagTemplate = payload.useCustomNameTagTemplate === true;
+          customNameTagTemplate = typeof payload.customNameTagTemplate === "string" ? payload.customNameTagTemplate : "";
+          syncTemplateControls();
           showError(null);
           render();
         }, (err) => {

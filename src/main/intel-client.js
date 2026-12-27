@@ -13,11 +13,15 @@
  *   column, filter or group needs private intel,
  * - on 401/403 (signed out, or a key without intel.read) the private
  *   fields are marked unknown and everything else keeps working,
- * - paced (about one request per second), LRU + TTL cache, 429/503
- *   Retry-After with jitter then backoff, never throws.
+ * - paced (about one request per second), LRU + TTL cache with the signed-in
+ *   account in every key (issue #51: one account can NEVER be served another
+ *   account's private intel; the credential itself is never part of a key),
+ *   429/503 Retry-After with jitter then backoff, never throws.
  */
 
 "use strict";
+
+const recordCacheModule = require("./record-cache");
 
 const PACING_MIN_MS = 1000;
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -105,7 +109,16 @@ function parseIntel(data) {
 /**
  * createIntelClient(deps) -> { target(type, id, credential), reset }
  * deps: { fetch(url, init) -> Promise<{ ok, status, headers, json() }>,
- *         version, base, now(), sleep(ms), rand() }
+ *         version, base,
+ *         accountPartition(): string|null,  // the CURRENT signed-in account
+ *                                       // partition (issue #51). Every
+ *                                       // cache key carries it, so one
+ *                                       // account is never served another
+ *                                       // account's private intel. Without
+ *                                       // it the client derives a stable,
+ *                                       // credential-shape partition
+ *                                       // (never the credential value).
+ *         now(), sleep(ms), rand() }
  *
  * target(type, id, credential) -> Promise<{ state, intel }>:
  *   state "ok"          -> intel is the parsed { privateTags, ... }
@@ -124,10 +137,33 @@ function createIntelClient(deps) {
   const version = String(d.version || "0.0.0");
   const userAgent = "SENTRY-HUD/" + version + " (+https://github.com/Wild-Knight-Squadron/SENTRY-HUD)";
 
-  const cache = new Map(); // "type/id" -> { at, ttl, value }
+  const cache = new Map(); // "<partition>:type/id" -> { at, ttl, value }
   const pending = new Map();
   let lastRequestAt = 0;
   let backoffUntil = 0;
+
+  // Issue #51: the account partition every cache key carries. The injected
+  // accountPartition() (the signed-in account from the main process) wins;
+  // without it a stable, opaque partition is derived from the credential's
+  // SHAPE - a non-reversible hash id, NEVER the credential value itself.
+  // Same credential shape -> same partition (cached intel is reused); a
+  // different account -> a different partition, so one account is never
+  // served another account's private intel.
+  const partitionFn = typeof d.accountPartition === "function" ? d.accountPartition : null;
+
+  function accountPartitionFor(credential) {
+    if (partitionFn) {
+      const p = partitionFn();
+      if (typeof p === "string" && p) return p;
+    }
+    const cred = String(credential == null ? "" : credential).trim();
+    if (!cred) return "";
+    let h = 0;
+    for (let i = 0; i < cred.length; i += 1) {
+      h = ((h * 31) + cred.charCodeAt(i)) | 0;
+    }
+    return "account:cred-" + (h >>> 0).toString(36);
+  }
 
   function cacheGet(key) {
     const hit = cache.get(key);
@@ -155,10 +191,15 @@ function createIntelClient(deps) {
     const cred = String(credential == null ? "" : credential).trim();
     if (!cred || !base || !doFetch) {
       // Signed out (or nothing wired): private fields stay unknown, zero
-      // requests are made.
+      // requests are made. A signed-out caller never reads a private
+      // partition either.
       return { state: "no-credential", intel: null };
     }
-    const key = type + "/" + id.toLowerCase();
+    const partition = accountPartitionFor(cred);
+    if (!partition) return { state: "error", intel: null };
+    // Issue #51: the cache key carries the account partition; the
+    // credential itself never rides in a key.
+    const key = recordCacheModule.cacheKey(partition, "intel", type + "/" + id.toLowerCase());
     const cached = cacheGet(key);
     if (cached) return cached;
     if (pending.has(key)) return pending.get(key);
@@ -226,6 +267,9 @@ function createIntelClient(deps) {
   }
 
   function reset() {
+    // Issue #51: a reset drops this client's own map only. The shared
+    // record cache (when wired in part 2) is cleared through its explicit
+    // clearAccount/clearAll surface on auth change, never here.
     cache.clear();
     pending.clear();
     lastRequestAt = 0;

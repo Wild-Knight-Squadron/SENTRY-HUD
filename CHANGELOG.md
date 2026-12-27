@@ -158,6 +158,40 @@ the version numbers follow the SENTRY Overlay release line.
   temporary display is off); changes save immediately and reach the overlay
   without a restart.
 
+- **Collision-aware name tag placement (issue #50).** Name tags are now
+  placed by a small deterministic layout pass: each tag keeps its preferred
+  spot (the spot it would have been drawn at) whenever that spot is clear,
+  so uncrowded scenes look exactly like before. When tags would overlap, the
+  crowded tag is placed in the nearest free slot around its anchor (sides,
+  diagonals, then edge-aligned rows and columns next to already-placed tags),
+  so tags stay as close to their player as possible without overlapping
+each other. A short hysteresis keeps a tag from flickering between slots as
+  the anchor jitters, a dragged tag is pinned where the player drops it,
+  and known player-name plates are avoided as soft obstacles (a tag never
+  overlaps another tag to avoid a name). Placement runs through the existing
+  CSSOM path only, so the overlay page CSP is unchanged.
+- **Advanced custom name tag template (issue #49).** Name tags can now use
+  a custom template: free text, line breaks and %fieldname% placeholders
+  filled from each citizen's fields. The template is written in the settings
+  (optional, off by default), keeps the player's own line breaks, and a
+  reputation line takes the reputation tone. Unknown placeholders are kept
+  as typed.
+- **Shared 1-hour SENTRY-API record cache (issue #51, part 1 of the #46
+  record cache).** A new shared cache module keeps successful SENTRY-API
+  records for one hour, bounded by size (least recently used first) and
+  mirrored to a file under the user data folder so records survive restarts
+  within the hour. The file is written atomically (temp file plus rename),
+  a corrupt file starts empty and never blocks startup, and expired entries
+  are dropped on load. Only successful records are persisted: public ones
+  always, private intel records together with a stable per-account
+  partition, so one signed-in account can never be served another
+  account's private intel. The credential is never part of a key, partition
+  or persisted value. Not-found answers keep their short negative TTL and
+  transient errors are never persisted. Sign-in, sign-out and account or
+  API-key changes drop the previous account's private entries; public
+  records stay cached. Wiring the citizen, org, reputation, intel and
+  search clients to this cache is part 2 (issue #46 part 2).
+
 - **Tray icon.** Every running SENTRY HUD instance shows a system tray icon
   on Linux and Windows. Its tooltip and menu show that instance's version
   (for example "SENTRY HUD 0.1.3"), so an older copy left running in the

@@ -148,38 +148,44 @@ function createSettingsStore(deps) {
   }
 
   // Apply a partial patch (only known keys survive) and persist. Returns
-  // the full settings object after the write. The patch may arrive flat
-  // (widget-settings:set) or nested under contactsWidgets
-  // (contacts-widgets:set); issue #48 made the boolean name-tag settings
-  // (showPlayerAvatar, showMainOrgAvatar, showNameTagFieldLabels) survive
-  // both shapes. A patch that does not mention a flag leaves it unchanged.
+  // the full settings object after the write. v0.1.6 (issues #48/#49):
+  // the contacts widget block accepts BOTH the flat shape (what
+  // widget-settings:set sends) and the nested { contactsWidgets: {...} }
+  // shape (what contacts-widgets:set sends), and every key it recognizes
+  // persists - including the avatar toggles, the field-label checkbox,
+  // the field list and the #49 custom-template keys, which used to be
+  // dropped. A patch that does not mention a key leaves the stored value
+  // unchanged (merge-then-normalize, single write).
   function patch(p) {
     const next = load();
     const src = p && typeof p === "object" ? p : {};
-    const nested = src[contactsSettings.SETTINGS_KEY]
-      && typeof src[contactsSettings.SETTINGS_KEY] === "object"
-      ? src[contactsSettings.SETTINGS_KEY] : {};
-    const pick = (key, value) => (typeof src[key] === "boolean" ? src[key] : nested[key]);
-    const merged = { ...next[contactsSettings.SETTINGS_KEY] };
-    let touched = false;
-    if (typeof src.enabled === "boolean" || Array.isArray(src.fields)
-      || src.layout === "inline" || src.layout === "stacked"
-      || typeof src.anchor === "string" || Number.isFinite(Number(src.gapPx))) {
-      if (typeof src.enabled === "boolean") { merged.enabled = src.enabled; touched = true; }
-      if (Array.isArray(src.fields)) { merged.fields = src.fields; touched = true; }
-      if (src.layout === "inline" || src.layout === "stacked") { merged.layout = src.layout; touched = true; }
-      if (typeof src.anchor === "string") { merged.anchor = src.anchor; touched = true; }
-      if (Number.isFinite(Number(src.gapPx))) { merged.gapPx = src.gapPx; touched = true; }
-    }
-    // Issue #48: the avatar toggles and the field-label checkbox persist
-    // whether the patch is flat (widget-settings:set) or nested
-    // (contacts-widgets:set). Untouched flags keep their stored value.
-    for (const key of ["showPlayerAvatar", "showMainOrgAvatar", "showNameTagFieldLabels"]) {
-      const value = pick(key);
-      if (typeof value === "boolean") { merged[key] = value; touched = true; }
-    }
-    if (touched) {
-      next[contactsSettings.SETTINGS_KEY] = contactsSettings.normalizeContactsWidgets(merged);
+    const nested = src[contactsSettings.SETTINGS_KEY] && typeof src[contactsSettings.SETTINGS_KEY] === "object"
+      ? src[contactsSettings.SETTINGS_KEY]
+      : null;
+    const cwPatch = {};
+    const take = (key, ok) => {
+      if (nested && Object.hasOwn(nested, key) && ok(nested[key])) { cwPatch[key] = nested[key]; return; }
+      if (Object.hasOwn(src, key) && ok(src[key])) { cwPatch[key] = src[key]; }
+    };
+    take("enabled", (v) => typeof v === "boolean");
+    take("fields", (v) => Array.isArray(v));
+    take("layout", (v) => v === "inline" || v === "stacked");
+    take("anchor", (v) => typeof v === "string");
+    take("gapPx", (v) => Number.isFinite(Number(v)));
+    take("showPlayerAvatar", (v) => typeof v === "boolean");
+    take("showMainOrgAvatar", (v) => typeof v === "boolean");
+    // SENTRY-HUD-Source#42: avatar scale percent; issue #48: the
+    // field-label checkbox. Both survive flat and nested patches.
+    take("avatarScalePct", (v) => Number.isFinite(Number(v)));
+    take("showNameTagFieldLabels", (v) => typeof v === "boolean");
+    // Issue #49: the advanced custom name-tag template keys.
+    take("useCustomNameTagTemplate", (v) => typeof v === "boolean");
+    take("customNameTagTemplate", (v) => typeof v === "string");
+    if (Object.keys(cwPatch).length > 0) {
+      next[contactsSettings.SETTINGS_KEY] = contactsSettings.normalizeContactsWidgets({
+        ...next[contactsSettings.SETTINGS_KEY],
+        ...cwPatch,
+      });
     }
     // HUD-4 correction: the positions book ({ id -> {x, y} }, 0..1
     // fractions). Only well-formed entries survive; a drag payload with

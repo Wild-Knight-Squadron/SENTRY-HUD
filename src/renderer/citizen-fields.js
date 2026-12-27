@@ -171,6 +171,235 @@
     return "neutral";
   }
 
+  // --- v0.1.6 issue #49: advanced custom name-tag template ---
+  //
+  // renderNameTagTemplate(template, fieldsMap) -> [{ field, text, tone }].
+  // Pure, never throws. `%name%` placeholders (case-insensitive against
+  // catalog keys and legacy aliases) are replaced with the RAW formatted
+  // field value (no labeledText prefix); `%%` is one literal `%`; unknown
+  // or unmatched `%` stays exactly as typed. Template lines split on \n.
+  // A line that had a known placeholder and renders blank is skipped;
+  // intentional blank lines (no placeholder, blank) are dropped too - the
+  // overlay pipeline trims and drops blank lines in standard mode, and
+  // keeping them would need a marker that must not change standard-mode
+  // behavior (chosen tradeoff, noted in the issue comment).
+
+  // Lower-cased lookup: catalog key -> key, legacy alias -> key(s).
+  const TEMPLATE_TOKENS = (() => {
+    const out = new Map();
+    const add = (id, keys) => {
+      const k = String(id || "").toLowerCase();
+      if (k && !out.has(k)) out.set(k, Array.isArray(keys) ? keys.slice() : [keys]);
+    };
+    if (catalog) {
+      for (const e of catalog.ENTRIES) add(e.key, [e.key]);
+      for (const [id, mapped] of Object.entries(catalog.ALIASES)) add(id, mapped);
+    }
+    return out;
+  })();
+
+  // Every catalog key a template references (canonical keys only; image
+  // keys are included so the avatar toggles stay the single source for
+  // images - keysNeeded treats them as avatars, which is correct). Order
+  // of first appearance. Never throws.
+  function templateFieldKeys(template) {
+    const keys = [];
+    try {
+      const src = typeof template === "string" ? template : "";
+      const re = /%([A-Za-z0-9_.]+)%/g;
+      let m;
+      while ((m = re.exec(src)) !== null) {
+        const resolved = TEMPLATE_TOKENS.get(m[1].toLowerCase());
+        if (!resolved) continue;
+        for (const k of resolved) {
+          if (keys.indexOf(k) === -1) keys.push(k);
+        }
+      }
+    } catch { /* never throw */ }
+    return keys;
+  }
+
+  // Does any saved/known selection use reputation-group or intel keys? (The
+  // main process uses this for the wantRep decision; template rep keys
+  // count like picked reputation fields.)
+  function templateNeedsReputation(template) {
+    try {
+      for (const k of templateFieldKeys(template)) {
+        const entry = catalog && catalog.entryForKey ? catalog.entryForKey(k) : null;
+        if (entry && (entry.group === "reputation" || entry.auth === true
+          || k === "mainOrg.repScore" || k === "mainOrg.repLabel"
+          || k === "mainOrg.conductTags" || k === "mainOrg.playstyleTags"
+          || k === "affiliateOrgs.repScores" || k === "affiliateOrgs.conductTags"
+          || k === "affiliateOrgs.playstyleTags")) return true;
+      }
+    } catch { /* never throw */ }
+    return false;
+  }
+
+  // The single-placeholder shape: the whole line is exactly one `%token%`
+  // for the given keys (nothing else). Used for the rep tone rule.
+  function solePlaceholderKeys(line) {
+    const m = /^%([A-Za-z0-9_.]+)%$/.exec(line);
+    if (!m) return null;
+    const resolved = TEMPLATE_TOKENS.get(m[1].toLowerCase());
+    if (!resolved || resolved.length !== 1) return null;
+    return resolved[0];
+  }
+
+  // Does this token resolve to the legacy %tags% alias (the multi-key
+  // conduct + playstyle merge)? Only the alias itself, never a bare
+  // player.conductTags key (that resolves to a single key).
+  function isLegacyTagsToken(resolved) {
+    return resolved.length > 1
+      && resolved[0] === "player.conductTags"
+      && resolved[1] === "player.playstyleTags";
+  }
+
+  // Substitute one template line. Returns { text, hadKnown, soleKey }.
+  // hadKnown: the line contained at least one resolvable placeholder.
+  // %% renders as one literal %; unknown tokens and a lone/unmatched %
+  // stay exactly as typed. Character scanner (not a regex loop): a regex
+  // match can start inside or after a %% pair and would skip the pair.
+  function renderTemplateLine(line, fieldsMap) {
+    const map = fieldsMap && typeof fieldsMap === "object" ? fieldsMap : {};
+    let hadKnown = false;
+    let out = "";
+    let i = 0;
+    while (i < line.length) {
+      if (line.startsWith("%%", i)) {
+        out += "%";
+        i += 2;
+        continue;
+      }
+      if (line[i] === "%") {
+        const m = /^%([A-Za-z0-9_.]+)%/.exec(line.slice(i));
+        if (m) {
+          const resolved = TEMPLATE_TOKENS.get(m[1].toLowerCase());
+          if (resolved) {
+            hadKnown = true;
+            if (isLegacyTagsToken(resolved)) {
+              // Legacy %tags% alias: merge conduct + playstyle, max 3.
+              const top = [];
+              for (const tk of resolved) {
+                const labels = formatSet(map[tk]).split(" \u00b7 ").filter(Boolean);
+                for (const lab of labels) {
+                  if (top.indexOf(lab) === -1) top.push(lab);
+                  if (top.length >= 3) break;
+                }
+                if (top.length >= 3) break;
+              }
+              if (top.length) out += top.join(" \u00b7 ");
+            } else {
+              const parts = [];
+              for (const key of resolved) {
+                const entry = catalog && catalog.entryForKey ? catalog.entryForKey(key) : null;
+                if (entry && entry.type === "image") continue; // avatars are toggles
+                const raw = map[key];
+                const text = formatValue(entry || { type: "text" }, raw);
+                if (text) parts.push(text);
+              }
+              out += parts.join(" \u00b7 ");
+            }
+            i += m[0].length;
+            continue;
+          }
+          // Unknown token (or an image key): keep it exactly as typed.
+          out += m[0];
+          i += m[0].length;
+          continue;
+        }
+      }
+      out += line[i];
+      i += 1;
+    }
+    return { text: out, hadKnown, soleKey: solePlaceholderKeys(line) };
+  }
+
+  // Render one template into display lines. opts: { fields (legacy field
+  // ids), record, repView, fieldsMap }. Never throws.
+  function renderTemplate(template, opts) {
+    try {
+      const o = opts && typeof opts === "object" ? opts : {};
+      const src = typeof template === "string" ? template : "";
+      if (!src.trim()) return [];
+      const normalized = src.replace(/\r\n?/g, "\n");
+      // Prefer the hydrated map; fall back to the partial map the legacy
+      // record + repView can answer (so the tone rule and the values work
+      // on the pre-hydration path too). Never throws.
+      let fieldsMap = o.fieldsMap && typeof o.fieldsMap === "object" ? o.fieldsMap : null;
+      if (!fieldsMap) {
+        try { fieldsMap = legacyTemplateFields(o.record || null, o.repView || null); }
+        catch { fieldsMap = null; }
+      }
+      const lines = [];
+      for (const rawLine of normalized.split("\n")) {
+        if (lines.length >= LINE_CAP) break;
+        const r = renderTemplateLine(rawLine, fieldsMap);
+        const text = r.text.trim();
+        // Known-placeholder line that rendered blank: skip (no blank gap
+        // for a missing optional field). Blank no-placeholder line: drop
+        // (standard-mode behavior kept; see module comment above).
+        if (!text) continue;
+        let tone = "neutral";
+        if (r.soleKey && (r.soleKey === "player.repScore" || r.soleKey === "mainOrg.repScore")) {
+          const raw = fieldsMap ? fieldsMap[r.soleKey] : null;
+          tone = toneFor(r.soleKey, raw);
+        }
+        lines.push({ field: "template", text: r.text, tone });
+      }
+      return lines;
+    } catch {
+      return [];
+    }
+  }
+
+  // Build the partial template field map the legacy path can answer
+  // (public citizen record + repView) when no hydrated map exists yet.
+  // Everything else stays missing (renders empty). Never throws.
+  function legacyTemplateFields(record, repView) {
+    const map = {};
+    try {
+      const rec = record && typeof record === "object" ? record : null;
+      if (!rec) return map;
+      const profile = rec.profile && typeof rec.profile === "object" ? rec.profile : {};
+      if (profile.handle) map["player.handle"] = profile.handle;
+      const name = displayName(rec, profile.handle);
+      if (name) map["player.displayName"] = name;
+      if (profile.title) map["player.title"] = profile.title;
+      if (profile.enlisted) map["player.enlisted"] = profile.enlisted;
+      if (profile.location) map["player.location"] = profile.location;
+      if (profile.fluency) map["player.fluency"] = profile.fluency;
+      const list = visibleMemberships(rec);
+      const main = pickMainMembership(list);
+      if (main) {
+        const sid = orgSid(main);
+        if (sid) {
+          map["mainOrg.sid"] = sid;
+          if (main.member_rank) map["mainOrg.rank"] = main.member_rank;
+        }
+      }
+      const aux = [];
+      for (const m of list) {
+        if (!isVisibleMembership(m)) continue;
+        const sid = orgSid(m);
+        if (!sid || isHiddenSid(sid)) continue;
+        if (main && m === main) continue;
+        if (aux.indexOf(sid) === -1) aux.push(sid);
+        if (aux.length >= AUX_ORG_CAP) break;
+      }
+      if (aux.length) map["affiliateOrgs.sids"] = aux;
+      const rep = repView && typeof repView === "object" ? repView : null;
+      if (rep) {
+        if (rep.score !== null && rep.score !== undefined) map["player.repScore"] = rep.score;
+        const conduct = Array.isArray(rep.conduct) ? rep.conduct.filter((t) => t && t.label).map((t) => String(t.label)) : [];
+        const playstyle = Array.isArray(rep.playstyle) ? rep.playstyle.filter((t) => t && t.label).map((t) => String(t.label)) : [];
+        if (conduct.length) map["player.conductTags"] = conduct;
+        if (playstyle.length) map["player.playstyleTags"] = playstyle;
+      }
+    } catch { /* partial map only */ }
+    return map;
+  }
+
   function labeledText(key, text) {
     const prefix = LABEL_PREFIX[key];
     if (!prefix) return text;
@@ -310,5 +539,11 @@
     }
   }
 
-  return { infoLines, displayName, AUX_ORG_CAP, TEXT_MAX, LINE_CAP, LABEL_PREFIX };
+  return {
+    infoLines, displayName, AUX_ORG_CAP, TEXT_MAX, LINE_CAP, LABEL_PREFIX,
+    renderNameTagTemplate: renderTemplate,
+    templateFieldKeys,
+    templateNeedsReputation,
+    legacyTemplateFields,
+  };
 });

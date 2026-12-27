@@ -18,7 +18,13 @@
  *     showPlayerAvatar: false,
  *     showMainOrgAvatar: false,
  *     avatarScalePct: 100,          // SENTRY-HUD-Source#42: 25..200
- *     showNameTagFieldLabels: false // v0.1.6 issue #48: show "Main org: " etc. prefixes
+ *     showNameTagFieldLabels: false, // v0.1.6 issue #48: show "Main org: " etc. prefixes
+ *     // v0.1.6 issue #49: advanced custom name-tag template. When the flag
+ *     // is on and the template is non-blank, name-tag lines come from the
+ *     // template instead of the field picker (both persist; garbage falls
+ *     // back to false / "").
+ *     useCustomNameTagTemplate: false,
+ *     customNameTagTemplate: ""
  *   }
  * }
  */
@@ -55,6 +61,27 @@ function normalizeAvatarScalePct(raw) {
 // round(42 * pct / 100) with the scale percent normalized first.
 function avatarScaleToPx(pct) {
   return Math.round((AVATAR_BASE_PX * normalizeAvatarScalePct(pct)) / 100);
+}
+
+// Issue #49: the custom template is user free text. Cap the stored length
+// and drop control characters other than \n and \t; keep the user's text
+// otherwise exactly as typed (leading/trailing spaces, blank lines).
+const TEMPLATE_MAX = 2000;
+
+function normalizeTemplate(raw) {
+  if (typeof raw !== "string") return "";
+  // Normalize line endings, then drop control characters other than \n and
+  // \t (C0 controls below space, DEL, and the C1 range). The user's text is
+  // otherwise kept exactly as typed, including spaces and blank lines.
+  let s = raw.replace(/\r\n?/g, "\n");
+  let out = "";
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    if (ch === "\n" || ch === "\t") { out += ch; continue; }
+    if (c < 0x20 || c === 0x7f || (c >= 0x80 && c <= 0x9f)) continue;
+    out += ch;
+  }
+  return out.slice(0, TEMPLATE_MAX);
 }
 
 // Group labels for the picker UI (issue #26). Order matches the catalog.
@@ -152,6 +179,10 @@ function normalizeContactsWidgets(raw) {
     // name-tag lines ("Main org: ...", "Rank: ...", "Rep <score>"). Off by
     // default; only a literal true turns it on (garbage -> false).
     showNameTagFieldLabels: src.showNameTagFieldLabels === true,
+    // Issue #49: the advanced custom name-tag template (default off; only
+    // a literal true turns it on, garbage -> false / "").
+    useCustomNameTagTemplate: src.useCustomNameTagTemplate === true,
+    customNameTagTemplate: normalizeTemplate(src.customNameTagTemplate),
   };
 }
 
@@ -183,12 +214,14 @@ module.exports = {
   AVATAR_BASE_PX,
   normalizeAvatarScalePct,
   avatarScaleToPx,
+  TEMPLATE_MAX,
   GROUP_LABELS,
   FIELD_FIELDS,
   FIELD_IDS,
   DEFAULT_FIELDS,
   IMAGE_KEYS,
   normalizeFields,
+  normalizeTemplate,
   normalizeContactsWidgets,
   fromSettings,
   selectionIds,
