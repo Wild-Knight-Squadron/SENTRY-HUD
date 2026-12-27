@@ -76,6 +76,8 @@ const listTable = require("../shared/list-table.js");
 const fieldHydration = require("./field-hydration");
 const avatarCacheModule = require("./avatar-cache");
 const intelClientModule = require("./intel-client");
+// Issue #51 (part 1 of #46): the shared 1-hour SENTRY-API record cache.
+const recordCacheModule = require("./record-cache");
 // v0.1.6 (issue #29): the in-overlay SENTRY profile viewer. profile-viewer
 // is the pure shared module (click-vs-drag, history, shaping); profile-loader
 // loads one full citizen/org profile through the paced, cached clients.
@@ -878,6 +880,62 @@ let settingsStore = null;
 // applied on top of the pushed payload/tag positions before each render.
 let widgetPositionBook = {};
 const lookupClients = new Map(); // lookup client per reader session (reset on reader off)
+
+// Issue #51 (part 1 of #46): the shared 1-hour record cache singleton. ONE
+// cache serves every SENTRY-API client (wired in part 2); public records
+// and per-account private intel records persist under the userData path so
+// they survive restarts within the hour. Created lazily so unit-test vm
+// slices of the account block do not need Electron; load() drops expired
+// and malformed entries and a corrupt file starts empty (never blocks the
+// startup). The credential is NEVER part of a key and never written.
+let recordCacheInstance = null;
+function recordCache() {
+  if (!recordCacheInstance) {
+    const userDataPath = (app && typeof app.getPath === "function") ? app.getPath("userData") : "";
+    recordCacheInstance = recordCacheModule.createRecordCache({
+      persistPath: userDataPath ? path.join(userDataPath, recordCacheModule.CACHE_FILE_NAME) : "",
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+    });
+    recordCacheInstance.load();
+  }
+  return recordCacheInstance;
+}
+
+// Test seam (issue #51): swap the shared record cache instance (e.g. an
+// in-memory fake with a real persistPath) and return the previous one.
+function setRecordCacheForTests(cache) {
+  const prev = recordCacheInstance;
+  recordCacheInstance = cache || null;
+  return prev;
+}
+
+// Issue #51: the signed-in account's auth partition for the shared record
+// cache ("account:<handle>+<method>"), or null when signed out. Derived
+// from the account payload only (method + display handle): the credential
+// is NEVER part of a partition, key or persisted value.
+function intelAccountPartition() {
+  const acc = authAccountPayload();
+  if (!acc || !acc.signedIn) return null;
+  return recordCacheModule.partitionForAccount(acc);
+}
+
+// Issue #51: on sign-in, sign-out or an account/API-key change, drop the
+// private (intel) cache entries of the PREVIOUS account partition from
+// memory and disk. Public records stay cached across auth changes. Never
+// touches the credential. typeof-guarded so unit-test vm slices of the
+// account block run without the cache wired.
+function onAuthChanged(previousPartition) {
+  try {
+    if (previousPartition && typeof recordCache === "function") {
+      const cache = recordCache(); // lazy: creates + loads under userData
+      if (cache && typeof cache.clearAccount === "function"
+        && recordCacheModule.isPrivatePartition(previousPartition)) {
+        cache.clearAccount(previousPartition);
+      }
+    }
+  } catch { /* a cache failure never blocks the auth change */ }
+}
 
 // HUD-3: load the persisted contacts widget settings at startup (a missing
 // or garbage file falls back to defaults; never crashes the app).
@@ -2773,6 +2831,12 @@ function startNavcomSignIn() {
       },
     };
     broadcastAccount();
+    // Issue #51: capture the account partition the session is leaving (or
+    // null when signed out) BEFORE the sign-in mutates the state, so the
+    // previous account's private intel entries are the ones dropped.
+    // typeof-guarded: the unit-test vm slice of this block does not load
+    // the cache helpers.
+    const prevPartition = typeof intelAccountPartition === "function" ? intelAccountPartition() : null;
     (async () => {
       let started = await navcomSignin.startDeviceLoginWithRetry(ACCOUNT_API_BASE, fetch, {
         stopped: () => cancelled,
@@ -2810,6 +2874,11 @@ function startNavcomSignIn() {
       const res = authSessionCtl.signInNavcom(redeemed.token, redeemed.handle);
       persistAccount();
       broadcastAccount();
+      // Issue #51: a sign-in (or a switch from another account) changes the
+      // private partition: drop the previous partition's intel entries.
+      // typeof-guarded so unit-test vm slices of this block run without
+      // the cache helpers wired.
+      if (res.ok && typeof onAuthChanged === "function") onAuthChanged(prevPartition);
       finish({ ok: res.ok, error: res.ok ? "" : "missing token", account: authAccountPayload() });
     })().catch(() => {
       if (!settled) finish({ ok: false, error: "Sign-in could not be completed. Try again.", account: authAccountPayload() });
@@ -2824,6 +2893,8 @@ function startApiKeySignIn(key) {
   if (!authSession.isApiKeyShape(key)) {
     return Promise.resolve({ ok: false, error: "invalid key format", account: authAccountPayload() });
   }
+  // Issue #51: capture the partition being left before the key replaces it.
+  const prevPartition = typeof intelAccountPartition === "function" ? intelAccountPartition() : null;
   activeSignIn = { kind: "api-key", cancel: () => {} };
   return navcomSignin.checkApiKey(ACCOUNT_API_BASE, key, { fetchImpl: fetch })
     .then((result) => {
@@ -2835,6 +2906,10 @@ function startApiKeySignIn(key) {
       if (res.ok && result.handle) authSessionCtl.setHandle(result.handle);
       persistAccount();
       broadcastAccount();
+      // Issue #51: same rule as the NAVCOM path - a key change switches the
+      // private partition; the previous one's intel entries are dropped.
+      // typeof-guarded for the unit-test vm slice of this block.
+      if (res.ok && typeof onAuthChanged === "function") onAuthChanged(prevPartition);
       return { ok: res.ok, error: res.ok ? "" : (res.error || "key rejected"), account: authAccountPayload() };
     })
     .catch(() => {
@@ -2858,9 +2933,13 @@ ipcMain.handle("account:signout", () => {
   if (activeSignIn && typeof activeSignIn.cancel === "function") {
     try { activeSignIn.cancel(); } catch { /* never block the sign-out */ }
   }
+  // Issue #51: remember the previous account partition so its private intel
+  // cache entries are dropped from memory and disk (public records stay).
+  const prevPartition = intelAccountPartition();
   if (authSessionCtl) authSessionCtl.signOut();
   persistAccount();
   broadcastAccount();
+  onAuthChanged(prevPartition);
   pendingReportTarget = null;
   return { ok: true, account: authAccountPayload() };
 });
@@ -3847,6 +3926,12 @@ module.exports = {
     startApiKeySignIn,
     setAuthSession: (ctl) => { authSessionCtl = ctl; },
     hasActiveSignIn: () => Boolean(activeSignIn),
+    // Issue #51 (record cache part 1) test seams.
+    recordCacheModule,
+    recordCache,
+    setRecordCacheForTests,
+    intelAccountPartition,
+    onAuthChanged,
     // HUD-6 test seams (public reputation reports).
     reputationReportsModule,
     reputationReportsClient,
