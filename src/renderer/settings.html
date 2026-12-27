@@ -118,6 +118,21 @@
           <input type="checkbox" id="cw-org-avatar">
           Show main org avatar
         </label>
+        <h3>Advanced: custom template</h3>
+        <label class="cw-row">
+          <input type="checkbox" id="cw-template-enabled">
+          Use a custom name-tag template instead of the field picker
+        </label>
+        <div class="cw-row cw-template-row">
+          <textarea id="cw-template-text" rows="6" spellcheck="false"
+            placeholder="%player.displayName% (%player.handle%)
+%mainOrg.name% | Rank: %mainOrg.rank%
+Rep %player.repScore% - %player.conductTags%"
+            aria-label="Custom name-tag template"></textarea>
+        </div>
+        <p id="cw-template-hint" class="info-note">One line break per tag line. Use %fieldname% for a field value (for example %mainOrg.name%, %player.repScore%, %tags%). Unknown %tokens% stay as typed, and %% is one % sign. Private intel fields only have values when signed in.</p>
+        <pre id="cw-template-preview" class="cw-template-preview" aria-label="Template preview"></pre>
+        <div id="cw-template-error" class="cw-error" hidden></div>
         <h3>Shown on the tag</h3>
         <ul id="cw-shown" class="cw-list" aria-label="Shown on the tag"></ul>
         <h3>Available fields</h3>
