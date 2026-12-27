@@ -433,6 +433,31 @@
     return Object.assign({}, tag, { x, y });
   }
 
+  // Issue #43 (compositor-style layout editor): the global name-tag offset
+  // from the Overlay Layout editor. cfg.tagOffset is { dx, dy } in fractions
+  // of the overlay size (-0.5..0.5); the offset is added to the detected
+  // anchor point BEFORE placement, so every detected player's tag shifts by
+  // the same amount. Junk offset -> the tag is untouched. Never throws.
+  function applyTagOffset(tag, offset) {
+    if (!offset || typeof offset !== "object") return tag;
+    const dx = Number(offset.dx);
+    const dy = Number(offset.dy);
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return tag;
+    return Object.assign({}, tag, {
+      x: clamp(tag.x + dx, 0, 1),
+      y: clamp(tag.y + dy, 0, 1),
+    });
+  }
+
+  // Issue #43: the name-tag scale percent (50..200, integer). Junk -> 100
+  // (no scaling). Used by the host to scale the tag's font, plate and
+  // avatar together through the tag layer's CSS transform.
+  function normalizeTagScalePct(raw) {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return 100;
+    return clamp(Math.round(n), 50, 200);
+  }
+
   // Escape one id for a CSS attribute selector (querySelectorAll).
   function cssEscape(value) {
     return String(value == null ? "" : value).replace(/["'\\]/g, "\\$&");
@@ -482,16 +507,32 @@
       const tags = sourceTags;
       const interact = modeOf(payload) === "interact";
       const overrides = opts.overrides && typeof opts.overrides === "object" ? opts.overrides : null;
+      // Issue #43: the global tag offset/scale from the layout editor.
+      const tagOffset = opts.tagOffset && typeof opts.tagOffset === "object" ? opts.tagOffset : null;
+      const tagScalePct = normalizeTagScalePct(opts.tagScalePct);
       const placedTags = [];
       const html = tags.map((tag) => {
-        const t = overrides
+        let t = overrides
           ? applyPositionOverride(tag, overrides[String(tag.id)])
           : tag;
+        if (tagOffset) t = applyTagOffset(t, tagOffset);
         const placed = layoutTag(t, size, opts);
         placedTags.push({ tag: t, placed });
         return tagHtml(t, placed, interact);
       }).join("");
       el.innerHTML = html;
+      // Issue #43: the tag scale scales the tag layer through the CSSOM
+      // (CSP style-src 'self' refuses style attributes). 100% -> no
+      // transform; every other percent scales font, plate and avatar
+      // together from the top-left origin of each tag's own box.
+      if (el.style) {
+        if (tagScalePct === 100) {
+          if (el.style.transform !== undefined) el.style.transform = "";
+        } else {
+          el.style.transform = "scale(" + (tagScalePct / 100) + ")";
+          el.style.transformOrigin = "0 0";
+        }
+      }
       // HUD-4 correction 3: apply every placed box through the CSSOM right
       // after insertion (the inline style attribute would be refused by
       // the overlay page's style-src 'self'). The host can swap the applier
@@ -537,6 +578,8 @@
     escapeHtml,
     modeOf,
     applyPositionOverride,
+    applyTagOffset,
+    normalizeTagScalePct,
     positionForTopLeft,
     placeTagNode,
     cssEscape,

@@ -58,6 +58,9 @@ const windowMemory = require("./window-memory");
 const citizenLookupModule = require("./citizen-lookup");
 const contactsSettings = require("./contacts-settings");
 const widgetPositions = require("./widget-positions");
+// Issue #43: the overlay layout block (name-tag offset/scale + list
+// widget sizes) edited in the control window's Overlay Layout editor.
+const overlayLayout = require("./overlay-layout");
 const contactLists = require("./contact-lists");
 const { createSettingsStore } = require("./settings-store");
 const overlayVisibility = require("./overlay-visibility");
@@ -877,6 +880,8 @@ let settingsStore = null;
 // mode (dragged contacts widgets). Persisted through the settings store;
 // applied on top of the pushed payload/tag positions before each render.
 let widgetPositionBook = {};
+// Issue #43: the overlay layout block (tagOffset/tagScalePct/lists).
+let overlayLayoutBook = overlayLayout.defaults();
 const lookupClients = new Map(); // lookup client per reader session (reset on reader off)
 
 // HUD-3: load the persisted contacts widget settings at startup (a missing
@@ -887,6 +892,7 @@ function initSettingsStore() {
     const loaded = settingsStore.load();
     widgetSettings = contactsSettings.fromSettings(loaded);
     widgetPositionBook = widgetPositions.fromSettings(loaded);
+    overlayLayoutBook = overlayLayout.fromSettings(loaded);
     listsBook = contactLists.fromSettings(loaded);
     observedTableSettings = settingsStore.loadObservedTable();
     // HUD-13: restore the persisted keep-visible choice (it used to be
@@ -899,6 +905,7 @@ function initSettingsStore() {
     settingsStore = null;
     widgetSettings = contactsSettings.fromSettings(null);
     widgetPositionBook = widgetPositions.fromSettings(null);
+    overlayLayoutBook = overlayLayout.defaults();
     listsBook = contactLists.fromSettings(null);
     keepOverlayVisible = false;
     rememberedWindow = null;
@@ -935,6 +942,9 @@ function widgetSettingsPayload() {
     // HUD-4 correction: the arranged positions ride with the settings so
     // the overlay renderer can re-apply them on every repaint.
     positions: { ...widgetPositionBook },
+    // Issue #43: the overlay layout block (name-tag offset/scale, list
+    // widget sizes) rides with the settings too.
+    overlayLayout: overlayLayout.normalizeOverlayLayout(overlayLayoutBook),
   };
 }
 
@@ -2463,6 +2473,11 @@ ipcMain.handle("widget-settings:set", (_e, patch) => {
 ipcMain.handle("widget-settings:reset", () => {
   widgetSettings = contactsSettings.normalizeContactsWidgets(null);
   widgetPositionBook = widgetPositions.fromSettings(null);
+  // Issue #43: also clear the editor-managed list widget positions so the
+  // field-picker reset cannot leave stale list placements behind.
+  for (const key of Object.keys(widgetPositionBook)) {
+    if (key === "list:combined" || key.indexOf("list:") === 0) delete widgetPositionBook[key];
+  }
   if (settingsStore) {
     try { settingsStore.resetContactsWidgets(); } catch { /* live reset still applies */ }
   }
@@ -2481,12 +2496,57 @@ ipcMain.handle("widget-settings:reset", () => {
 ipcMain.handle("hud:widget-move", (_event, entryIn) => {
   const entry = widgetPositions.normalizePositionEntry(entryIn);
   if (!entry) return { ok: false, positions: widgetPositionsPayload() };
-  widgetPositionBook[entry.id] = { x: entry.x, y: entry.y };
+  widgetPositionBook[entry.id] = entry.wPct !== undefined
+    ? { x: entry.x, y: entry.y, wPct: entry.wPct, hPct: entry.hPct }
+    : { x: entry.x, y: entry.y };
   if (settingsStore) {
-    try { settingsStore.setPosition(entry.id, entry.x, entry.y); } catch { /* live move still applies */ }
+    try {
+      settingsStore.setPosition(entry.id, entry.x, entry.y,
+        entry.wPct !== undefined ? { wPct: entry.wPct, hPct: entry.hPct } : null);
+    } catch { /* live move still applies */ }
   }
   pushWidgetSettingsToOverlay();
   return { ok: true, positions: widgetPositionsPayload() };
+});
+
+// Issue #43: the overlay layout block (name-tag offset/scale + list
+// widget sizes) edited in the control window's Overlay Layout editor.
+// overlay-layout:get returns the block; overlay-layout:set applies a
+// partial patch; overlay-layout:reset restores the defaults and also
+// clears the list widget positions the editor manages (Reset layout).
+// Every write persists through the settings store and pushes to the
+// overlay through the same hud:widget-settings path as the widget
+// settings, so changes apply immediately.
+ipcMain.handle("overlay-layout:get", () => overlayLayout.normalizeOverlayLayout(overlayLayoutBook));
+
+ipcMain.handle("overlay-layout:set", (_event, patchIn) => {
+  const patch = patchIn && typeof patchIn === "object" ? patchIn : {};
+  const next = overlayLayout.applyPatch(overlayLayoutBook, patch);
+  overlayLayoutBook = next;
+  if (settingsStore) {
+    try { settingsStore.patchOverlayLayout(patch); } catch { /* live change still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  return overlayLayout.normalizeOverlayLayout(overlayLayoutBook);
+});
+
+ipcMain.handle("overlay-layout:reset", () => {
+  overlayLayoutBook = overlayLayout.defaults();
+  // Reset layout also clears the list widget positions the editor
+  // manages ("list:<id>" / "list:combined" entries).
+  const cleared = { ...widgetPositionBook };
+  for (const key of Object.keys(cleared)) {
+    if (key === "list:combined" || key.indexOf("list:") === 0) delete cleared[key];
+  }
+  widgetPositionBook = cleared;
+  if (settingsStore) {
+    try {
+      settingsStore.resetOverlayLayout();
+      settingsStore.patch({ [widgetPositions.POSITIONS_KEY]: {} });
+    } catch { /* live reset still applies */ }
+  }
+  pushWidgetSettingsToOverlay();
+  return overlayLayout.normalizeOverlayLayout(overlayLayoutBook);
 });
 
 // HUD-3: the field picker catalog (the fields the public citizen lookup
