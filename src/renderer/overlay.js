@@ -65,7 +65,23 @@
 
   let tags = [];
   // HUD-3 placement options; defaults match the settings model.
-  let widgetCfg = { enabled: true, layout: "stacked", anchor: "right", gapPx: 4 };
+  let widgetCfg = { enabled: true, layout: "stacked", anchor: "right", gapPx: 4, avatarScalePct: 100 };
+
+  // SENTRY-HUD-Source#42: avatar scale. avatarScalePct (25..200, default
+  // 100) becomes the render config's avatarPx = round(42 * pct / 100), so
+  // 100% = the 42 px default and 25% = 11 px. Missing or garbage values in
+  // the settings payload fall back to 100.
+  const AVATAR_BASE_PX = 42;
+  const AVATAR_SCALE_MIN = 25;
+  const AVATAR_SCALE_MAX = 200;
+  function normalizeAvatarScalePct(raw) {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return 100;
+    return Math.min(AVATAR_SCALE_MAX, Math.max(AVATAR_SCALE_MIN, Math.trunc(n)));
+  }
+  function avatarPxFor(scalePct) {
+    return Math.round((AVATAR_BASE_PX * normalizeAvatarScalePct(scalePct)) / 100);
+  }
   // HUD-4 correction: the arranged widget positions ({ id -> {x, y} })
   // from the main process; applied to every render through the module's
   // overrides so moved widgets keep their place.
@@ -302,6 +318,9 @@
       layout: widgetCfg.layout,
       anchor: widgetCfg.anchor,
       gapPx: widgetCfg.gapPx,
+      // SENTRY-HUD-Source#42: avatar size from the scale setting (the
+      // module defaults to 42 px when this is missing).
+      avatarPx: avatarPxFor(widgetCfg.avatarScalePct),
       overrides: positions,
       onTag: bindDraggable,
       // HUD-4 correction 3: the module applies every placed box through the
@@ -804,8 +823,12 @@
       layout: s.layout === "inline" ? "inline" : "stacked",
       anchor: typeof s.anchor === "string" ? s.anchor : "right",
       gapPx: Number.isFinite(Number(s.gapPx)) ? Number(s.gapPx) : 4,
+      // SENTRY-HUD-Source#42: junk scale falls back to 100 (= 42 px).
+      avatarScalePct: normalizeAvatarScalePct(s.avatarScalePct),
     };
     positions = normalizePositionsBook(s.positions);
+    // The repaint below applies the new avatar size immediately (the
+    // live-update rule: a scale change re-renders the tags at once).
     repaint();
   }
 
