@@ -1753,7 +1753,7 @@ function readerRound(frameBytes, reply, frame) {
   const seq = ++tagsPushSeq;
   if (typeof process !== "undefined" && process.env && process.env.HUD_READER_DEBUG && result && result.debug) {
     const db = result.debug;
-    console.log(`[hud:reader] ${db.frameW}x${db.frameH} unchanged=${db.unchanged} delayMs=${db.delayMs} candidates=${db.candidateCount} names=${db.readNamesCount} unconfirmed=${db.unconfirmedCount} confirmed=${db.confirmedCount}`);
+    console.log(`[hud:reader] ${db.frameW}x${db.frameH} unchanged=${db.unchanged} delayMs=${db.delayMs} candidates=${db.candidateCount} names=${db.readNamesCount} unread=${db.unreadCandidateCount || 0} unconfirmed=${db.unconfirmedCount} confirmed=${db.confirmedCount}`);
   }
   if (result.tags.length) {
     // HUD-3 + issue #24: draw immediately and enrich with sequence guard.
@@ -2293,7 +2293,12 @@ async function readerCaptureRound() {
     const unchanged = Boolean(fp) && fp === lastCapturedFingerprint;
     // Issue #30: keep reading unchanged frames while any plate is still unconfirmed
     // so a steady nameplate confirms within a few seconds instead of waiting on backoff.
-    const needRead = !unchanged || Boolean(typeof supervisor !== "undefined" && supervisor && supervisor.hasUnconfirmedPlates);
+    // Issue #47: keep reading unchanged frames while the supervisor still has
+    // detected-but-unread candidates to retry (the first read of a nameplate
+    // failed and the steady picture will not change on its own), so a missed
+    // steady target is retried instead of skipped until the backoff grows to 10 s.
+    const needRead = !unchanged
+      || Boolean(typeof supervisor !== "undefined" && supervisor && (supervisor.hasUnconfirmedPlates || supervisor.hasUnreadCandidates));
     if (needRead) {
       if (fp) lastCapturedFingerprint = fp;
       const reader = ensureIrisReader();

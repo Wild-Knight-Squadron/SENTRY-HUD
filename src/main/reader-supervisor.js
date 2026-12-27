@@ -25,22 +25,63 @@ const nameRules = require("../renderer/iris-reader/name-rules.js");
 const isContactCode = typeof nameRules.isContactCode === "function" ? nameRules.isContactCode : () => false;
 
 // Fingerprint one raw RGB24 frame (the capture path hands us exactly these
-// bytes). A cheap hash of a sample of bytes keeps the check fast on 1080p
-// frames; identical pictures hash identically, and the backoff only needs
-// "same / different", not collision resistance.
+// bytes). Issue #47: the old fingerprint hashed only ~4096 sampled bytes of
+// the frame, so a small nameplate appearing or changing on an otherwise
+// steady 3440x1440 picture could keep the hash identical and the frame was
+// treated as unchanged (reading skipped). The fingerprint now hashes EVERY
+// pixel of the frame: a small local change anywhere (one nameplate appearing,
+// one glyph flickering) always changes the hash, and identical pictures still
+// hash identically. This is a single sha256 pass over the buffer, cheaper
+// than the old sampled gather.
 function frameFingerprint(frameBytes, width, height) {
   if (!(frameBytes instanceof Uint8Array) || frameBytes.length === 0) return "";
-  const step = Math.max(3, Math.floor(frameBytes.length / 4096) * 3);
   const hash = crypto.createHash("sha256");
-  const sample = new Uint8Array(Math.ceil(frameBytes.length / step));
-  let n = 0;
-  for (let i = 0; i < frameBytes.length; i += step) {
-    sample[n++] = frameBytes[i];
-  }
-  hash.update(sample.subarray(0, n));
+  hash.update(frameBytes);
   // Fold in the dimensions: a resize with an identical picture must count
   // as a change (the overlay must re-place the window).
   hash.update(Buffer.from(String(width) + "x" + String(height), "utf8"));
+  return hash.digest("hex");
+}
+
+// Issue #47: cap unchanged-frame backoff while IRIS still finds candidate
+// nameplates that could not be read on the last round (detected-but-unread,
+// e.g. a fragment from a wrapped two-line name). Such a candidate is evidence
+// a nameplate is present; reading must keep retrying at a short fixed
+// interval instead of backing off to 2s/4s/8s/10s on the steady picture.
+const UNREAD_RETRY_BACKOFF_CAP_MS = 1500;
+
+// Issue #47: a local frame fingerprint that only hashes the region a
+// candidate nameplate occupies. When the picture around the plate is steady
+// the frame hash never changes, so "is this plate still here?" must be
+// answered from the plate's own region: a steady picture with a MOVING plate
+// (in flight) changes the region hash every frame and is a changed frame.
+// The region is padded generously (half the box height on every side) so a
+// small drift cannot slip out of it.
+function regionFingerprint(frameBytes, width, height, box) {
+  if (!(frameBytes instanceof Uint8Array) || frameBytes.length === 0) return "";
+  const w = Number(width);
+  const h = Number(height);
+  if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(h) || h <= 0) return "";
+  const b = box && typeof box === "object" ? box : {};
+  const bx = Number(b.x);
+  const by = Number(b.y);
+  const bw = Number(b.w);
+  const bh = Number(b.h);
+  if (!Number.isFinite(bx) || !Number.isFinite(by)) return "";
+  const bwPx = Number.isFinite(bw) && bw > 0 ? bw : Math.max(8, Math.round(0.08 * w));
+  const bhPx = Number.isFinite(bh) && bh > 0 ? bh : Math.max(8, Math.round(0.02 * h));
+  const pad = Math.max(8, Math.round(bhPx * 0.5));
+  const x0 = Math.max(0, Math.floor(bx - pad));
+  const y0 = Math.max(0, Math.floor(by - pad));
+  const x1 = Math.min(w, Math.ceil(bx + bwPx + pad));
+  const y1 = Math.min(h, Math.ceil(by + bhPx + pad));
+  if (x1 <= x0 || y1 <= y0) return "";
+  const hash = crypto.createHash("sha256");
+  const rowBytes = (x1 - x0) * 3;
+  for (let y = y0; y < y1; y += 1) {
+    hash.update(frameBytes.subarray((y * w + x0) * 3, (y * w + x1) * 3));
+  }
+  hash.update(Buffer.from(String(x0) + "," + String(y0) + "," + String(x1) + "," + String(y1), "utf8"));
   return hash.digest("hex");
 }
 
@@ -128,6 +169,23 @@ function isNearHandle(a, b) {
 const UNCONFIRMED_BACKOFF_CAP_MS = 1500;
 const UNCONFIRMED_STALE_MS = 10000;
 
+// Issue #47: how long a detected-but-unread candidate (the finder saw a
+// nameplate, IRIS could not read a name from it) keeps the reader retrying.
+// After this the retry cap relaxes and normal backoff resumes, so a steady
+// picture that only ever yields unreadable fragments (ship names, HUD
+// clutter) does not pin the reader at 1.5s forever.
+const UNREAD_RETRY_MAX_MS = 15000;
+
+// Issue #47: a candidate is counted "unread" (evidence a nameplate is
+// present but could not be read) when it carries a plausible geometry but
+// no accepted name. Junk items are dropped.
+function itemIsUnreadCandidate(it) {
+  if (!it || typeof it !== "object") return false;
+  const name = String(it.name == null ? "" : it.name).trim();
+  if (name) return false;
+  return Number.isFinite(Number(it.x)) && Number.isFinite(Number(it.y));
+}
+
 function createReaderSupervisor(deps) {
   const d = deps && typeof deps === "object" ? deps : {};
   const confirm = d.confirm;
@@ -170,11 +228,30 @@ function createReaderSupervisor(deps) {
     return count;
   }
 
+  // Issue #47: detected-but-unread candidates from the last round that
+  // carried a read reply, with the time they were seen. Count only, no
+  // text (the reader never stores candidate fragments).
+  let unreadBoxes = [];
+  let unreadAtMs = 0;
+  // Issue #47: local region fingerprints of the plates held from the last
+  // read round, keyed by plate id. A steady full-frame hash with a changed
+  // region hash means the picture is NOT steady (a plate moved).
+  let plateRegions = new Map();
+
+  // Issue #47: true while unread candidates were seen recently enough to
+  // keep the reader retrying a steady frame (bounded by UNREAD_RETRY_MAX_MS).
+  function hasRecentUnreadCandidates(nowMs) {
+    return unreadBoxes.length > 0 && nowMs - unreadAtMs <= UNREAD_RETRY_MAX_MS;
+  }
+
   function reset() {
     lastFingerprint = "";
     unchangedRounds = 0;
     heldPlates.clear();
     confirmed = [];
+    unreadBoxes = [];
+    unreadAtMs = 0;
+    plateRegions = new Map();
     if (states && typeof states.clear === "function") states.clear();
   }
 
@@ -197,7 +274,24 @@ function createReaderSupervisor(deps) {
       };
     }
     const fp = frameFingerprint(frameBytes, frameW, frameH);
-    const unchanged = fp === lastFingerprint;
+    const hasFreshReply = Boolean(reply && reply.type === "result" && confirm && typeof confirm.confirmFromTags === "function");
+    let unchanged = fp === lastFingerprint;
+    // Issue #47: a steady full-frame fingerprint is not proof the picture is
+    // steady. When the previous round held plates, compare each plate's
+    // local region: any region whose pixels changed (a plate moving in
+    // flight, a glyph flickering) makes this a CHANGED frame, so the
+    // confirmation rules keep running instead of skipping IRIS.
+    if (unchanged && hasFreshReply && plateRegions.size > 0) {
+      for (const entry of heldPlates.values()) {
+        const box = { x: entry.x * frameW, y: entry.y * frameH, w: (entry.w || 0.08) * frameW, h: (entry.h || 0.02) * frameH };
+        const rfp = regionFingerprint(frameBytes, frameW, frameH, box);
+        const prev = plateRegions.get(entry.id);
+        if (rfp && prev && rfp !== prev) {
+          unchanged = false;
+          break;
+        }
+      }
+    }
     if (unchanged) {
       unchangedRounds += 1;
     } else {
@@ -212,21 +306,55 @@ function createReaderSupervisor(deps) {
     }
 
     const hadUnconfirmed = countUnconfirmed(nowMs) > 0;
-    const hasFreshReply = Boolean(reply && reply.type === "result" && confirm && typeof confirm.confirmFromTags === "function");
+    // Issue #47: record detected-but-unread candidates from this reply so a
+    // steady picture that may hold an unread nameplate keeps the reader
+    // retrying (needRead stays true and the backoff stays capped). Count
+    // only, no text is stored.
+    let unreadCandidateCount = 0;
+    if (hasFreshReply) {
+      const items = Array.isArray(reply.items) ? reply.items : [];
+      unreadBoxes = [];
+      for (const it of items) {
+        if (!itemIsUnreadCandidate(it)) continue;
+        unreadCandidateCount += 1;
+        if (unreadBoxes.length < 32) {
+          unreadBoxes.push({
+            x: Number(it.x) / frameW,
+            y: Number(it.y) / frameH,
+            w: Number(it.w) / frameW,
+            h: Number(it.h) / frameH,
+          });
+        }
+      }
+      unreadAtMs = nowMs;
+    }
+    const hasUnreadRetry = hasRecentUnreadCandidates(nowMs);
 
     // Issue #30: when the picture is unchanged AND no plates are waiting to
     // confirm (or no fresh reply was supplied), skip confirmation and keep
     // already-confirmed names (#17 retention). When plates ARE still
     // unconfirmed and a fresh reply arrived, keep feeding confirmation so a
     // steady nameplate confirms within a few seconds.
-    if (unchanged && (!hadUnconfirmed || !hasFreshReply)) {
+    // Issue #47: a fresh reply while the picture is unchanged ALSO keeps
+    // confirmation running when it carries detected-but-unread candidates
+    // (the first read of a nameplate failed and the steady picture will not
+    // change on its own), and an unchanged frame with no fresh reply keeps
+    // the reader retrying while unread candidates are recent. Skipping is
+    // only allowed when there is nothing left to confirm AND nothing new to
+    // read; the delay stays capped while a retry is owed.
+    const skipConfirmation = unchanged
+      && !hasFreshReply
+      && !hadUnconfirmed
+      && !(hasUnreadRetry && Boolean(reply));
+    if (skipConfirmation) {
       const rawDelay = backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000;
-      const delayMs = hadUnconfirmed ? Math.min(rawDelay, UNCONFIRMED_BACKOFF_CAP_MS) : rawDelay;
+      let delayMs = rawDelay;
+      if (hadUnconfirmed || hasUnreadRetry) delayMs = Math.min(rawDelay, UNCONFIRMED_BACKOFF_CAP_MS);
       return {
         delayMs,
         tags: confirmed.slice(),
         stats: { confirmedRead: 0, heldCount: confirmed.length, sentCount: confirmed.length },
-        debug: { frameW, frameH, unchanged: true, delayMs, candidateCount: 0, readNamesCount: 0, unconfirmedCount: countUnconfirmed(nowMs), confirmedCount: confirmed.length },
+        debug: { frameW, frameH, unchanged: true, delayMs, candidateCount: 0, readNamesCount: 0, unreadCandidateCount: 0, unconfirmedCount: countUnconfirmed(nowMs), confirmedCount: confirmed.length },
       };
     }
     let confirmedRead = 0;
@@ -287,7 +415,7 @@ function createReaderSupervisor(deps) {
         const x = clamp01(r.output.box ? r.output.box.x : r.tag.x);
         const y = clamp01(r.output.box ? r.output.box.y : r.tag.y);
         confirmedRead += 1;
-        heldPlates.set(id, { id, display: String(r.output.name), x, y, lastSeenMs: nowMs });
+        heldPlates.set(id, { id, display: String(r.output.name), x, y, w: Number.isFinite(Number(r.output.box ? r.output.box.w : null)) ? Number(r.output.box.w) : 0.08, h: Number.isFinite(Number(r.output.box ? r.output.box.h : null)) ? Number(r.output.box.h) : 0.02, lastSeenMs: nowMs });
       }
       // Position-based jitter tracking: if an unconfirmed OCR read lands right
       // on top of an already-held plate with at most a 1-char spelling difference,
@@ -309,6 +437,19 @@ function createReaderSupervisor(deps) {
           }
         }
       }
+      // Issue #47: remember the local regions of the plates held after this
+      // round, so the next "unchanged" full-frame hash can still be proven
+      // non-steady by a changed plate region.
+      const nextRegions = new Map();
+      for (const entry of heldPlates.values()) {
+        nextRegions.set(entry.id, regionFingerprint(frameBytes, frameW, frameH, {
+          x: entry.x * frameW,
+          y: entry.y * frameH,
+          w: (entry.w || 0.08) * frameW,
+          h: (entry.h || 0.02) * frameH,
+        }));
+      }
+      plateRegions = nextRegions;
     }
     // Prune plates whose hold window has expired.
     for (const [id, entry] of heldPlates.entries()) {
@@ -316,16 +457,25 @@ function createReaderSupervisor(deps) {
         heldPlates.delete(id);
       }
     }
+    // Issue #47: drop the region fingerprints of plates that left the view.
+    for (const id of Array.from(plateRegions.keys())) {
+      if (!heldPlates.has(id)) plateRegions.delete(id);
+    }
     rebuildConfirmed();
     const heldCount = Math.max(0, confirmed.length - confirmedRead);
     const unconfirmedCount = countUnconfirmed(nowMs);
+    const stillUnreadRetry = hasRecentUnreadCandidates(nowMs);
     const rawDelay = backoff ? backoff.backoffDelay(unchangedRounds, 1000, 10000) : 1000;
-    const delayMs = unconfirmedCount > 0 ? Math.min(rawDelay, UNCONFIRMED_BACKOFF_CAP_MS) : rawDelay;
+    let delayMs = rawDelay;
+    if (unconfirmedCount > 0 || stillUnreadRetry) delayMs = Math.min(rawDelay, UNCONFIRMED_BACKOFF_CAP_MS);
     return {
       delayMs,
       tags: confirmed.slice(),
       stats: { confirmedRead, heldCount, sentCount: confirmed.length },
-      debug: { frameW, frameH, unchanged, delayMs, candidateCount, readNamesCount, unconfirmedCount, confirmedCount: confirmed.length },
+      debug: {
+        frameW, frameH, unchanged, delayMs, candidateCount, readNamesCount,
+        unreadCandidateCount, unconfirmedCount, confirmedCount: confirmed.length,
+      },
     };
   }
 
@@ -335,6 +485,10 @@ function createReaderSupervisor(deps) {
     get confirmedNames() { return confirmed.slice(); },
     get unchangedRounds() { return unchangedRounds; },
     get hasUnconfirmedPlates() { return countUnconfirmed(d.now ? d.now() : Date.now()) > 0; },
+    // Issue #47: true while a steady frame may still hold a nameplate the
+    // reader could not read (detected-but-unread candidates from a recent
+    // round). main.js keeps reading unchanged frames while this is true.
+    get hasUnreadCandidates() { return hasRecentUnreadCandidates(d.now ? d.now() : Date.now()); },
   };
 }
 
@@ -344,7 +498,10 @@ module.exports = {
   isNearHandle,
   UNCONFIRMED_BACKOFF_CAP_MS,
   UNCONFIRMED_STALE_MS,
+  UNREAD_RETRY_MAX_MS,
   frameFingerprint,
+  regionFingerprint,
+  itemIsUnreadCandidate,
   replyToOverlayTags,
   createReaderSupervisor,
 };

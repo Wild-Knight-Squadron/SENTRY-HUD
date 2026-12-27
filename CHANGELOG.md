@@ -28,7 +28,16 @@ the version numbers follow the SENTRY Overlay release line.
   the hydrated field values for the table view), and the overlay falls back
   to the player handle when a name is missing, so every player shows under
   their group.
-
+- **Name reader missed a steady target for several seconds (issue #47).**
+  Looking at a target for a few seconds no longer depends on the picture
+  changing: a steady frame whose first read of a nameplate failed keeps the
+  reader retrying (detected-but-unread candidates keep the round coming and
+  cap the backoff), the frame fingerprint now hashes every pixel so a small
+  nameplate appearing on a steady 3440x1440 picture counts as a change, a
+  moving plate is proven non-steady by its own region hash, and a player
+  name wrapped onto two lines is read as one joined handle instead of
+  one-line-at-a-time fragments. The HUD_READER_DEBUG per-round log now also
+  reports the unread-candidate count.
 - **Ctrl+Shift+S interact-mode shortcut on Wayland (issue #3).** A crashed HUD
   copy no longer leaves its Wayland shortcut helper running while it holds
   the Ctrl+Shift+S binding, and a fresh HUD start is not left without its
