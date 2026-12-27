@@ -16,7 +16,8 @@
  *     anchor: "right",
  *     gapPx: 4,
  *     showPlayerAvatar: false,
- *     showMainOrgAvatar: false
+ *     showMainOrgAvatar: false,
+ *     showNameTagFieldLabels: false  // v0.1.6 issue #48: show "Main org: " etc. prefixes
  *   }
  * }
  */
@@ -124,6 +125,10 @@ function normalizeContactsWidgets(raw) {
     gapPx: gap,
     showPlayerAvatar: src.showPlayerAvatar === true,
     showMainOrgAvatar: src.showMainOrgAvatar === true,
+    // Issue #48: one global checkbox for the field-name prefixes on the
+    // name-tag lines ("Main org: ...", "Rank: ...", "Rep <score>"). Off by
+    // default; only a literal true turns it on (garbage -> false).
+    showNameTagFieldLabels: src.showNameTagFieldLabels === true,
   };
 }
 

@@ -58,6 +58,9 @@ const ui = require("../packages/sentry-overlay-ui/sentry-overlay-ui.js");
   };
   const lines = citizenFields.infoLines({
     fieldsMap: map,
+    // Issue #48: prefixed rendering requires the field-label flag on;
+    // the off-by-default bare rendering is covered in test_hud48.
+    showFieldLabels: true,
     fields: [
       "mainOrg.sid",
       "mainOrg.primaryActivity",

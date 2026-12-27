@@ -183,7 +183,7 @@
     return prefix + ": " + text;
   }
 
-  function linesFromFieldsMap(fieldsMap, fieldIds) {
+  function linesFromFieldsMap(fieldsMap, fieldIds, showLabels) {
     const lines = [];
     const push = (field, text, tone) => {
       const t = trimStr(text, TEXT_MAX);
@@ -214,14 +214,17 @@
         const raw = fieldsMap[key];
         const text = formatValue(entry || { type: "text" }, raw);
         if (!text) continue;
-        push(id, labeledText(key, text), toneFor(key, raw));
+        // Issue #48: with the field labels off (default) every line shows
+        // only the value - the trim then applies to the value itself, so a
+        // hidden label never shortens it.
+        push(id, showLabels === true ? labeledText(key, text) : text, toneFor(key, raw));
       }
     }
     return lines;
   }
 
   // Legacy path: public citizen record + optional repView (pre-hydration).
-  function linesFromRecord(record, fieldIds, repView) {
+  function linesFromRecord(record, fieldIds, repView, showLabels) {
     const lines = [];
     const push = (field, text, tone) => {
       const t = trimStr(text, TEXT_MAX);
@@ -261,7 +264,9 @@
         if (!rep) continue;
         if (field === "reputation" || field === "player.repScore") {
           if (rep.score !== null && rep.score !== undefined) {
-            push(field, "Rep " + rep.score + (rep.quorumMet ? "" : " (provisional)"),
+            // Issue #48: "Rep " is a field-name prefix too - off by default.
+            const repText = String(rep.score) + (rep.quorumMet ? "" : " (provisional)");
+            push(field, showLabels === true ? "Rep " + repText : repText,
               rep.score >= 60 ? "good" : rep.score <= 30 ? "bad" : "neutral");
           } else if (rep.quorumMet === false) {
             push(field, "Rep: not enough ratings yet", "neutral");
@@ -285,18 +290,21 @@
   }
 
   /**
-   * infoLines({ record, fields, repView, fieldsMap }) -> [{ field, text, tone }].
+   * infoLines({ record, fields, repView, fieldsMap, showFieldLabels }) -> [{ field, text, tone }].
    * Prefer opts.fieldsMap (hydrated catalog map). Else use record + repView.
+   * opts.showFieldLabels (issue #48) defaults to false: name-tag lines show
+   * bare values; true keeps the today's prefixed rendering.
    */
   function infoLines(input) {
     try {
       const opts = input && typeof input === "object" ? input : {};
       const fieldIds = (Array.isArray(opts.fields) ? opts.fields : [])
         .filter((f) => typeof f === "string" && f.trim());
+      const showLabels = opts.showFieldLabels === true;
       const fieldsMap = opts.fieldsMap && typeof opts.fieldsMap === "object" ? opts.fieldsMap : null;
-      if (fieldsMap) return linesFromFieldsMap(fieldsMap, fieldIds);
+      if (fieldsMap) return linesFromFieldsMap(fieldsMap, fieldIds, showLabels);
       const record = opts.record && typeof opts.record === "object" ? opts.record : null;
-      return linesFromRecord(record, fieldIds, opts.repView || null);
+      return linesFromRecord(record, fieldIds, opts.repView || null, showLabels);
     } catch {
       return [];
     }

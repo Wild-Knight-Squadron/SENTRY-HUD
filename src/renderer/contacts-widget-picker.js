@@ -26,6 +26,7 @@
   const resetBtn = $("cw-reset");
   const playerAvatarBox = $("cw-player-avatar");
   const orgAvatarBox = $("cw-org-avatar");
+  const fieldLabelsBox = $("cw-field-labels");
   if (!shownList || !availableList || !enabledBox || !gapBox || !anchorBox) return;
 
   const GROUP_ORDER = ["player", "reputation", "intel", "mainOrg", "affiliateOrgs", "orgs"];
@@ -43,6 +44,7 @@
   let signedIn = false;
   let showPlayerAvatar = false;
   let showMainOrgAvatar = false;
+  let showNameTagFieldLabels = false;
   let persistTimer = null;
 
   function showError(msg) {
@@ -70,14 +72,18 @@
       layout: currentLayout(),
       showPlayerAvatar: playerAvatarBox ? playerAvatarBox.checked === true : showPlayerAvatar,
       showMainOrgAvatar: orgAvatarBox ? orgAvatarBox.checked === true : showMainOrgAvatar,
+      // Issue #48: global field-name prefixes on the name-tag lines.
+      showNameTagFieldLabels: fieldLabelsBox ? fieldLabelsBox.checked === true : showNameTagFieldLabels,
     }, extra || {});
     return api.set(body).then((payload) => {
       if (!payload || typeof payload !== "object") throw new Error("bad payload");
       fields = Array.isArray(payload.fields) ? payload.fields.slice() : fields;
       showPlayerAvatar = payload.showPlayerAvatar === true;
       showMainOrgAvatar = payload.showMainOrgAvatar === true;
+      showNameTagFieldLabels = payload.showNameTagFieldLabels === true;
       if (playerAvatarBox) playerAvatarBox.checked = showPlayerAvatar;
       if (orgAvatarBox) orgAvatarBox.checked = showMainOrgAvatar;
+      if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
       showError(null);
       render();
       return payload;
@@ -274,8 +280,10 @@
       if (radio) radio.checked = true;
       showPlayerAvatar = p.showPlayerAvatar === true;
       showMainOrgAvatar = p.showMainOrgAvatar === true;
+      showNameTagFieldLabels = p.showNameTagFieldLabels === true;
       if (playerAvatarBox) playerAvatarBox.checked = showPlayerAvatar;
       if (orgAvatarBox) orgAvatarBox.checked = showMainOrgAvatar;
+      if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
       applyAccount(account && account.account ? account.account : account);
       showError(null);
       render();
@@ -295,6 +303,9 @@
     if (orgAvatarBox) {
       orgAvatarBox.addEventListener("change", () => persist({ showMainOrgAvatar: orgAvatarBox.checked }));
     }
+    if (fieldLabelsBox) {
+      fieldLabelsBox.addEventListener("change", () => persist({ showNameTagFieldLabels: fieldLabelsBox.checked }));
+    }
     if (resetBtn) {
       resetBtn.addEventListener("click", () => {
         api.reset().then((payload) => {
@@ -307,8 +318,10 @@
           if (radio) radio.checked = true;
           showPlayerAvatar = payload.showPlayerAvatar === true;
           showMainOrgAvatar = payload.showMainOrgAvatar === true;
+          showNameTagFieldLabels = payload.showNameTagFieldLabels === true;
           if (playerAvatarBox) playerAvatarBox.checked = showPlayerAvatar;
           if (orgAvatarBox) orgAvatarBox.checked = showMainOrgAvatar;
+          if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
           showError(null);
           render();
         }, (err) => {

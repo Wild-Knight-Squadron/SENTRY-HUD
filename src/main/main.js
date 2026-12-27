@@ -932,6 +932,9 @@ function widgetSettingsPayload() {
     gapPx: widgetSettings.gapPx,
     showPlayerAvatar: widgetSettings.showPlayerAvatar === true,
     showMainOrgAvatar: widgetSettings.showMainOrgAvatar === true,
+    // Issue #48: one global flag for the field-name prefixes on the
+    // name-tag lines; the overlay repushes enriched tags on change.
+    showNameTagFieldLabels: widgetSettings.showNameTagFieldLabels === true,
     // HUD-4 correction: the arranged positions ride with the settings so
     // the overlay renderer can re-apply them on every repaint.
     positions: { ...widgetPositionBook },
@@ -1250,7 +1253,7 @@ async function enrichTagsForOverlay(tags) {
     if (res.state === "ready") {
       tag.display = citizenFieldsDisplayName(res.record, tag.display);
       tag.repHandle = String((res.record && res.record.profile && res.record.profile.handle) || tag.display);
-      tag.lines = citizenInfoLines(res.record, widgetSettings.fields);
+      tag.lines = citizenInfoLines(res.record, widgetSettings.fields, null, null, widgetSettings.showNameTagFieldLabels === true);
       tag.state = "ready";
       records.set(tag.id, res.record);
     } else if (res.state === "looking") {
@@ -1286,7 +1289,7 @@ async function enrichTagsForOverlay(tags) {
         const view = views[`citizen/${String(tag.repHandle).trim().toLowerCase()}`] || null;
         if (view) {
           tag.repView = view;
-          tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view);
+          tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, view, null, widgetSettings.showNameTagFieldLabels === true);
         }
       }
     }
@@ -1579,7 +1582,7 @@ async function hydrateOverlayTags(tags, records, rowsById) {
         }
         // Issue #26: rebuild info lines from the hydrated catalog map so
         // any picked field (Main org vs Affiliate, rep, intel, ...) shows.
-        tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, tag.repView || null, fields);
+        tag.lines = citizenInfoLines(records.get(tag.id) || null, widgetSettings.fields, tag.repView || null, fields, widgetSettings.showNameTagFieldLabels === true);
         // Avatar toggles: only data: URIs (or empty). Missing avatar -> omit.
         if (widgetSettings.showPlayerAvatar === true) {
           const av = fields["player.avatar"];
@@ -1609,13 +1612,15 @@ function citizenFieldsDisplayName(record, fallback) {
   return name || fallback;
 }
 
-function citizenInfoLines(record, fields, repView, fieldsMap) {
+function citizenInfoLines(record, fields, repView, fieldsMap, showFieldLabels) {
   const mod = require("../renderer/citizen-fields.js");
   return mod.infoLines({
     record,
     fields: Array.isArray(fields) ? fields : [],
     repView: repView || null,
     fieldsMap: fieldsMap && typeof fieldsMap === "object" ? fieldsMap : null,
+    // Issue #48: off by default (bare values on the name tags).
+    showFieldLabels: showFieldLabels === true,
   });
 }
 
@@ -2417,6 +2422,7 @@ ipcMain.handle("contacts-widgets:set", (_e, patch) => {
   if (p.gapPx !== undefined) next.gapPx = p.gapPx;
   if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
   if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
+  if (typeof p.showNameTagFieldLabels === "boolean") next.showNameTagFieldLabels = p.showNameTagFieldLabels;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   if (settingsStore) {
     try { settingsStore.patch({ [contactsSettings.SETTINGS_KEY]: widgetSettings }); } catch { /* live change still applies */ }
@@ -2447,6 +2453,7 @@ ipcMain.handle("widget-settings:set", (_e, patch) => {
   if (p.gapPx !== undefined) next.gapPx = p.gapPx;
   if (typeof p.showPlayerAvatar === "boolean") next.showPlayerAvatar = p.showPlayerAvatar;
   if (typeof p.showMainOrgAvatar === "boolean") next.showMainOrgAvatar = p.showMainOrgAvatar;
+  if (typeof p.showNameTagFieldLabels === "boolean") next.showNameTagFieldLabels = p.showNameTagFieldLabels;
   widgetSettings = contactsSettings.normalizeContactsWidgets(next);
   // Persist (a failed write never blocks the live change).
   if (settingsStore) {
