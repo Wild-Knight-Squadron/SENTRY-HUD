@@ -2519,6 +2519,10 @@ ipcMain.handle("hud:widget-move", (_event, entryIn) => {
 // settings, so changes apply immediately.
 ipcMain.handle("overlay-layout:get", () => overlayLayout.normalizeOverlayLayout(overlayLayoutBook));
 
+// Issue #43: the arranged positions book alone, for the Overlay Layout
+// editor (the same shape hud:widget-move returns and the overlay applies).
+ipcMain.handle("widget-positions:get", () => widgetPositionsPayload());
+
 ipcMain.handle("overlay-layout:set", (_event, patchIn) => {
   const patch = patchIn && typeof patchIn === "object" ? patchIn : {};
   const next = overlayLayout.applyPatch(overlayLayoutBook, patch);

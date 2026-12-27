@@ -7,6 +7,9 @@
         content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
   <title>SENTRY-HUD</title>
   <link rel="stylesheet" href="settings.css">
+  <!-- Issue #43: the real name-tag look for the Overlay Layout editor's
+       live demonstration (same stylesheet the in-game overlay uses). -->
+  <link rel="stylesheet" href="../../packages/sentry-overlay-ui/sentry-overlay-ui.css">
 </head>
 <body>
   <main class="panel">
@@ -207,6 +210,10 @@
   <script src="../shared/field-catalog.js"></script>
   <script src="../shared/list-table.js"></script>
   <script src="../../packages/sentry-overlay-ui/sentry-overlay-ui.js"></script>
+  <!-- Issue #43: the pure overlay-layout model (shared with the main
+       process; UMD) must load BEFORE the editor that uses its geometry
+       helpers. -->
+  <script src="../main/overlay-layout.js"></script>
   <script src="overlay-editor.js"></script>
   <script src="settings.js"></script>
   <script src="auth-state.js"></script>

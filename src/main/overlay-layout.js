@@ -25,6 +25,18 @@
 
 "use strict";
 
+// Issue #43: UMD wrapper so the SAME module serves the main process
+// (require) and the settings window's Overlay Layout editor (a plain
+// <script> tag; the geometry helpers are pure and shared, so the editor
+// and its unit tests exercise the exact code the main process persists).
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) {
+    module.exports = factory();
+  } else {
+    root.SentryHudOverlayLayout = factory();
+  }
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+
 const LAYOUT_KEY = "overlayLayout";
 
 const TAG_OFFSET_MIN = -0.5;
@@ -286,7 +298,7 @@ function alignmentGuides(box, others, size, opts) {
   return { x: snap(moving.x, targets.x), y: snap(moving.y, targets.y) };
 }
 
-module.exports = {
+return {
   LAYOUT_KEY,
   GRID_PX,
   TAG_OFFSET_MIN,
@@ -312,3 +324,5 @@ module.exports = {
   clampResize,
   alignmentGuides,
 };
+
+});
