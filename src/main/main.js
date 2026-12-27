@@ -1120,21 +1120,24 @@ function contactListsPayload() {
     if (expanded) {
       orderedRows = listTable.sortRows(selectedRows.map((r) => ({ ...r, name: r.handle })), v.tableSort, v.tableDir);
     }
-    const rows = orderedRows.slice(0, rowCap)
-      .map((r) => {
-        const row = {
-          id: r.id,
-          name: r.handle,
-          org: r.org,
-          rep: r.rep,
-          conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
-          playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
-        };
-        // Hydrated catalog values (issue #25) ride along for table columns.
-        const rf = expanded ? fieldsForRow(r) : null;
-        if (rf) row.fields = { ...rf };
-        return row;
-      });
+    // Issue #45: one shared row shaper for flat AND grouped rows, so the
+    // rows under a group header have the same display shape as the flat
+    // rows (name: r.handle, plus hydrated fields for the table view).
+    const shapeRow = (r) => {
+      const row = {
+        id: r.id,
+        name: r.handle,
+        org: r.org,
+        rep: r.rep,
+        conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
+        playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
+      };
+      // Hydrated catalog values (issue #25) ride along for table columns.
+      const rf = expanded ? fieldsForRow(r) : null;
+      if (rf) row.fields = { ...rf };
+      return row;
+    };
+    const rows = orderedRows.slice(0, rowCap).map((r) => shapeRow(r));
     // v0.1.6 (issue #28 part 3): the overlay list widgets render group
     // headers and the "needs sign-in" note. The payload carries the list's
     // grouping field, the grouped rows (group value + count; "No value"
@@ -1142,6 +1145,15 @@ function contactListsPayload() {
     const groupBy = typeof v.groupBy === "string" ? v.groupBy : "";
     const groups = groupBy && typeof contactLists.groupRows === "function"
       ? contactLists.groupRows(selectedRows, groupBy)
+      : null;
+    // Issue #45: shape the grouped rows exactly like the flat rows (the
+    // group rows used to carry only raw handles, so the overlay drew an
+    // empty line per player). Group metadata (key/label/count/noValue)
+    // is unchanged.
+    const shapedGroups = Array.isArray(groups)
+      ? groups.map((g) => (g && typeof g === "object" && Array.isArray(g.rows)
+        ? { ...g, rows: g.rows.map((r) => shapeRow(r)) }
+        : g))
       : null;
     const needsSignIn = !signedInForLists && typeof contactLists.listUsesPrivate === "function"
       && contactLists.listUsesPrivate(v);
@@ -1153,7 +1165,7 @@ function contactListsPayload() {
       fallOffMinutes: Number(v.fallOffMinutes) || Number(listsBook.defaultFallOffMinutes) || 10,
       fields: v.fields.slice(),
       groupBy,
-      groups: Array.isArray(groups) ? groups : null,
+      groups: shapedGroups,
       needsSignIn: Boolean(needsSignIn),
       rows,
       total: selectedRows.length,
@@ -1167,11 +1179,22 @@ function contactListsPayload() {
       tableMainOrgAvatar: v.tableMainOrgAvatar === true,
     });
   }
+  // Issue #45: the grouped-lists options (temporarily show + flash new
+  // players in collapsed groups) travel with the payload so a settings
+  // change reaches the overlay without a restart. Defaults are on when
+  // the store is unavailable (the sandbox/test seam).
+  const groupedListsRaw = (settingsStore && typeof settingsStore.loadGroupedLists === "function")
+    ? settingsStore.loadGroupedLists()
+    : null;
   return {
     state: contactRowsState,
     repAvailable: anyRep,
     overlayLayout: listsBook.overlayLayout === "combined" ? "combined" : "per-list",
     defaultFallOffMinutes: Number(listsBook.defaultFallOffMinutes) || 10,
+    groupedLists: {
+      collapsedGroupNewPlayerPeek: !(groupedListsRaw && groupedListsRaw.collapsedGroupNewPlayerPeek === false),
+      collapsedGroupFlashNewPlayer: !(groupedListsRaw && groupedListsRaw.collapsedGroupFlashNewPlayer === false),
+    },
     lists: out,
     message: contactRowsState === "error" ? "The contact lookups did not answer. Try again." : "",
   };
@@ -2592,6 +2615,32 @@ ipcMain.handle("contact-lists:refresh", async () => refreshContactLists());
 
 // Push the current payload without rebuilding (the overlay reload path).
 ipcMain.handle("contact-lists:payload", () => contactListsPayload());
+
+// Issue #45: the grouped-lists options (two booleans, both default on).
+// The control window's Filter Lists tab edits them; a change is persisted
+// and pushed to the overlay immediately (no restart needed). Only real
+// booleans are accepted; anything else normalizes to the enabled default.
+function groupedListsOptionsOf(o) {
+  const s = o && typeof o === "object" ? o : {};
+  return {
+    collapsedGroupNewPlayerPeek: s.collapsedGroupNewPlayerPeek === false ? false : true,
+    collapsedGroupFlashNewPlayer: s.collapsedGroupFlashNewPlayer === false ? false : true,
+  };
+}
+ipcMain.handle("grouped-lists:options-get", () => {
+  const raw = (settingsStore && typeof settingsStore.loadGroupedLists === "function")
+    ? settingsStore.loadGroupedLists()
+    : null;
+  return groupedListsOptionsOf(raw);
+});
+ipcMain.handle("grouped-lists:options-set", (_event, optsIn) => {
+  const next = groupedListsOptionsOf(optsIn);
+  if (settingsStore && typeof settingsStore.saveGroupedLists === "function") {
+    try { settingsStore.saveGroupedLists(next); } catch { /* live change still applies */ }
+  }
+  pushContactListsToOverlay();
+  return next;
+});
 
 // --- HUD-5: optional sign-in (ticket 1416) ---
 //

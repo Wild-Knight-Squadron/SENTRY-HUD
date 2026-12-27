@@ -97,6 +97,140 @@
   // shown list: { id, name, selected, repUnavailable, fields, rows, total }).
   let contactListsPayloadData = null;
 
+  // --- issue #45: group collapse + new-player peek/flash in collapsed
+  // groups. All of this is renderer memory for the session (not persisted):
+  // collapsed state, the per-group membership of the previous payload, and
+  // the running temporary-row timers. The timers run on the page's
+  // setTimeout so they can be cleared when the window unloads. ---
+  const PEEK_MS = 10000; // a new player stays under a collapsed group for 10 s
+  const collapsedGroups = new Set();   // "listId|groupKey" currently collapsed
+  const firstPayloadDone = new Set();  // listIds whose first payload was ingested
+  const prevMembers = new Map();       // "listId|groupKey" -> Set of handles (last payload)
+  const activeTemp = new Map();        // "listId|groupKey|handle" -> { kind: "peek"|"flash", timer }
+  let groupedOpts = { collapsedGroupNewPlayerPeek: true, collapsedGroupFlashNewPlayer: true };
+
+  function groupKeyOf(listId, groupKey) {
+    return String(listId == null ? "" : listId) + "|" + String(groupKey == null ? "" : groupKey);
+  }
+  function tempKeyOf(listId, groupKey, handle) {
+    return groupKeyOf(listId, groupKey) + "|" + String(handle == null ? "" : handle);
+  }
+  // The player identity of a row (payload rows carry name: handle).
+  function handleOfRow(r) {
+    if (!r || typeof r !== "object") return "";
+    const h = r.handle != null && r.handle !== "" ? r.handle : r.name;
+    return String(h == null ? "" : h).trim();
+  }
+  // Display name with the r.name ?? r.handle fallback (issue #45 keeps the
+  // renderer safe even for unshaped group rows).
+  function displayNameOf(r) {
+    const n = r && r.name != null && r.name !== "" ? r.name : (r && r.handle != null ? r.handle : "");
+    return String(n == null ? "" : n);
+  }
+  function clearGroupTemp(listId, groupKey) {
+    const prefix = groupKeyOf(listId, groupKey) + "|";
+    for (const k of Array.from(activeTemp.keys())) {
+      if (k.indexOf(prefix) !== 0) continue;
+      const entry = activeTemp.get(k);
+      if (entry && typeof clearTimeout === "function") clearTimeout(entry.timer);
+      activeTemp.delete(k);
+    }
+  }
+  function clearAllTemp() {
+    for (const entry of activeTemp.values()) {
+      if (entry && typeof clearTimeout === "function") clearTimeout(entry.timer);
+    }
+    activeTemp.clear();
+  }
+  // Arm one 10-second timer. A repeated payload never resets a running
+  // timer or re-triggers it for a player already shown (issue #45).
+  function armTemp(key, kind) {
+    if (activeTemp.has(key)) return;
+    const timer = setTimeout(() => {
+      activeTemp.delete(key);
+      renderContactLists();
+    }, PEEK_MS);
+    activeTemp.set(key, { kind: kind, timer: timer });
+  }
+
+  // issue #45: track per-group membership across payloads and detect
+  // players that are new to a group. The FIRST payload for a list only
+  // seeds membership (existing players must not be treated as new).
+  // After that: a new player in a COLLAPSED group arms a temporary 10 s
+  // row ("peek") when the option is on; a new player in an EXPANDED group
+  // arms a 10 s flash of its row when the flash option is on. Players
+  // that fell off the list or left the group lose their temporary row and
+  // timer immediately.
+  function ingestListPayloads(p) {
+    const lists = p && Array.isArray(p.lists) ? p.lists : [];
+    for (const v of lists) {
+      if (!v || typeof v !== "object") continue;
+      const id = String(v.id == null ? "" : v.id);
+      if (!id) continue;
+      const groups = Array.isArray(v.groups) ? v.groups : [];
+      if (!groups.length) { firstPayloadDone.add(id); continue; }
+      const members = new Map(); // groupKey -> Set(handles)
+      for (const g of groups) {
+        if (!g || typeof g !== "object") continue;
+        const gkey = String(g.key == null ? "" : g.key);
+        const hs = new Set();
+        for (const r of (Array.isArray(g.rows) ? g.rows : [])) {
+          const h = handleOfRow(r);
+          if (h) hs.add(h);
+        }
+        members.set(gkey, hs);
+      }
+      const seeded = firstPayloadDone.has(id);
+      firstPayloadDone.add(id);
+      if (!seeded) {
+        for (const [gkey, hs] of members) prevMembers.set(groupKeyOf(id, gkey), new Set(hs));
+        continue;
+      }
+      // Remove temporary rows/timers for players that are no longer in
+      // their group (fell off the list or moved to another group).
+      for (const [gkey, hs] of members) {
+        const prefix = groupKeyOf(id, gkey) + "|";
+        for (const k of Array.from(activeTemp.keys())) {
+          if (k.indexOf(prefix) !== 0) continue;
+          const h = k.slice(prefix.length);
+          if (hs.has(h)) continue;
+          const entry = activeTemp.get(k);
+          if (entry && typeof clearTimeout === "function") clearTimeout(entry.timer);
+          activeTemp.delete(k);
+        }
+      }
+      // Drop previous memberships of groups that no longer exist.
+      for (const k of Array.from(prevMembers.keys())) {
+        if (k.indexOf(id + "|") === 0 && !members.has(k.slice(id.length + 1))) prevMembers.delete(k);
+      }
+      const peekOn = groupedOpts.collapsedGroupNewPlayerPeek !== false;
+      const flashOn = groupedOpts.collapsedGroupFlashNewPlayer !== false;
+      for (const [gkey, hs] of members) {
+        const stateKey = groupKeyOf(id, gkey);
+        const prev = prevMembers.get(stateKey);
+        const prevSet = prev instanceof Set ? prev : new Set();
+        for (const h of hs) {
+          if (prevSet.has(h)) continue; // not new to this group
+          if (collapsedGroups.has(stateKey) && peekOn) armTemp(tempKeyOf(id, gkey, h), "peek");
+          else if (!collapsedGroups.has(stateKey) && flashOn) armTemp(tempKeyOf(id, gkey, h), "flash");
+        }
+        prevMembers.set(stateKey, new Set(hs));
+      }
+    }
+  }
+
+  // issue #45: toggle one group between expanded and collapsed (interact
+  // mode only; play mode is click-through). The state is renderer memory,
+  // so it survives re-renders and the 15-second refresh. Toggling clears
+  // the group's pending temporary rows/timers in both directions.
+  function toggleGroup(listId, gkey) {
+    const state = groupKeyOf(listId, gkey);
+    if (collapsedGroups.has(state)) collapsedGroups.delete(state);
+    else collapsedGroups.add(state);
+    clearGroupTemp(listId, gkey);
+    renderContactLists();
+  }
+
   // Issue #29: click-vs-drag classification and the profile-open request
   // live in the shared module (src/shared/profile-viewer.js), loaded by
   // profile.html; overlay.html does not load it, so the small pure helpers
@@ -527,26 +661,17 @@
       container.appendChild(tcount);
       return;
     }
-    // v0.1.6 (issue #28 part 3): a grouped list renders one header per
-    // group (value + count; "No value" last). Without a grouping the flat
-    // row list renders exactly as before. A list expanded into the table
-    // (issue #27) never carries grouping rows; when one somehow does, the
-    // compact grouped rendering is the safe fallback.
+    // v0.1.6 (issue #28 part 3) + issue #45: a grouped list renders one
+    // header per group (value + count; "No value" last) with the group's
+    // players under it. Groups are expanded by default; in interact mode
+    // the header toggles one group; a collapsed group shows only the
+    // temporary new-player rows (issue #45 peek). Without a grouping the
+    // flat row list renders exactly as before. A list expanded into the
+    // table (issue #27) never carries grouping rows; when one somehow
+    // does, the compact grouped rendering is the safe fallback.
     if (hasGroups) {
       for (const g of groups) {
-        if (!g || typeof g !== "object") continue;
-        const ghead = document.createElement("div");
-        ghead.className = "overlay-lists-group-head";
-        const gtitle = document.createElement("span");
-        gtitle.className = "overlay-lists-group-title";
-        gtitle.textContent = String(g.label == null || g.label === "" ? "No value" : g.label);
-        ghead.appendChild(gtitle);
-        const gcount = document.createElement("span");
-        gcount.className = "overlay-lists-group-count";
-        gcount.textContent = String(Number(g.count) || 0);
-        ghead.appendChild(gcount);
-        container.appendChild(ghead);
-        appendListRows(g && Array.isArray(g.rows) ? g.rows : [], fieldsOf(v), container);
+        renderListGroup(v, g, container);
       }
     } else if (v.repUnavailable) {
       // The pre-#28 rule: an unavailable reputation state replaces the
@@ -568,21 +693,120 @@
     return Array.isArray(v && v.fields) ? v.fields : [];
   }
 
+  // issue #45: one group of a list widget: the header (chevron + group
+  // name/value + count) followed by the group's player rows. Groups are
+  // EXPANDED BY DEFAULT. In interact mode the header is a button-like
+  // control (aria-expanded) that toggles only this group, and the click
+  // does not start a widget drag (stopDragStart, same pattern as the
+  // Expand toggle). In play mode the header is not clickable and the
+  // group keeps its current state (the overlay is click-through anyway).
+  function renderListGroup(v, g, container) {
+    if (!g || typeof g !== "object") return;
+    const listId = String(v && v.id == null ? "" : v.id);
+    const gkey = String(g.key == null ? "" : g.key);
+    const gstate = groupKeyOf(listId, gkey);
+    const isCollapsed = collapsedGroups.has(gstate);
+    const head = document.createElement("button");
+    head.type = "button";
+    head.className = "overlay-lists-group-head" + (isCollapsed ? " overlay-lists-group-collapsed" : "");
+    const chev = document.createElement("span");
+    chev.className = "overlay-lists-group-chev";
+    chev.textContent = isCollapsed ? "\u25b6" : "\u25bc";
+    chev.setAttribute("aria-hidden", "true");
+    head.appendChild(chev);
+    const gtitle = document.createElement("span");
+    gtitle.className = "overlay-lists-group-title";
+    gtitle.textContent = String(g.label == null || g.label === "" ? "No value" : g.label);
+    head.appendChild(gtitle);
+    const gcount = document.createElement("span");
+    gcount.className = "overlay-lists-group-count";
+    gcount.textContent = String(Number(g.count) || 0);
+    head.appendChild(gcount);
+    head.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+    if (mode === "interact" && typeof head.addEventListener === "function") {
+      head.setAttribute("aria-label", (isCollapsed ? "Expand " : "Collapse ") + gtitle.textContent + " group");
+      stopDragStart(head);
+      head.addEventListener("click", (ev) => {
+        if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+        toggleGroup(listId, gkey);
+      });
+    } else {
+      head.disabled = true;
+    }
+    container.appendChild(head);
+    const rows = Array.isArray(g.rows) ? g.rows : [];
+    if (isCollapsed) {
+      // Collapsed: only the temporary new-player rows are shown (issue
+      // #45). A row exists only while its 10-second timer runs AND the
+      // player is still a member of this group (fall-off / group-leave
+      // removes the row immediately; other players stay hidden).
+      const peekRows = [];
+      for (const r of rows) {
+        const h = handleOfRow(r);
+        if (!h) continue;
+        const t = activeTemp.get(tempKeyOf(listId, gkey, h));
+        if (t && t.kind === "peek") peekRows.push(r);
+      }
+      if (peekRows.length) {
+        appendTempRows(peekRows, container, groupedOpts.collapsedGroupFlashNewPlayer !== false);
+      }
+      return;
+    }
+    // Expanded: the full row list, exactly as before. When the flash
+    // option is on, a row that just arrived (new to the group) flashes
+    // for 10 seconds (issue #45 optional behavior).
+    const flashHandles = new Set();
+    for (const r of rows) {
+      const h = handleOfRow(r);
+      if (!h) continue;
+      const t = activeTemp.get(tempKeyOf(listId, gkey, h));
+      if (t && t.kind === "flash") flashHandles.add(h);
+    }
+    appendListRows(rows, fieldsOf(v), container, false, flashHandles);
+  }
+
+  // issue #45: the temporary rows under a collapsed group (new players).
+  // Same look as the compact rows; they exist only while their 10-second
+  // timers run. Flash class when the flash option is on.
+  function appendTempRows(rows, container, flashOn) {
+    const ul = document.createElement("ul");
+    ul.className = "overlay-lists-rows overlay-lists-rows-peek";
+    for (const r of rows) {
+      if (!r || typeof r !== "object") continue;
+      const li = document.createElement("li");
+      li.className = "overlay-lists-row overlay-lists-row-peek" + (flashOn ? " overlay-lists-row-flash" : "");
+      const nameEl = document.createElement("span");
+      nameEl.className = "overlay-lists-handle";
+      nameEl.textContent = displayNameOf(r);
+      li.appendChild(nameEl);
+      ul.appendChild(li);
+    }
+    container.appendChild(ul);
+  }
+
   // One <li> per matched player: handle + the picked field details. Used by
   // both the flat and the grouped renderings so a row always looks the same.
   // showEmpty keeps the pre-#28 rule: the empty state only renders when the
   // caller asks for it (the repUnavailable state replaces it on the flat
-  // path; grouped groups always render their own rows).
-  function appendListRows(rows, fields, container, showEmpty) {
+  // path; grouped groups always render their own rows). Issue #45:
+  // flashHandles (a Set) marks the rows that just arrived in an expanded
+  // group; they get the flash class for their 10-second window. The name
+  // falls back to r.handle when r.name is missing (unshaped group rows).
+  function appendListRows(rows, fields, container, showEmpty, flashHandles) {
     const ul = document.createElement("ul");
     ul.className = "overlay-lists-rows";
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;
       const li = document.createElement("li");
-      li.className = "overlay-lists-row";
+      const h = handleOfRow(r);
+      let liClass = "overlay-lists-row";
+      if (flashHandles && typeof flashHandles.has === "function" && h && flashHandles.has(h)) {
+        liClass += " overlay-lists-row-flash";
+      }
+      li.className = liClass;
       const nameEl = document.createElement("span");
       nameEl.className = "overlay-lists-handle";
-      nameEl.textContent = String(r.name == null ? "" : r.name);
+      nameEl.textContent = displayNameOf(r);
       li.appendChild(nameEl);
       // Issue #29: in interact mode a player row is clickable: a small
       // pointer movement between press and release opens that player's
@@ -672,9 +896,19 @@
 
   // HUD-8: the main process pushes one payload per change (and on window
   // load). Junk falls back to the empty state; the render never throws.
+  // Issue #45: the payload also carries the grouped-lists options (saved
+  // in the control window, reached here without a restart), and the
+  // per-group membership is ingested BEFORE the render so new players in
+  // collapsed groups show their temporary row on this same paint.
   function applyContactLists(payload) {
     const p = payload && typeof payload === "object" ? payload : {};
     contactListsPayloadData = p;
+    const go = p.groupedLists && typeof p.groupedLists === "object" ? p.groupedLists : {};
+    groupedOpts = {
+      collapsedGroupNewPlayerPeek: go.collapsedGroupNewPlayerPeek !== false,
+      collapsedGroupFlashNewPlayer: go.collapsedGroupFlashNewPlayer !== false,
+    };
+    ingestListPayloads(p);
     renderContactLists();
   }
 
@@ -888,6 +1122,12 @@
     window.addEventListener("keydown", (event) => {
       if (event && event.key === "Escape") exitInteract();
     });
+  }
+
+  // issue #45: clear all pending temporary-row timers when the overlay
+  // window unloads (no orphan timers after the page goes away).
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("beforeunload", () => { clearAllTemp(); });
   }
 
   // Initial paint: empty payload so the layer exists.

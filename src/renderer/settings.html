@@ -145,6 +145,22 @@
         </div>
         <div id="lists-error" class="cw-error" hidden></div>
       </section>
+
+      <!-- Issue #45: the grouped-lists behavior options. Changes save
+           immediately and reach the overlay without a restart. -->
+      <section class="card" id="lists-grouped">
+        <h2>Grouped lists</h2>
+        <p class="tagline">For lists that are grouped by a field: while a group is collapsed in the overlay, a player that joins that group briefly appears under the group to grab your attention, then folds back into the collapsed group.</p>
+        <label class="cw-row">
+          <input type="checkbox" id="lg-peek" checked>
+          Temporarily show new players in collapsed groups (10 seconds)
+        </label>
+        <label class="cw-row">
+          <input type="checkbox" id="lg-flash" checked>
+          Flash new players in collapsed groups
+        </label>
+        <div id="lg-error" class="cw-error" hidden></div>
+      </section>
     </div>
 
     <div class="tab-panel" data-tab-panel="account" hidden>
@@ -183,5 +199,6 @@
   <script src="auth-state.js"></script>
   <script src="contacts-widget-picker.js"></script>
   <script src="contact-lists-editor.js"></script>
+  <script src="grouped-lists-options.js"></script>
 </body>
 </html>
