@@ -16,7 +16,9 @@
 "use strict";
 
 const PACING_MIN_MS = 1000;       // about one request per second
-const CACHE_TTL_MS = 5 * 60 * 1000;
+// Issue #46: successful records use the shared record cache TTL (1 hour).
+const recordCacheModule = require("./record-cache");
+const CACHE_TTL_MS = recordCacheModule.RECORD_TTL_MS;
 const CACHE_MAX = 50;
 const MISS_TTL_ERROR_MS = 60 * 1000;
 const MAX_ATTEMPTS = 3;
@@ -76,7 +78,11 @@ function parseResults(body) {
 
 /**
  * createPublicSearch(deps) -> { search(query, opts), reset, _cache }
- * deps: { fetch, version, base, now(), sleep(ms), rand() }
+ * deps: { fetch, version, base,
+ *         cache: recordCache instance,  // shared record cache (issue #46);
+ *                                       // without it the client keeps its
+ *                                       // own in-memory LRU (tests)
+ *         now(), sleep(ms), rand() }
  *
  * search(query, opts) -> Promise<{ query, state, results }>:
  *   state "ready"     -> results: renderer-safe items (possibly empty)
@@ -95,12 +101,23 @@ function createPublicSearch(deps) {
   const version = String(d.version || "0.0.0");
   const userAgent = `SENTRY-HUD/${version} (+https://github.com/Wild-Knight-Squadron/SENTRY-HUD)`;
 
+  // Issue #46: the shared record cache (public partition). When no shared
+  // cache is injected the client keeps its own in-memory LRU so the pure
+  // module stays testable alone.
+  const shared = d.cache && typeof d.cache.get === "function" && typeof d.cache.set === "function"
+    ? d.cache
+    : null;
   const cache = new Map();
   const pending = new Map();
   let lastRequestAt = 0;
   let backoffUntil = 0;
 
   function cacheGet(key) {
+    if (shared) {
+      const k = recordCacheModule.cacheKey(recordCacheModule.PUBLIC_PARTITION, "search", key);
+      const hit = shared.get(k);
+      return hit && typeof hit === "object" ? hit : null;
+    }
     const hit = cache.get(key);
     if (!hit) return null;
     if (now() - hit.at > hit.ttl) {
@@ -113,6 +130,11 @@ function createPublicSearch(deps) {
   }
 
   function cacheSet(key, ttl, value) {
+    if (shared) {
+      const k = recordCacheModule.cacheKey(recordCacheModule.PUBLIC_PARTITION, "search", key);
+      shared.set(k, { state: value && value.state, partition: recordCacheModule.PUBLIC_PARTITION, value }, ttl);
+      return;
+    }
     cache.delete(key);
     cache.set(key, { at: now(), ttl, value });
     while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
@@ -200,7 +222,8 @@ function createPublicSearch(deps) {
   }
 
   function reset() {
-    cache.clear();
+    // Issue #46: a reset must NOT wipe the shared 1-hour record cache.
+    if (!shared) cache.clear();
     pending.clear();
     lastRequestAt = 0;
     backoffUntil = 0;

@@ -41,7 +41,10 @@
 
 const PACING_MIN_MS = 1000;       // about one request per second
 const CATALOG_TTL_MS = 30 * 60 * 1000;
-const VIEW_TTL_MS = 5 * 60 * 1000;
+// Issue #46: successful public reputation views ride the shared record
+// cache TTL (1 hour); the catalog keeps its 30-minute memory cache.
+const recordCacheModule = require("./record-cache");
+const VIEW_TTL_MS = recordCacheModule.RECORD_TTL_MS;
 const MISS_TTL_ERROR_MS = 60 * 1000;
 const BACKOFF_CAP_MS = 60000;
 const MAX_TAGS_PER_ENTRY = 8;     // the contract's MAX_TAGS_PER_ENTRY
@@ -225,12 +228,16 @@ function parseEntry(data) {
 
 /**
  * createReputationReports(deps) -> {
- *   catalog(), publicView(type, id), submit(opts), reset,
+ *   catalog(), publicView(type, id), publicViewsBatch(targets), submit(opts),
+ *   invalidateTarget(type, id), reset,
  *   isAvailable(), unavailableReason() }
  *
  * deps: { fetch(url, init) -> Promise<{ ok, status, headers, json() }>,
  *         version: string,           // for the User-Agent
  *         base: string,              // API base (default the public API)
+ *         cache: recordCache instance,  // shared record cache (issue #46);
+ *                                       // without it the client keeps its
+ *                                       // own in-memory view cache (tests)
  *         now(), sleep(ms), rand() } // injectable for tests
  *
  * submit({ token, targetType, targetId, score, tagIds, anonymous })
@@ -257,6 +264,12 @@ function createReputationReports(deps) {
   const version = String(d.version || "0.0.0");
   const userAgent = `SENTRY-HUD/${version} (+https://github.com/Wild-Knight-Squadron/SENTRY-HUD)`;
 
+  // Issue #46: the shared record cache (public partition) for the public
+  // reputation views. Without an injected shared cache the client keeps its
+  // own in-memory view cache so the pure module stays testable alone.
+  const shared = d.cache && typeof d.cache.get === "function" && typeof d.cache.set === "function"
+    ? d.cache
+    : null;
   let catalogCache = null;   // { at, tags }
   const viewCache = new Map(); // "type/id" -> { at, ttl, value }
   let lastRequestAt = 0;
@@ -264,7 +277,15 @@ function createReputationReports(deps) {
   let unavailable = false; // sticky until reset or a live catalog answer
   let unavailableReason = "";
 
+  function viewKey(type, id) {
+    return recordCacheModule.cacheKey(recordCacheModule.PUBLIC_PARTITION, "repview", viewCacheKey(type, id));
+  }
+
   function cacheGet(key) {
+    if (shared) {
+      const hit = shared.get(key);
+      return hit && typeof hit === "object" ? hit : null;
+    }
     const hit = viewCache.get(key);
     if (!hit) return null;
     if (now() - hit.at > hit.ttl) { viewCache.delete(key); return null; }
@@ -272,6 +293,14 @@ function createReputationReports(deps) {
   }
 
   function cacheSet(key, ttl, value) {
+    if (shared) {
+      const partition = recordCacheModule.PUBLIC_PARTITION;
+      const localKey = key.slice(String(partition).length + 1 + "repview:".length);
+      shared.set(key, { state: value && value.state, partition, value }, ttl);
+      // Mirror into the local map only when NOT shared (kept for the no-deps
+      // test path); with a shared cache the local map stays empty.
+      return;
+    }
     viewCache.delete(key);
     viewCache.set(key, { at: now(), ttl, value });
     while (viewCache.size > 64) viewCache.delete(viewCache.keys().next().value);

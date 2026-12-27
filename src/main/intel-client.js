@@ -13,14 +13,21 @@
  *   column, filter or group needs private intel,
  * - on 401/403 (signed out, or a key without intel.read) the private
  *   fields are marked unknown and everything else keeps working,
- * - paced (about one request per second), LRU + TTL cache, 429/503
- *   Retry-After with jitter then backoff, never throws.
+ * - paced (about one request per second), shared record cache with the
+ *   signed-in account as the auth partition (issue #46: successful intel
+ *   records are kept for 1 hour and persist across restarts under their
+ *   account partition, so a different account is never served the previous
+ *   account's private data; the credential is NEVER part of a key, never
+ *   stored), 429/503 Retry-After with jitter then backoff, never throws.
  */
 
 "use strict";
 
 const PACING_MIN_MS = 1000;
-const CACHE_TTL_MS = 5 * 60 * 1000;
+// Issue #46: successful intel records use the shared record cache TTL
+// (1 hour), partitioned per signed-in account.
+const recordCacheModule = require("./record-cache");
+const CACHE_TTL_MS = recordCacheModule.RECORD_TTL_MS;
 const MISS_TTL_ERROR_MS = 60 * 1000;
 const BACKOFF_CAP_MS = 60000;
 const MAX_TARGETS_PER_BATCH = 1; // the intel route is one target per request
@@ -105,7 +112,15 @@ function parseIntel(data) {
 /**
  * createIntelClient(deps) -> { target(type, id, credential), reset }
  * deps: { fetch(url, init) -> Promise<{ ok, status, headers, json() }>,
- *         version, base, now(), sleep(ms), rand() }
+ *         version, base,
+ *         cache: recordCache instance,  // shared record cache (issue #46);
+ *                                       // without it the client keeps its
+ *                                       // own in-memory LRU (tests)
+ *         accountPartition(): string|null,  // optional: the current signed-in
+ *                                       // account partition (defaults to a
+ *                                       // stable hash-free partition from the
+ *                                       // credential shape, never the value)
+ *         now(), sleep(ms), rand() }
  *
  * target(type, id, credential) -> Promise<{ state, intel }>:
  *   state "ok"          -> intel is the parsed { privateTags, ... }
@@ -124,19 +139,54 @@ function createIntelClient(deps) {
   const version = String(d.version || "0.0.0");
   const userAgent = "SENTRY-HUD/" + version + " (+https://github.com/Wild-Knight-Squadron/SENTRY-HUD)";
 
-  const cache = new Map(); // "type/id" -> { at, ttl, value }
+  // Issue #46: the shared record cache. Private intel entries live under
+  // the signed-in account's partition ("account:<handle>+<method>"); the
+  // credential itself is NEVER part of a key, never stored. Without an
+  // injected shared cache the client keeps its own in-memory LRU.
+  const shared = d.cache && typeof d.cache.get === "function" && typeof d.cache.set === "function"
+    ? d.cache
+    : null;
+  const partitionFn = typeof d.accountPartition === "function" ? d.accountPartition : null;
+  const cache = new Map(); // "partition:type/id" -> { at, ttl, value }
   const pending = new Map();
   let lastRequestAt = 0;
   let backoffUntil = 0;
 
+  function accountPartitionFor(credential) {
+    if (partitionFn) {
+      const p = partitionFn();
+      if (typeof p === "string" && p) return p;
+    }
+    // Fallback (tests without an injected partition): a stable, opaque
+    // partition derived from the credential's shape - NEVER the credential
+    // itself. Same credential shape -> same partition, so cached intel is
+    // reused; a different account gets a different partition.
+    const cred = String(credential == null ? "" : credential).trim();
+    if (!cred) return "";
+    let h = 0;
+    for (let i = 0; i < cred.length; i += 1) {
+      h = ((h * 31) + cred.charCodeAt(i)) | 0;
+    }
+    return "account:cred-" + (h >>> 0).toString(36);
+  }
+
   function cacheGet(key) {
+    const hit = shared ? shared.get(key) : cacheGetLocal(key);
+    return hit && typeof hit === "object" ? hit : null;
+  }
+
+  function cacheGetLocal(key) {
     const hit = cache.get(key);
     if (!hit) return null;
     if (now() - hit.at > hit.ttl) { cache.delete(key); return null; }
     return hit.value;
   }
 
-  function cacheSet(key, ttl, value) {
+  function cacheSet(key, ttl, value, partition) {
+    if (shared) {
+      shared.set(key, { state: value && value.state, partition, value }, ttl);
+      return;
+    }
     cache.delete(key);
     cache.set(key, { at: now(), ttl, value });
     while (cache.size > CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value);
@@ -155,10 +205,15 @@ function createIntelClient(deps) {
     const cred = String(credential == null ? "" : credential).trim();
     if (!cred || !base || !doFetch) {
       // Signed out (or nothing wired): private fields stay unknown, zero
-      // requests are made.
+      // requests are made. A signed-out caller never reads a private
+      // partition either.
       return { state: "no-credential", intel: null };
     }
-    const key = type + "/" + id.toLowerCase();
+    const partition = accountPartitionFor(cred);
+    if (!partition) return { state: "error", intel: null };
+    // Issue #46: the cache key carries the account partition; the
+    // credential itself never rides in a key.
+    const key = recordCacheModule.cacheKey(partition, "intel", type + "/" + id.toLowerCase());
     const cached = cacheGet(key);
     if (cached) return cached;
     if (pending.has(key)) return pending.get(key);
@@ -192,7 +247,7 @@ function createIntelClient(deps) {
         if (decision.kind === "ok") {
           const intel = parseIntel(data);
           out = { state: "ok", intel };
-          cacheSet(key, CACHE_TTL_MS, out);
+          cacheSet(key, CACHE_TTL_MS, out, partition);
           break;
         }
         if (decision.kind === "unauthorized") {
@@ -200,7 +255,7 @@ function createIntelClient(deps) {
           // unknown; everything else keeps working. Cached briefly so a
           // burst of fields does not repeat the refused request.
           out = { state: "unauthorized", intel: null };
-          cacheSet(key, MISS_TTL_ERROR_MS, out);
+          cacheSet(key, MISS_TTL_ERROR_MS, out, partition);
           break;
         }
         if (decision.kind === "retry") {
@@ -211,11 +266,11 @@ function createIntelClient(deps) {
             await sleep(Math.min(BACKOFF_CAP_MS, wait));
             continue;
           }
-          cacheSet(key, MISS_TTL_ERROR_MS, out);
+          cacheSet(key, MISS_TTL_ERROR_MS, out, partition);
           break;
         }
         out = { state: "error", intel: null };
-        cacheSet(key, MISS_TTL_ERROR_MS, out);
+        cacheSet(key, MISS_TTL_ERROR_MS, out, partition);
         break;
       }
       pending.delete(key);
@@ -226,7 +281,10 @@ function createIntelClient(deps) {
   }
 
   function reset() {
-    cache.clear();
+    // Issue #46: a reset must NOT wipe the shared 1-hour record cache
+    // (the account-partition drop on auth change is a separate, explicit
+    // operation through record-cache invalidatePartition).
+    if (!shared) cache.clear();
     pending.clear();
     lastRequestAt = 0;
     backoffUntil = 0;

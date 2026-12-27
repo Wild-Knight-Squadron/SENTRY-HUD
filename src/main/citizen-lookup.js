@@ -8,7 +8,9 @@
  *   public API's own query parameter name is kept on the request),
  * - User-Agent names SENTRY-HUD and its version,
  * - about one request per second (pacing floor),
- * - local cache (LRU, TTL),
+ * - local cache: successful records ride the shared 1-hour record cache
+ *   (issue #46: record-cache.js, persisted across restarts); 404s keep the
+ *   short 10-minute negative TTL; errors stay in memory at most 60 s,
  * - placeholder records (metadata.is_stub) get a "Looking up..." state and
  *   are re-checked after retry_after_hint, never faster than STUB_POLL_MIN_MS,
  * - 404: remembered for MISS_TTL_404_MS; 429/503: Retry-After plus jitter,
@@ -23,9 +25,11 @@
 const STUB_POLL_MIN_MS = 15000;   // ticket: never poll a placeholder faster
 const STUB_POLL_MAX_MS = 30000;
 const PACING_MIN_MS = 1000;       // about one request per second
-const CACHE_TTL_MS = 10 * 60 * 1000;
+// Issue #46: successful records use the shared record cache TTL (1 hour).
+const recordCacheModule = require("./record-cache");
+const CACHE_TTL_MS = recordCacheModule.RECORD_TTL_MS;
 const CACHE_MAX = 200;
-const MISS_TTL_404_MS = 10 * 60 * 1000;
+const MISS_TTL_404_MS = recordCacheModule.MISS_TTL_404_MS;
 const MISS_TTL_ERROR_MS = 60 * 1000;
 const MAX_ATTEMPTS = 3;
 const BACKOFF_CAP_MS = 60000;
@@ -84,6 +88,9 @@ function classifyOutcome(status, data, headers) {
  *         version: string,             // for the User-Agent
  *         base: string,                // API base (default the public API)
  *         storedOnly: boolean,         // true = stored-data-only option (no live RSI checks)
+ *         cache: recordCache instance,  // shared record cache (issue #46);
+ *                                       // without it the client keeps its
+ *                                       // own in-memory LRU (tests)
  *         now(), sleep(ms), rand() }   // injectable for tests
  *
  * lookup(handle) -> Promise<{ handle, state, record }>:
@@ -107,6 +114,12 @@ function createCitizenLookup(deps) {
   const storedOnly = d.storedOnly === true; // default: live lookup allowed
   const userAgent = `SENTRY-HUD/${version} (+https://github.com/Wild-Knight-Squadron/SENTRY-HUD)`;
 
+  // Issue #46: the shared record cache (public partition). When no shared
+  // cache is injected the client keeps its own in-memory LRU so the pure
+  // module stays testable alone.
+  const shared = d.cache && typeof d.cache.get === "function" && typeof d.cache.set === "function"
+    ? d.cache
+    : null;
   const cache = new Map();       // handle(lower) -> { at, ttl, value: entry }
   const pending = new Map();     // handle(lower) -> Promise
   const stubTimers = new Map();  // handle(lower) -> timeout id
@@ -114,6 +127,11 @@ function createCitizenLookup(deps) {
   let backoffUntil = 0;
 
   function cacheGet(key) {
+    if (shared) {
+      const k = recordCacheModule.cacheKey(recordCacheModule.PUBLIC_PARTITION, "citizen", key);
+      const hit = shared.get(k);
+      return hit && typeof hit === "object" ? hit : null;
+    }
     const hit = cache.get(key);
     if (!hit) return null;
     if (now() - hit.at > hit.ttl) {
@@ -126,6 +144,11 @@ function createCitizenLookup(deps) {
   }
 
   function cacheSet(key, ttl, value) {
+    if (shared) {
+      const k = recordCacheModule.cacheKey(recordCacheModule.PUBLIC_PARTITION, "citizen", key);
+      shared.set(k, { state: value && value.state, partition: recordCacheModule.PUBLIC_PARTITION, value }, ttl);
+      return;
+    }
     cache.delete(key);
     cache.set(key, { at: now(), ttl, value });
     while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
@@ -248,7 +271,10 @@ function createCitizenLookup(deps) {
   }
 
   function reset() {
-    cache.clear();
+    // Issue #46: a reader reset must NOT wipe the shared 1-hour record
+    // cache (records stay valid for the hour); only the client's own
+    // in-memory LRU and in-flight state are dropped.
+    if (!shared) cache.clear();
     pending.clear();
     for (const id of stubTimers.values()) clearTimer(id);
     stubTimers.clear();
