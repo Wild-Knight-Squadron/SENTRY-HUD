@@ -497,10 +497,12 @@
     // module (name-tag-layout.js) solves tag-vs-tag non-overlap with
     // hysteresis; the detected name boxes are soft obstacles (never overlap
     // another tag just to avoid a name). Junk payload shapes never set them.
-    const layout = window.NameTagLayout;
-    if (layout && typeof layout.layoutNameTags === "function") {
+    // (Named nameTagLayout: the outer `layout` is the issue #43 overlay
+    // layout block, read above for tagOffset/tagScalePct.)
+    const nameTagLayout = window.NameTagLayout;
+    if (nameTagLayout && typeof nameTagLayout.layoutNameTags === "function") {
       cfg.collision = {
-        solve: layout.layoutNameTags,
+        solve: nameTagLayout.layoutNameTags,
         memory: tagPlacementMemory,
         pinnedId: mode === "interact" && draggingTagId ? draggingTagId : null,
         obstacles: nameObstacleBoxes(),

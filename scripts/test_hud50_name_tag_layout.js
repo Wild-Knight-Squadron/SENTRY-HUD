@@ -425,7 +425,7 @@ for (const count of [6, 9, 12, 15]) {
 
   const overlaySrc = fs.readFileSync(path.join(root, "src", "renderer", "overlay.js"), "utf8");
   assert.ok(overlaySrc.includes("NameTagLayout"), "overlay.js uses the layout module");
-  assert.ok(overlaySrc.includes("layout.layoutNameTags"), "overlay.js injects the solver");
+  assert.ok(overlaySrc.includes("nameTagLayout.layoutNameTags"), "overlay.js injects the solver");
   assert.ok(overlaySrc.includes("tagPlacementMemory"), "overlay.js keeps frame-to-frame memory");
   assert.ok(overlaySrc.includes("draggingTagId"), "overlay.js pins the dragged tag");
 
