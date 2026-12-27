@@ -633,3 +633,8 @@ run must read this file and continue from the "Next step" below, not restart.
   on the accepted step 2 head; the original 6410df0 branch was sent back).
 - HUD-4 interact mode: accepted head 14947b6 (correction 3 on top of
   b6a5d31); branch overlay-dev/t1415-hud-4-interact-mode.
+## 2026-12-27 — SENTRY-HUD-Source#46 (shared 1-hour record cache)
+
+- Branch overlay-dev/p40-hud-46-record-cache off origin/main d71c3ec; head b68c07a pushed.
+- record-cache.js (1h records, 10m 404, 60s error; persisted; public + per-account partitions) wired into all five API clients; hydration TTL 1h; submit and sign-out invalidation; regression test scripts/test_hud46_record_cache.js; suite 47/47.
+- Suite green, checkpoint pushed, comment + in-review pending.
