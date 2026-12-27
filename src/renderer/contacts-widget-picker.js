@@ -33,6 +33,7 @@
   const avatarScaleValue = $("cw-avatar-scale-value");
   const avatarScaleReset = $("cw-avatar-scale-reset");
   const demoStage = $("cw-avatar-demo-stage");
+  const fieldLabelsBox = $("cw-field-labels");
   if (!shownList || !availableList || !enabledBox || !gapBox || !anchorBox) return;
 
   // SENTRY-HUD-Source#42: the avatar scale range mirrors the persisted
@@ -71,6 +72,7 @@
   let showPlayerAvatar = false;
   let showMainOrgAvatar = false;
   let avatarScalePct = AVATAR_SCALE_DEFAULT;
+  let showNameTagFieldLabels = false;
   let persistTimer = null;
 
   function showError(msg) {
@@ -101,6 +103,8 @@
       // SENTRY-HUD-Source#42: the scale always rides along so a partial
       // patch from any other control keeps the stored value coherent.
       avatarScalePct: avatarScalePct,
+      // Issue #48: global field-name prefixes on the name-tag lines.
+      showNameTagFieldLabels: fieldLabelsBox ? fieldLabelsBox.checked === true : showNameTagFieldLabels,
     }, extra || {});
     return api.set(body).then((payload) => {
       if (!payload || typeof payload !== "object") throw new Error("bad payload");
@@ -108,9 +112,11 @@
       showPlayerAvatar = payload.showPlayerAvatar === true;
       showMainOrgAvatar = payload.showMainOrgAvatar === true;
       avatarScalePct = Number.isFinite(Number(payload.avatarScalePct)) ? normalizeScale(payload.avatarScalePct) : AVATAR_SCALE_DEFAULT;
+      showNameTagFieldLabels = payload.showNameTagFieldLabels === true;
       if (playerAvatarBox) playerAvatarBox.checked = showPlayerAvatar;
       if (orgAvatarBox) orgAvatarBox.checked = showMainOrgAvatar;
       syncScaleControl();
+      if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
       showError(null);
       render();
       return payload;
@@ -386,6 +392,7 @@
       if (radio) radio.checked = true;
       showPlayerAvatar = p.showPlayerAvatar === true;
       showMainOrgAvatar = p.showMainOrgAvatar === true;
+      showNameTagFieldLabels = p.showNameTagFieldLabels === true;
       if (playerAvatarBox) playerAvatarBox.checked = showPlayerAvatar;
       if (orgAvatarBox) orgAvatarBox.checked = showMainOrgAvatar;
       // SENTRY-HUD-Source#42: initial scale from the stored settings
@@ -393,6 +400,7 @@
       avatarScalePct = Number.isFinite(Number(p.avatarScalePct)) ? normalizeScale(p.avatarScalePct) : AVATAR_SCALE_DEFAULT;
       if (avatarScaleBox) avatarScaleBox.value = String(avatarScalePct);
       if (avatarScaleValue) avatarScaleValue.textContent = scaleLabel(avatarScalePct);
+      if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
       applyAccount(account && account.account ? account.account : account);
       showError(null);
       render();
@@ -431,6 +439,9 @@
         persist({ avatarScalePct: AVATAR_SCALE_DEFAULT });
       });
     }
+    if (fieldLabelsBox) {
+      fieldLabelsBox.addEventListener("change", () => persist({ showNameTagFieldLabels: fieldLabelsBox.checked }));
+    }
     if (resetBtn) {
       resetBtn.addEventListener("click", () => {
         api.reset().then((payload) => {
@@ -443,12 +454,14 @@
           if (radio) radio.checked = true;
           showPlayerAvatar = payload.showPlayerAvatar === true;
           showMainOrgAvatar = payload.showMainOrgAvatar === true;
+          showNameTagFieldLabels = payload.showNameTagFieldLabels === true;
           if (playerAvatarBox) playerAvatarBox.checked = showPlayerAvatar;
           if (orgAvatarBox) orgAvatarBox.checked = showMainOrgAvatar;
           // SENTRY-HUD-Source#42: full reset restores the 100% scale too.
           avatarScalePct = Number.isFinite(Number(payload.avatarScalePct)) ? normalizeScale(payload.avatarScalePct) : AVATAR_SCALE_DEFAULT;
           if (avatarScaleBox) avatarScaleBox.value = String(avatarScalePct);
           if (avatarScaleValue) avatarScaleValue.textContent = scaleLabel(avatarScalePct);
+          if (fieldLabelsBox) fieldLabelsBox.checked = showNameTagFieldLabels;
           showError(null);
           render();
         }, (err) => {

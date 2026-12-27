@@ -17,7 +17,8 @@
  *     gapPx: 4,
  *     showPlayerAvatar: false,
  *     showMainOrgAvatar: false,
- *     avatarScalePct: 100           // SENTRY-HUD-Source#42: 25..200
+ *     avatarScalePct: 100,          // SENTRY-HUD-Source#42: 25..200
+ *     showNameTagFieldLabels: false // v0.1.6 issue #48: show "Main org: " etc. prefixes
  *   }
  * }
  */
@@ -147,6 +148,10 @@ function normalizeContactsWidgets(raw) {
     showPlayerAvatar: src.showPlayerAvatar === true,
     showMainOrgAvatar: src.showMainOrgAvatar === true,
     avatarScalePct: normalizeAvatarScalePct(src.avatarScalePct),
+    // Issue #48: one global checkbox for the field-name prefixes on the
+    // name-tag lines ("Main org: ...", "Rank: ...", "Rep <score>"). Off by
+    // default; only a literal true turns it on (garbage -> false).
+    showNameTagFieldLabels: src.showNameTagFieldLabels === true,
   };
 }
 

@@ -124,21 +124,38 @@ function createSettingsStore(deps) {
   }
 
   // Apply a partial patch (only known keys survive) and persist. Returns
-  // the full settings object after the write.
+  // the full settings object after the write. The patch may arrive flat
+  // (widget-settings:set) or nested under contactsWidgets
+  // (contacts-widgets:set); issue #48 made the boolean name-tag settings
+  // (showPlayerAvatar, showMainOrgAvatar, showNameTagFieldLabels) survive
+  // both shapes. A patch that does not mention a flag leaves it unchanged.
   function patch(p) {
     const next = load();
     const src = p && typeof p === "object" ? p : {};
+    const nested = src[contactsSettings.SETTINGS_KEY]
+      && typeof src[contactsSettings.SETTINGS_KEY] === "object"
+      ? src[contactsSettings.SETTINGS_KEY] : {};
+    const pick = (key, value) => (typeof src[key] === "boolean" ? src[key] : nested[key]);
+    const merged = { ...next[contactsSettings.SETTINGS_KEY] };
+    let touched = false;
     if (typeof src.enabled === "boolean" || Array.isArray(src.fields)
       || src.layout === "inline" || src.layout === "stacked"
       || typeof src.anchor === "string" || Number.isFinite(Number(src.gapPx))) {
-      next[contactsSettings.SETTINGS_KEY] = contactsSettings.normalizeContactsWidgets({
-        ...next[contactsSettings.SETTINGS_KEY],
-        ...(typeof src.enabled === "boolean" ? { enabled: src.enabled } : {}),
-        ...(Array.isArray(src.fields) ? { fields: src.fields } : {}),
-        ...(src.layout === "inline" || src.layout === "stacked" ? { layout: src.layout } : {}),
-        ...(typeof src.anchor === "string" ? { anchor: src.anchor } : {}),
-        ...(Number.isFinite(Number(src.gapPx)) ? { gapPx: src.gapPx } : {}),
-      });
+      if (typeof src.enabled === "boolean") { merged.enabled = src.enabled; touched = true; }
+      if (Array.isArray(src.fields)) { merged.fields = src.fields; touched = true; }
+      if (src.layout === "inline" || src.layout === "stacked") { merged.layout = src.layout; touched = true; }
+      if (typeof src.anchor === "string") { merged.anchor = src.anchor; touched = true; }
+      if (Number.isFinite(Number(src.gapPx))) { merged.gapPx = src.gapPx; touched = true; }
+    }
+    // Issue #48: the avatar toggles and the field-label checkbox persist
+    // whether the patch is flat (widget-settings:set) or nested
+    // (contacts-widgets:set). Untouched flags keep their stored value.
+    for (const key of ["showPlayerAvatar", "showMainOrgAvatar", "showNameTagFieldLabels"]) {
+      const value = pick(key);
+      if (typeof value === "boolean") { merged[key] = value; touched = true; }
+    }
+    if (touched) {
+      next[contactsSettings.SETTINGS_KEY] = contactsSettings.normalizeContactsWidgets(merged);
     }
     // HUD-4 correction: the positions book ({ id -> {x, y} }, 0..1
     // fractions). Only well-formed entries survive; a drag payload with
