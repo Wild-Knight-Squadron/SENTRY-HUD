@@ -6,6 +6,20 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+### Added
+
+- **Template field-name lookup (issue #68).** The Advanced: custom
+  template section of the Settings Name Tags tab now has an "Available
+  field names" reference: every `%fieldname%` placeholder the template
+  accepts, listed from the shared field catalog (never a hard-coded
+  copy), grouped by category with plain-English labels, legacy aliases
+  in their own group, private-intel fields marked "needs sign-in", and
+  avatar/image keys marked as not usable in templates. A filter box
+  narrows the list by token or name, and clicking a row inserts the
+  exact token at the cursor in the template textarea, previewing and
+  saving it exactly like typing does. No network, no innerHTML, CSP
+  unchanged.
+
 ## [0.1.8 (Development Release)] - 2026-12-28
 
 > **Development release warning.** This build may not be stable and may not

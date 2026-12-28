@@ -748,3 +748,66 @@ select {
 #cw-template-error {
   margin: 4px 0;
 }
+/* v0.1.6 (issue #68): the template field-name lookup. A collapsed
+   <details> under the template textarea; rows are built from the shared
+   field catalog (textContent only) and click-to-insert. */
+.cw-template-ref {
+  margin: 6px 0;
+  max-width: 420px;
+}
+.cw-template-ref > summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  color: #7de3ff;
+  opacity: 0.9;
+  user-select: none;
+}
+.cw-template-ref-controls {
+  margin: 6px 0 4px;
+}
+.cw-template-ref-search {
+  width: 100%;
+  max-width: 320px;
+  box-sizing: border-box;
+  font-family: inherit;
+  font-size: 12px;
+}
+.cw-template-ref-list {
+  list-style: none;
+  margin: 2px 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+.cw-template-ref-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 2px 0;
+  padding: 2px 4px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.cw-template-ref-row:hover {
+  background: rgba(0, 180, 216, 0.12);
+}
+.cw-template-ref-token {
+  font-family: monospace, inherit;
+  font-size: 11px;
+  color: #7de3ff;
+  white-space: nowrap;
+}
+.cw-template-ref-label {
+  color: #cfe8f1;
+}
+.cw-template-ref-image .cw-template-ref-token,
+.cw-template-ref-image .cw-template-ref-label {
+  opacity: 0.55;
+}
+.cw-template-ref-image {
+  cursor: default;
+}
