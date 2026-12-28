@@ -3417,6 +3417,10 @@ function publicSearchClientInstance() {
   if (!publicSearchClient) {
     publicSearchClient = publicSearchModule.createPublicSearch({
       version: pkg.version,
+      // Issue #46 part 2 (#61): successful search results ride the shared
+      // 1-hour record cache (persisted under userData, public partition);
+      // errors stay in memory and are never persisted.
+      cache: recordCache(),
       fetch: (url, init) => fetch(url, init),
     });
   }
