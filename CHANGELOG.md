@@ -6,6 +6,41 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+## [0.1.8 (Development Release)] - 2026-12-28
+
+> **Development release warning.** This build may not be stable and may not
+> have passed a complete security or legal review. It is provided as-is for
+testing only; debug logging is on by default as documented in the README.
+> Do not treat it as a supported or production-ready release.
+
+Since the last published development release (v0.1.7-dev, December 28, 2026)
+the user-visible changes group as follows:
+
+- **SENTRY-API record cache:** public search now reuses the shared 1-hour
+  record cache (#61), so repeat searches within the hour are served locally
+  instead of the network, across HUD restarts.
+
+### Added
+
+- **Public search on the shared record cache (issue #61).** The public
+  search client now reads through the shared 1-hour record cache first
+  (scope public) and stores successful results with the 1-hour TTL, so a
+  second search for the same target within the hour makes no network
+  request and a HUD restart within the hour is served from the local cache
+  file. 404s keep the short 10-minute negative TTL; transient errors stay
+  in client memory for at most 60 s and are never persisted. Unloading the
+  name reader no longer wipes the shared cache (only the client's own
+  in-memory state), and the main process passes the shared record cache
+  instance to the search client like the other public clients. A successful
+  reputation write still invalidates the cached view for that target, so
+  the next view fetch re-asks.
+
+### Notes
+
+- Star Citizen telemetry stays strictly local: the HUD does not read
+  telemetry, and the record cache stores only SENTRY-API lookup results
+  under their short TTLs - never errors or credentials.
+
 ## [0.1.7 (Development Release)] - 2026-12-28
 
 > **Development release warning.** This build may not be stable and may not
