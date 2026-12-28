@@ -6,6 +6,37 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+## [0.1.7 (Development Release)] - 2026-12-28
+
+> **Development release warning.** This build may not be stable and may not
+> have passed a complete security or legal review. It is provided as-is for
+testing only; debug logging is on by default as documented in the README.
+> Do not treat it as a supported or production-ready release.
+
+Since the last published development release (v0.1.6-dev, December 26, 2026)
+the user-visible changes group as follows:
+
+- **Name reader and overlay placement:** collision-aware name tag placement
+  (#50), advanced custom name tag template (#49), global show-field-names
+  toggle for name-tag field labels (#48), steady-frame reader retries with
+  per-pixel fingerprints and two-line handle joining (#47), and the join
+  fixes that keep the #50 layout and #43 overlay editor working together.
+- **Filter lists and table view:** always-shown expanded table columns
+  (#44), grouped lists that show their players, collapse/expand and
+  new-player attention (#45), and group rows that hydrate their fields when
+  expanded or when columns are selected.
+- **Overlay layout editor and avatars:** the drag/resize Overlay Layout tab
+  (#43), avatar size option with a live demo and the avatar-placement fix
+  (#42).
+- **Sign-in:** NAVCOM-ID sign-in browser launch on the Linux AppImage with
+  progress feedback, Copy code / Open browser buttons and the hidden-row fix
+  (#41).
+- **SENTRY-API record cache:** the shared 1-hour record cache module (#51,
+  part 1) and the wiring of the citizen, org, reputation, intel and search
+  clients into it (#56, part 2), with regression tests for cross-lookup
+  reuse, restart persistence within the hour, the short 404 / error miss
+  TTLs, no persisted errors or credentials, and per-account isolation.
+
 ### Fixed
 
 - **Sign in with NAVCOM-ID on the Linux AppImage (issue #41).** Clicking
