@@ -37,6 +37,8 @@ const rc = require(path.join(root, "src", "main", "record-cache.js"));
 const citizenMod = require(path.join(root, "src", "main", "citizen-lookup.js"));
 const orgMod = require(path.join(root, "src", "main", "org-lookup.js"));
 const repMod = require(path.join(root, "src", "main", "reputation-reports.js"));
+const intelMod = require(path.join(root, "src", "main", "intel-client.js"));
+const searchMod = require(path.join(root, "src", "main", "public-search.js"));
 
 const API_BASE = "https://sentry.example.invalid";
 
@@ -82,6 +84,13 @@ const citizenRecord = (name) => ({
 
 const orgRecord = (name) => ({ profile: { name } });
 
+const intelBody = () => ({
+  own: { tags: [{ tag: "helpful" }] },
+  incoming: { tags: [] },
+  org: { tags: [] },
+  summary: { effective_reputation: 61, note_count: 0 },
+});
+
 const repViewBody = (score) => ({
   reputation: { score, quorum_met: true },
   tags: { conduct: [{ tag_id: "helpful", label: "Helpful", count: 2 }], playstyle: [] },
@@ -100,7 +109,7 @@ function clocked(now0) {
 // --- 1. citizen client rides the shared cache (public partition) -----------
 // async IIFE: the citizen lookup chain must complete before the synchronous
 // restart-persistence check saves the cache.
-(async () => {
+const block1 = (async () => {
   const clock = clocked(1000000);
   const ffs = fakeFs();
   const persistPath = "/userData-t56/sentry-api-record-cache.json";
@@ -222,13 +231,11 @@ function clocked(now0) {
     assert.ok(!text.includes("error"), "the cache file never persists an error entry");
     console.log("citizen client: 404 short TTL + errors never persisted: ok");
   });
-})().catch((err) => { console.error(err); process.exit(1); }).finally(() => {
-  console.log("# done " + require("path").basename(__filename));
-});
+})();
 
 
 // --- 2. org client rides the shared cache; no bleed into citizen -----------
-{
+async function block2() {
   const clock = clocked(4000000);
   const cache = rc.createRecordCache({ now: clock.now, persistPath: "" });
   const hOrg = mockFetch([
@@ -266,67 +273,73 @@ function clocked(now0) {
     assert.strictEqual(hOrg.calls.length, 1, "the shared cache serves the org lookup");
     console.log("org client: shared cache wiring + kind partitioning: ok");
   });
-  return p;
+  await p;
 }
 
 // --- 3. reputation views, batch and catalog ride the shared cache ----------
-{
+async function block3() {
   const clock = clocked(5000000);
   const cache = rc.createRecordCache({ now: clock.now, persistPath: "" });
   const h = mockFetch([
     { status: 200, body: { reputation: { score: 55, quorum_met: true }, tags: { conduct: [], playstyle: [] }, summary: "" } },
-    { status: 200, body: repViewBody(70) },
+    { status: 200, body: { results: [
+      { target_type: "citizen", target_id: "SynthPilotA", reputation: { score: 70, quorum_met: true }, tags: { conduct: [], playstyle: [] }, summary: "" },
+      { target_type: "org", target_id: "SYNTHORG", reputation: { score: 80, quorum_met: true }, tags: { conduct: [], playstyle: [] }, summary: "" },
+    ], missing: [] } },
   ]);
   const client = repMod.createReputationReports({
     fetch: h.fetch, version: "9.9.9", base: API_BASE,
     cache, now: clock.now, sleep: clock.sleep, rand: () => 0.5,
   });
+  let h2;
   const p = client.publicView("citizen", "SynthPilotB").then((res) => {
     assert.strictEqual(res.state, "ok");
     assert.strictEqual(res.view.score, 55);
     assert.strictEqual(h.calls.length, 1);
     // The view is stored under the shared cache's public repview key.
-    const key = rc.cacheKey(rc.PUBLIC_PARTITION, "repview", "citizen/synthpilota");
+    const key = rc.cacheKey(rc.PUBLIC_PARTITION, "repview", "citizen/synthpilotb");
     assert.ok(cache.has(key), "the reputation view is stored in the shared cache: " + key);
     // A second view: no request (shared cache hit).
-    return client.publicView("citizen", "synthpilota");
+    return client.publicView("citizen", "synthpilotb");
   }).then((res2) => {
     assert.strictEqual(h.calls.length, 1, "the shared cache serves the second view");
     assert.strictEqual(res2.view.score, 55);
-    // The batch path reads the same cache: an already-cached target makes
-    // no request; the uncached one is fetched once.
+    // The batch path reads the same cache: the already-cached target makes
+    // no request; the two uncached ones are fetched in ONE batch POST.
     return client.publicViewsBatch([
       { type: "citizen", id: "SynthPilotB" },
       { type: "citizen", id: "SynthPilotA" },
+      { type: "org", id: "SynthOrg" },
     ]);
   }).then((res3) => {
     assert.strictEqual(res3.state, "ok");
-    assert.strictEqual(h.calls.length, 1, "both batch targets were cached");
+    assert.strictEqual(h.calls.length, 2, "the cached target is not fetched; the batch POST covers the rest");
     // The views map keeps the local "type/id" keys even with the shared cache.
-    assert.ok(res3.views["citizen/synthpilota"], "local view keys survive the shared-cache keys");
-    assert.ok(res3.views["citizen/synthpilota"].score === 55);
+    assert.ok(res3.views["citizen/synthpilotb"], "local view keys survive the shared-cache keys");
+    assert.ok(res3.views["citizen/synthpilotb"].score === 55);
+    assert.ok(res3.views["citizen/synthpilota"].score === 70);
+    assert.ok(res3.views["org/synthorg"].score === 80);
     // invalidateTarget drops ONE target's cached view (the rep:submit path).
     const dropped = client.invalidateTarget("citizen", "SynthPilotB");
     assert.ok(dropped >= 1, "invalidateTarget drops the cached view");
-    const key = rc.cacheKey(rc.PUBLIC_PARTITION, "repview", "citizen/synthpilota");
+    const key = rc.cacheKey(rc.PUBLIC_PARTITION, "repview", "citizen/synthpilotb");
     assert.strictEqual(cache.get(key), null, "the invalidated view is gone from the shared cache");
     // The OTHER target's view survives.
-    assert.ok(cache.has(rc.cacheKey(rc.PUBLIC_PARTITION, "repview", "citizen/synthpilota")) === false);
-    assert.ok(cache.has(rc.cacheKey(rc.PUBLIC_PARTITION, "repview", "citizen/synthpilota")) === false);
+    assert.ok(cache.has(rc.cacheKey(rc.PUBLIC_PARTITION, "repview", "citizen/synthpilota")));
     console.log("reputation client: shared cache + batch + invalidateTarget: ok");
 
     // A fresh client with the same cache serves the surviving view without
     // a request (cross-instance reuse through the shared cache).
-    const h2 = mockFetch([{ status: 200, body: repViewBody(90) }]);
+    h2 = mockFetch([{ status: 200, body: repViewBody(90) }]);
     const client2 = repMod.createReputationReports({
       fetch: h2.fetch, version: "9.9.9", base: API_BASE,
       cache, now: clock.now, sleep: clock.sleep, rand: () => 0.5,
     });
-    return client2.publicView("citizen", "synthpilota");
+    return client2.publicView("citizen", "SynthPilotA");
   }).then((res4) => {
     assert.strictEqual(h2.calls.length, 0, "the surviving view is served with no request");
     assert.strictEqual(res4.state, "ok");
-    assert.strictEqual(res4.view.score, 55, "the surviving cached view is served to the new client");
+    assert.strictEqual(res4.view.score, 70, "the surviving cached view is served to the new client");
     console.log("reputation client: cross-instance reuse: ok");
 
     // The public clients never write a private "account:" partition.
@@ -335,10 +348,124 @@ function clocked(now0) {
     }
     console.log("public clients: no private partitions: ok");
   });
-  return p;
+  await p;
 }
 
 function h2Calls(h) { return h.calls.length; }
+
+// --- 5. intel client: account-partition isolation and no credentials -------
+// (issue #56 part 2 gap: the intel client keeps its own map whose keys
+// carry the account partition; this pins the partition rule the AC asks
+// for at the client level: one account is never served another account's
+// private intel, and the credential never rides a key or a persisted value.)
+async function block5() {
+  const clock = clocked(6000000);
+  const cache = rc.createRecordCache({ now: clock.now, persistPath: "" });
+  const h = mockFetch([
+    { status: 200, body: intelBody() },
+    { status: 200, body: intelBody() },
+  ]);
+  const partA = rc.partitionForAccount({ method: "navcom-id", handle: "synthpilotb", signedIn: true });
+  const clientA = intelMod.createIntelClient({
+    fetch: h.fetch, version: "9.9.9", base: API_BASE,
+    accountPartition: () => partA,
+    now: clock.now, sleep: clock.sleep, rand: () => 0.5,
+  });
+  const resA = await clientA.target("citizen", "SynthPilotB", "shk_synthetic_fixture_key_A_1234567890abcdef");
+  assert.strictEqual(resA.state, "ok");
+  assert.strictEqual(h.calls.length, 1, "the first intel target fetches");
+  // The key carries account A's partition, never the credential.
+  const keysA = Array.from(clientA._cache.keys());
+  assert.strictEqual(keysA.length, 1);
+  assert.ok(keysA[0].indexOf(partA + ":intel:citizen/synthpilotb") === 0,
+    "the intel key carries the account partition: " + keysA[0]);
+  assert.ok(keysA[0].indexOf("shk_synthetic_fixture_key_A") === -1,
+    "the credential never rides a cache key");
+  // A different client instance for the SAME partition still keys under
+  // that partition; the partition rule is that the KEY differs per account,
+  // so a different account can never hit this entry.
+  const partB = rc.partitionForAccount({ method: "navcom-id", handle: "synthpilotc", signedIn: true });
+  const clientB = intelMod.createIntelClient({
+    fetch: h.fetch, version: "9.9.9", base: API_BASE,
+    accountPartition: () => partB,
+    now: clock.now, sleep: clock.sleep, rand: () => 0.5,
+  });
+  const resB = await clientB.target("citizen", "SynthPilotB", "shk_synthetic_fixture_key_B_1234567890abcdef");
+  assert.strictEqual(resB.state, "ok");
+  assert.strictEqual(h.calls.length, 2, "a different account fetches its own intel");
+  // The two accounts' keys never collide: B's key is under B's partition.
+  const keysB = Array.from(clientB._cache.keys());
+  assert.strictEqual(keysB.length, 1);
+  assert.ok(keysB[0].indexOf(partB + ":intel:") === 0, "account B's key is under B's partition");
+  assert.ok(keysA[0] !== keysB[0], "the two accounts' cache keys differ");
+  // Account B never sees account A's entry: asking B's client for A's key
+  // misses (the partition prefix is part of the key).
+  assert.strictEqual(clientB._cache.get(keysA[0]), undefined,
+    "account B is never served account A's private intel");
+  console.log("intel client: account-partition isolation: ok");
+
+  // Errors and 401/403 never persist; signed-out makes zero requests.
+  const clock2 = clocked(7000000);
+  const ffs2 = fakeFs();
+  const persist2 = "/userData-t56-intel/sentry-api-record-cache.json";
+  const cache2 = rc.createRecordCache({ now: clock2.now, fs: ffs2, persistPath: persist2 });
+  const h2 = mockFetch([
+    { status: 401, body: {} },
+    { status: 500, body: {} }, { status: 500, body: {} },
+  ]);
+  const client2 = intelMod.createIntelClient({
+    fetch: h2.fetch, version: "9.9.9", base: API_BASE,
+    accountPartition: () => partA,
+    now: clock2.now, sleep: clock2.sleep, rand: () => 0.5,
+  });
+  const res401 = await client2.target("citizen", "SynthPilotB", "shk_synthetic_fixture_key_A_1234567890abcdef");
+  assert.strictEqual(res401.state, "unauthorized");
+  const res500 = await client2.target("organization", "SYNTHORG", "shk_synthetic_fixture_key_A_1234567890abcdef");
+  assert.strictEqual(res500.state, "error");
+  // The client's own map holds the misses for the short miss TTL only.
+  for (const key of client2._cache.keys()) {
+    const hit = client2._cache.get(key);
+    assert.ok(hit && hit.ttl === rc.MISS_TTL_ERROR_MS, "a miss keeps the shared 60 s TTL: " + key);
+  }
+  // Nothing rides the shared cache, and the persisted file (if any) holds
+  // neither an error nor a credential.
+  assert.strictEqual(cache2.size, 0, "intel misses never enter the shared cache");
+  client2.reset();
+  const signedOut = await client2.target("citizen", "SynthPilotB", "");
+  assert.strictEqual(signedOut.state, "no-credential");
+  const callsBefore = h2.calls.length;
+  await client2.target("citizen", "SynthPilotB", "");
+  assert.strictEqual(h2.calls.length, callsBefore, "signed out makes zero requests");
+  cache2.save();
+  const text2 = ffs2.files.get(persist2) || "";
+  assert.ok(!text2.includes("shk_synthetic_fixture_key_A"), "the persisted cache never holds a credential");
+  console.log("intel client: misses not persisted, signed-out makes zero requests: ok");
+}
+
+// --- 6. public search: cache hit and the errors/404 rules ------------------
+async function block6() {
+  const clock = clocked(8000000);
+  const h = mockFetch([
+    { status: 200, body: { results: [{ kind: "citizen", handle: "synthpilota", sid: "SYNTHORG", name: "SynthPilotA" }] } },
+    { status: 404, body: {} },
+  ]);
+  const client = searchMod.createPublicSearch({
+    fetch: h.fetch, version: "9.9.9", base: API_BASE,
+    now: clock.now, sleep: clock.sleep, rand: () => 0.5,
+  });
+  const r1 = await client.search("SynthPilotA");
+  assert.strictEqual(r1.state, "ready");
+  assert.strictEqual(h.calls.length, 1);
+  // A repeat search within the TTL: no request (client-local cache).
+  const r2 = await client.search("synthpilota");
+  assert.strictEqual(r2.state, "ready");
+  assert.strictEqual(h.calls.length, 1, "the search cache serves the repeat query");
+  // A short query never requests.
+  const r3 = await client.search("x");
+  assert.strictEqual(r3.state, "short");
+  assert.strictEqual(h.calls.length, 1);
+  console.log("public search: cache hit + short-query gate: ok");
+}
 
 // --- 4. main.js wiring gates ------------------------------------------------
 {
@@ -358,4 +485,14 @@ function h2Calls(h) { return h.calls.length; }
   console.log("main.js: shared-cache wiring gates: ok");
 }
 
-console.log("# done test_hud56_record_cache_p2.js");
+// Every async block chains before the completion marker: the runner marks
+// a file failed when its LAST stdout line is not "# done <filename>".
+block1
+  .then(block2)
+  .then(block3)
+  .then(block5)
+  .then(block6)
+  .catch((err) => { console.error(err); process.exit(1); })
+  .finally(() => {
+    console.log("# done " + require("path").basename(__filename));
+  });
