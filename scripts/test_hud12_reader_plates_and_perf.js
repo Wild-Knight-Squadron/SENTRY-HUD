@@ -4,8 +4,8 @@
  * - Per-plate nameplate reading in iris.wasm (crops each detected plate instead
  *   of the old center-band stub; sets "name" on candidates; no unrelated band
  *   text on blank frames).
- * - Joe's Dec 23, 2026 screenshot regression (verifies RADIOACTIVE_RAT and
- *   DIRTYXWOLF are read accurately and ship contact code XB-6150-CT is filtered
+ * - Optional local screenshot regression (when SENTRY_HUD_TEST_SCREENSHOT is
+ *   set, verifies player handles are read and ship contact codes are filtered
  *   by reader-supervisor.js).
  * - Off-main-thread iris-worker-thread.js (runs WASM in a Worker thread without
  *   blocking main-thread timers).
@@ -25,7 +25,7 @@ const { Worker } = require("worker_threads");
 
 const root = path.join(__dirname, "..");
 const wasmPath = path.join(root, "src", "renderer", "iris-reader", "iris.wasm");
-const screenshotPath = "/home/box/agent-data/agents/fd567345-6f1d-4857-a6fe-1fe1d7a5e447/attachments/c43d7ab78c7d9c3e87820d07ed02968829c1afe6fe2cc84dcbe692e0929f35bc.png";
+const screenshotPath = process.env.SENTRY_HUD_TEST_SCREENSHOT || "";
 
 // Minimal pure-Node PNG decoder (8-bit RGB/RGBA, non-interlaced) -> { width, height, rgb: Uint8Array }
 function decodePngRgb24(filePath) {
@@ -111,12 +111,12 @@ async function runWorkerCall(worker, payload, transferList) {
     const tags = replyToOverlayTags({
       type: "result",
       items: [
-        { name: "RADIOACTIVE_RAT", x: 1598, y: 768, w: 40, h: 12 },
+        { name: "EXAMPLE_PILOT", x: 1598, y: 768, w: 40, h: 12 },
         { name: "XB-6150-CT", x: 1845, y: 1066, w: 43, h: 12 },
         { text: "UNRELATED_BAND", confidence: 0.9 },
       ],
     }, 3416, 1419);
-    assert.deepStrictEqual(tags.map((t) => t.display), ["RADIOACTIVE_RAT"]);
+    assert.deepStrictEqual(tags.map((t) => t.display), ["EXAMPLE_PILOT"]);
     console.log("reader-supervisor: filters contact codes and band-only items: ok");
   }
 
@@ -137,8 +137,8 @@ async function runWorkerCall(worker, payload, transferList) {
       assert.strictEqual(blankReply.items.length, 0, "blank frame must yield 0 items");
       console.log("iris-wasm worker: blank frame yields 0 items: ok");
 
-      // Joe's real screenshot regression + main-thread responsiveness check
-      if (fs.existsSync(screenshotPath)) {
+      // Optional local screenshot regression + main-thread responsiveness check
+      if (screenshotPath && fs.existsSync(screenshotPath)) {
         const { width, height, rgb } = decodePngRgb24(screenshotPath);
         let ticks = 0;
         const ticker = setInterval(() => { ticks += 1; }, 25);
@@ -151,14 +151,23 @@ async function runWorkerCall(worker, payload, transferList) {
         assert.strictEqual(shotReply.type, "result");
         assert.ok(ticks > 0, "main-thread timers must keep firing while worker runs WASM (ticks=" + ticks + ")");
         const named = shotReply.items.filter((it) => it && it.name).map((it) => it.name);
-        assert.ok(named.includes("RADIOACTIVE_RAT"), "must read RADIOACTIVE_RAT, got: " + named.join(", "));
-        assert.ok(named.includes("DIRTYXWOLF"), "must read DIRTYXWOLF, got: " + named.join(", "));
         const overlayTags = replyToOverlayTags(shotReply, width, height);
         const overlayNames = overlayTags.map((t) => t.display);
-        assert.ok(overlayNames.includes("RADIOACTIVE_RAT"), "overlay tags must include RADIOACTIVE_RAT");
-        assert.ok(overlayNames.includes("DIRTYXWOLF"), "overlay tags must include DIRTYXWOLF");
+        const expected = (process.env.SENTRY_HUD_TEST_EXPECTED_HANDLES || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (expected.length > 0) {
+          for (const handle of expected) {
+            assert.ok(named.includes(handle), "must read expected handle, got: " + named.join(", "));
+            assert.ok(overlayNames.includes(handle), "overlay tags must include expected handle");
+          }
+        } else {
+          assert.ok(named.length > 0, "must read at least one player handle");
+          assert.ok(overlayNames.length > 0, "overlay tags must include at least one player handle");
+        }
         assert.ok(!overlayNames.includes("XB-6150-CT"), "overlay tags must filter ship contact code XB-6150-CT");
-        console.log("iris-wasm screenshot regression: read=" + named.join(",") + " overlay=" + overlayNames.join(",") + " mainTicks=" + ticks + ": ok");
+        console.log("iris-wasm screenshot regression: readCount=" + named.length + " overlayCount=" + overlayNames.length + " mainTicks=" + ticks + ": ok");
       } else {
         console.log("iris-wasm screenshot regression: skipped (local screenshot fixture not present)");
       }
