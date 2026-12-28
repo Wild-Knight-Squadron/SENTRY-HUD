@@ -43,9 +43,10 @@ function assertNoKnownHandle(source, label) {
 }
 
 // 1. No known player handles in the test script or the CHANGELOG.
-//    (Digest comparison: a token, split fragment, reversed or re-cased
-//    variant of a known handle is caught by exact-token hashing; the gate
-//    also never stores the plaintext.)
+//    (Digest comparison catches any token equal to a known handle after
+//    upper-casing; split or otherwise re-shaped forms are caught by the
+//    branch-history scan in the issue hand-in. The gate itself stores no
+//    plaintext and never echoes a token.)
 assertNoKnownHandle(testScript, "test script");
 assertNoKnownHandle(changelog, "CHANGELOG");
 
