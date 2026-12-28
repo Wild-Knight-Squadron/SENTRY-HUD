@@ -98,7 +98,9 @@ function clocked(now0) {
 }
 
 // --- 1. citizen client rides the shared cache (public partition) -----------
-{
+// async IIFE: the citizen lookup chain must complete before the synchronous
+// restart-persistence check saves the cache.
+(async () => {
   const clock = clocked(1000000);
   const ffs = fakeFs();
   const persistPath = "/userData-t56/sentry-api-record-cache.json";
@@ -134,6 +136,7 @@ function clocked(now0) {
 
   // Restart persistence within the hour: a NEW cache instance loads the
   // file and the citizen client serves without a request.
+  await p;
   cache.save();
   assert.ok(ffs.files.has(persistPath), "the record cache file is written");
   const h2 = mockFetch([{ status: 200, body: citizenRecord("SynthPilotA") }]);
@@ -156,7 +159,7 @@ function clocked(now0) {
     });
     assert.strictEqual(cache3.load(), 0, "expired entries are dropped on load");
     console.log("citizen client: restart persistence within the hour: ok");
-  }).catch((err) => { console.error(err); process.exit(1); });
+  });
 
   // 404: short negative TTL, never the hour.
   const clock4 = clocked(2000000);
@@ -169,7 +172,7 @@ function clocked(now0) {
     fetch: h4.fetch, version: "9.9.9", base: API_BASE,
     cache: cache4, now: clock4.now, sleep: clock4.sleep, rand: () => 0.5,
   });
-  const nfKey = rc.cacheKey(rc.PUBLIC_PARTITION, "citizen", "synthpilottgone");
+  const nfKey = rc.cacheKey(rc.PUBLIC_PARTITION, "citizen", "synthpilotgone");
   return c4.lookup("SynthPilotGone").then((res) => {
     assert.strictEqual(res.state, "not_found");
     const entry = cache4._cache.get(nfKey);
@@ -182,20 +185,21 @@ function clocked(now0) {
     assert.strictEqual(h4.calls.length, 2, "the 404 is re-asked after the short miss TTL");
     assert.strictEqual(res2.state, "not_found");
 
-    // Errors: memory-only, never persisted, never the hour.
-    const clock5 = clocked(3000000);
-    const ffs5 = fakeFs();
-    const persist5 = "/userData-t56-errors/sentry-api-record-cache.json";
-    const cache5 = rc.createRecordCache({ now: clock5.now, fs: ffs5, persistPath: persist5 });
-    const h5 = mockFetch([
-      { throw: "ECONNRESET" }, { throw: "ECONNRESET" }, { throw: "ECONNRESET" },
-    ]);
-    const c5 = citizenMod.createCitizenLookup({
-      fetch: h5.fetch, version: "9.9.9", base: API_BASE,
-      cache: cache5, now: clock5.now, sleep: clock5.sleep, rand: () => 0.5,
-    });
-    return c5.lookup("SynthPilotErr");
-  }).then((res) => {
+  });
+
+  // Errors: memory-only, never persisted, never the hour.
+  const clock5 = clocked(3000000);
+  const ffs5 = fakeFs();
+  const persist5 = "/userData-t56-errors/sentry-api-record-cache.json";
+  const cache5 = rc.createRecordCache({ now: clock5.now, fs: ffs5, persistPath: persist5 });
+  const h5 = mockFetch([
+    { throw: "ECONNRESET" }, { throw: "ECONNRESET" }, { throw: "ECONNRESET" },
+  ]);
+  const c5 = citizenMod.createCitizenLookup({
+    fetch: h5.fetch, version: "9.9.9", base: API_BASE,
+    cache: cache5, now: clock5.now, sleep: clock5.sleep, rand: () => 0.5,
+  });
+  await c5.lookup("SynthPilotErr").then((res) => {
     assert.strictEqual(res.state, "error");
     // The error miss stays in the CLIENT's memory map for MISS_TTL_ERROR_MS,
     // never in the shared cache (its persist set is ready/not_found only).
@@ -218,7 +222,10 @@ function clocked(now0) {
     assert.ok(!text.includes("error"), "the cache file never persists an error entry");
     console.log("citizen client: 404 short TTL + errors never persisted: ok");
   });
-}
+})().catch((err) => { console.error(err); process.exit(1); }).finally(() => {
+  console.log("# done " + require("path").basename(__filename));
+});
+
 
 // --- 2. org client rides the shared cache; no bleed into citizen -----------
 {
