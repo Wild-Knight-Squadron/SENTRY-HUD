@@ -138,12 +138,15 @@ function createObservedPlayersBook(opts) {
     for (const tag of list) {
       if (!tag || typeof tag !== "object") continue;
       // Issue #69 + #67: key observed entries by the STABLE citizen handle
-    // when it is known (tag.repHandle, set from the lookup record's
-    // profile.handle), falling back to the detected/display name only
-    // while no handle is confirmed. A returning player then always matches
-    // the retained record by the same canonical key, even when the display
-    // name differs from the handle.
-    const handle = normalizeHandle(tag.handle || tag.repHandle || tag.display || tag.name);
+      // when it is known (tag.repHandle, set from the lookup record's
+      // profile.handle), falling back to the detected/display name only
+      // while no handle is confirmed. A returning player then always
+      // matches the retained record by the same canonical key, even when
+      // the display name differs from the handle. tag.handle stays ahead
+      // of repHandle only because a pre-filled handle is equally stable;
+      // tag.display is deliberately LAST so a display name can never win
+      // the key over a confirmed handle.
+      const handle = normalizeHandle(tag.handle || tag.repHandle || tag.name || tag.display);
       if (!handle) continue;
       const key = handle.toLowerCase();
       const prev = findEntry(key);
@@ -151,14 +154,24 @@ function createObservedPlayersBook(opts) {
         // The retained copy is the same record: pull it back into the
         // active book so firstSeenAt, seenCount and the retained data
         // (org, rep, conduct, playstyle, fields, lookupState) come back.
-        if (retained.has(key)) retained.delete(key);
-        else if (!entries.has(key)) entries.set(key, prev);
+        // Remove it from retained FIRST, then always (re)add it to the
+        // active book - the old `else if` left the record in neither map
+        // when it came from retained, silently losing it.
+        const fromRetained = retained.has(key);
+        if (fromRetained) retained.delete(key);
+        if (!entries.has(key)) entries.set(key, prev);
         prev.handle = handle;
         prev.lastSeenAt = now;
         prev.seenCount += 1;
         if (typeof tag.state === "string" && tag.state) prev.lookupState = tag.state;
         changed = true;
       } else {
+        // Issue #69 + #67: the entry may be stranded under a display name
+        // recorded before the handle was confirmed. Move it under the
+        // canonical handle so this sighting updates the retained record
+        // instead of creating a duplicate.
+        const displayKey = normalizeHandle(tag.display).toLowerCase();
+        if (displayKey && displayKey !== key) rekeyEntry(displayKey, key, handle);
         entries.set(key, {
           id: key,
           handle,
@@ -186,7 +199,17 @@ function createObservedPlayersBook(opts) {
     const key = handle.toLowerCase();
     // Issue #69: enrichment may also land on a retained (fallen-off)
     // record; keep updating it there instead of dropping the write.
-    const prev = findEntry(key);
+    let prev = findEntry(key);
+    if (!prev && row && typeof row === "object" && typeof row.handle === "string") {
+      // Issue #69 + #67: the row carries the citizen's handle while the
+      // entry was recorded under the display name before the handle was
+      // confirmed. Move it under the canonical handle so the enrichment
+      // write lands on the same record instead of stranded data.
+      const stranded = normalizeHandle(row.handle).toLowerCase();
+      if (stranded && stranded !== key) {
+        if (rekeyEntry(stranded, key, handle)) prev = findEntry(key);
+      }
+    }
     if (!prev) return false;
     if (row && typeof row === "object") {
       if (typeof row.handle === "string" && row.handle.trim()) prev.handle = row.handle.trim();
