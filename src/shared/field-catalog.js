@@ -50,6 +50,17 @@
     { key: "player.lastFetched", label: "Last updated", group: "player", type: "date", source: "metadata.last_fetched", auth: false },
     { key: "player.archived", label: "Archived", group: "player", type: "bool", source: "metadata.is_archived", auth: false },
     { key: "player.renamedFrom", label: "Previous handles", group: "player", type: "set", source: "renamed_from[].handle", auth: false },
+    // Local HUD sighting times (SENTRY-HUD-Source#69), NOT SENTRY-API
+    // fields: the name reader's session book fills them from firstSeenAt /
+    // lastSeenAt. They must never trigger a fetch (keysNeeded skips the
+    // local-source entries) and never leave the machine.
+    { key: "player.firstSeen", label: "First seen", group: "player", type: "date", source: "local:observed.firstSeenAt", auth: false },
+    { key: "player.lastSeen", label: "Last seen", group: "player", type: "date", source: "local:observed.lastSeenAt", auth: false },
+    // SENTRY-HUD-Source#70: LOCAL HUD nameplate data (IRIS nameplate colour
+    // -> hostile/ally/neutral), NOT a SENTRY-API field. keysNeeded() never
+    // fetches for it; the value is merged onto rows at payload time, after
+    // hydration, because hydrateFields resets every catalog key to null.
+    { key: "player.stance", label: "Stance", group: "player", type: "text", source: "local: IRIS nameplate colour", auth: false },
 
     // Player public reputation (GET /api/v1/public/reputation/citizens/{handle})
     { key: "player.repScore", label: "Public rep score", group: "reputation", type: "num", source: "reputation.score", auth: false },
@@ -114,6 +125,9 @@
     location: "player.location",
     fluency: "player.fluency",
     handle: "player.handle",
+    // SENTRY-HUD-Source#71: short alias for the local nameplate Stance so
+    // saved rules can use either id.
+    stance: "player.stance",
     org: "mainOrg.sid",
     rep: "player.repScore",
     reputation: "player.repScore",
