@@ -6,6 +6,25 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+### Changed
+
+- **Reputation reports are tags-only (issue #74).** The reputation report
+  window no longer takes a manual "Rep value": SENTRY calculates scores
+  from the conduct tags in reports (some tags count more than others).
+  A new report must carry at least one tag; the request never sends a
+  score. Scores entered in older HUD builds are ignored by the API at the
+  cutover. An existing report on a player can be withdrawn, or switched
+  between named and anonymous, without adding a tag (legacy reports with
+  no tags included). Calculated public reputation scores shown on
+  profiles, name tags, lists and org fields are unchanged.
+
+### Notes
+
+- Tags shown in reports are community-reported opinions. Scores are
+  calculated by SENTRY from the conduct tags in those reports. They are
+  not verified by SENTRY and are not statements of fact about any player.
+- Star Citizen telemetry stays strictly local.
+
 ## [0.1.8 (Development Release)] - 2026-12-28
 
 > **Development release warning.** This build may not be stable and may not

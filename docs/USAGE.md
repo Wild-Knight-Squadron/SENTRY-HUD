@@ -72,10 +72,18 @@ any log; the renderer only ever sees a safe account status.
 
 Signed in with a NAVCOM-ID session, you can add a public reputation report
 for a confirmed contact: the overlay's "Add reputation report" action
-(interact mode) opens the report form. Reports carry a reputation value and
-conduct / playstyle tags. The public reputation view may be unavailable for
-some players; the app shows an explicit "Reputation not available yet"
-state and keeps the other filters working.
+(interact mode) opens the report form. Reports carry conduct and playstyle
+tags only - there is no manual reputation value: SENTRY calculates the
+score from the conduct tags in those reports (some tags count more than
+others), and scores entered in older HUD builds are ignored. A report must
+carry at least one tag. Tags shown here are community-reported opinions.
+Scores are calculated by SENTRY from the conduct tags in those reports.
+They are not verified by SENTRY and are not statements of fact about any
+player. A report you already filed on a player can be withdrawn, or
+switched between named and anonymous, without adding a tag. The public
+reputation view may be unavailable for some players; the app shows an
+explicit "Reputation not available yet" state and keeps the other filters
+working.
 
 ## Citizen and org lookups
 

@@ -50,7 +50,8 @@ bundler.
   paced public lookup clients (stored-data-only citizen lookups, org and
   search). One request at a time so the pacing floor stays honest.
 - **src/main/reputation-reports.js**: the public reputation client (catalog,
-  public view, submit). Coded against the SENTRY-API draft contract.
+  public view, tags-only submit, withdraw / anonymity switch of the
+  viewer's own entry). Coded against the SENTRY-API draft contract.
 - **src/main/auth-session.js, navcom-signin.js**: the optional sign-in
   (NAVCOM-ID device-code flow, SENTRY-API key). The credential lives in the
   main process only, encrypted with the operating system's secure storage
