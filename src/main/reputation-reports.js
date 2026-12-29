@@ -99,6 +99,11 @@ const FALLBACK_CATALOG = [
   { tag_id: "no_mercy", kind: "conduct", label: "No Mercy", polarity: "negative" },
   { tag_id: "miner", kind: "playstyle", label: "Miner", polarity: null },
   { tag_id: "hauler", kind: "playstyle", label: "Hauler", polarity: null },
+  // Issue #76 batch (contract order: appended after hauler; all three are
+  // the mildest negative conduct tags and active at cutover).
+  { tag_id: "poor_teamwork", kind: "conduct", label: "Poor teamwork", polarity: "negative" },
+  { tag_id: "unreliable", kind: "conduct", label: "Unreliable", polarity: "negative" },
+  { tag_id: "bad_sport", kind: "conduct", label: "Bad sport", polarity: "negative" },
 ];
 
 // The locally stored conduct definitions (issue #73, approved wording).
@@ -125,6 +130,10 @@ const CONDUCT_DEFINITIONS = {
   reliable_trader_broker: "Community-reported positive in-game trade experience — not verified or endorsed by SENTRY.",
   good_leader_fc: "Community-reported strong squad or fleet leadership in-game.",
   new_player_friendly: "Community-reported patience and helpfulness teaching newer players in-game.",
+  // Issue #76 batch (draft wording, awaiting NAVCOM - Legal review).
+  poor_teamwork: "Reported for repeated unwillingness to cooperate with teammates in-game, such as ignoring an agreed plan or failing to help with a shared task.",
+  unreliable: "Reported for not following through on an agreed in-game activity, such as missing a group event without notice. Not for absences caused by crashes or server problems.",
+  bad_sport: "Reported for unsportsmanlike conduct in-game, such as mocking another player after a fair fight. Not for ordinary PvP.",
 };
 
 // Cap the stored/forwarded definition text; the approved wording is far
@@ -241,6 +250,13 @@ function classifyOutcome(status, data, headers) {
 // ids carry null (never a definition). The description rides the 30-minute
 // cache and the IPC bridge with the rest of the normalized entry; the
 // renderer never fetches anything itself.
+// fallbackCatalog() -> a fresh copy of the frozen catalog with the local
+// conduct definitions attached (issue #76: every fallback path delivers
+// the definitions; the API value always wins when the catalog is live).
+function fallbackCatalog() {
+  return FALLBACK_CATALOG.map((t) => ({ ...t, description: t.kind === "conduct" ? definitionFor(t.tag_id) || null : null }));
+}
+
 function parseCatalog(data) {
   const items = data && Array.isArray(data.tags) ? data.tags : [];
   const out = [];
@@ -255,7 +271,7 @@ function parseCatalog(data) {
     const description = kind === "conduct" ? conductDescription(t, id) : null;
     out.push({ tag_id: id, kind, label: String(t.label == null ? id : t.label), polarity, description });
   }
-  if (!out.length) return FALLBACK_CATALOG.map((t) => ({ ...t, description: t.kind === "conduct" ? definitionFor(t.tag_id) || null : null }));
+  if (!out.length) return fallbackCatalog();
   return out;
 }
 
@@ -432,6 +448,12 @@ function createReputationReports(deps) {
   }
 
   // --- the tag catalog ---------------------------------------------------
+  // Issue #76: EVERY fallback path (network failure, flag-off 404, any
+  // other answer) must deliver the locally stored conduct definitions with
+  // the frozen catalog, so the report form can show them before selection
+  // even when the API is unreachable. The API copy always wins over the
+  // local one; a live catalog that simply does not list these tags is left
+  // untouched (they are never added to a successfully loaded answer).
   async function catalog() {
     if (catalogCache && now() - catalogCache.at <= CATALOG_TTL_MS) {
       return { tags: catalogCache.tags, source: "api" };
@@ -440,14 +462,14 @@ function createReputationReports(deps) {
       method: "GET",
       headers: { Accept: "application/json", "User-Agent": userAgent },
     });
-    if (!res) return { tags: FALLBACK_CATALOG.map((t) => ({ ...t })), source: "fallback" };
+    if (!res) return { tags: fallbackCatalog(), source: "fallback" };
     const decision = classifyOutcome(res.status, res.data, res.headers);
     if (decision.kind === "unavailable") {
       markUnavailable("Public reputation is not available.");
-      return { tags: FALLBACK_CATALOG.map((t) => ({ ...t })), source: "fallback" };
+      return { tags: fallbackCatalog(), source: "fallback" };
     }
     if (decision.kind !== "ok") {
-      return { tags: FALLBACK_CATALOG.map((t) => ({ ...t })), source: "fallback" };
+      return { tags: fallbackCatalog(), source: "fallback" };
     }
     const tags = parseCatalog(res.data);
     catalogCache = { at: now(), tags };
@@ -708,6 +730,7 @@ module.exports = {
   DEFINITION_MAX,
   definitionFor,
   definitionsForEntries,
+  fallbackCatalog,
   MAX_TAGS_PER_ENTRY,
   SCORE_MIN,
   SCORE_MAX,
