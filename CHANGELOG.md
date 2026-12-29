@@ -6,6 +6,10 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Observed-player lists show org/field values when the display name differs from the handle (issue #67).** The session book now keys observed-player rows by the stable citizen handle (the lookup record's `profile.handle`) instead of the player's display name, and a row recorded under the display name while a lookup was still pending is folded into the handle key when the lookup confirms, so no duplicate row is created. The enrichment and field-hydration passes key their writes by the same handle, so the overlay filter-list widget and the Observed Players list now show the same org, reputation and selected field values as the name tag. After enrichment updates the observed rows, the overlay filter-list payload is pushed right away (previously it waited up to the 15 s refresh timer). Star Citizen telemetry stays local; nothing here reads or shares telemetry.
+
 ## [0.1.8 (Development Release)] - 2026-12-28
 
 > **Development release warning.** This build may not be stable and may not

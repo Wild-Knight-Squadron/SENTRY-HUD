@@ -62,7 +62,14 @@ function createObservedPlayersBook(opts) {
     let changed = false;
     for (const tag of list) {
       if (!tag || typeof tag !== "object") continue;
-      const handle = normalizeHandle(tag.handle || tag.display || tag.name);
+      // SENTRY-HUD-Source#67: key the entry by the STABLE citizen handle
+      // when the caller carries one (tag.repHandle, set from the lookup
+      // record's profile.handle) - never by the display name. The
+      // enrichment and hydration passes key their writes by that same
+      // handle, so they find this row; display-name tags (lookup not ready
+      // yet) keep the old key and are folded into the handle key when the
+      // lookup confirms (rekey).
+      const handle = normalizeHandle(tag.repHandle || tag.handle || tag.display || tag.name);
       if (!handle) continue;
       const key = handle.toLowerCase();
       const prev = entries.get(key);
@@ -118,6 +125,28 @@ function createObservedPlayersBook(opts) {
     if (typeof lookupState === "string" && lookupState) {
       prev.lookupState = lookupState;
     }
+    return true;
+  }
+
+  // SENTRY-HUD-Source#67: fold an entry recorded under a transient key
+  // (e.g. the display name seen while the lookup was still pending) into
+  // the canonical handle key, so a confirmed player keeps ONE record and
+  // no duplicate row is created. Collision-safe: when the target key is
+  // already taken the original key is kept and nothing is merged. The
+  // entry's handle becomes the canonical handle so downstream lookups
+  // (list merging, hydration, filters) use the same identifier.
+  function rekey(fromIn, toIn, handleIn) {
+    const from = normalizeHandle(fromIn).toLowerCase();
+    const to = normalizeHandle(toIn).toLowerCase();
+    if (!from || !to || from === to) return false;
+    const entry = entries.get(from);
+    if (!entry) return false;
+    if (entries.has(to)) return false;
+    entries.delete(from);
+    const h = normalizeHandle(handleIn);
+    if (h) entry.handle = h;
+    entry.id = to;
+    entries.set(to, entry);
     return true;
   }
 
@@ -240,6 +269,7 @@ function createObservedPlayersBook(opts) {
   return {
     recordObserved,
     updateEnrichment,
+    rekey,
     clear,
     allRows,
     buildTabbedPayload,

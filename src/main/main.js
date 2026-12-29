@@ -1391,6 +1391,19 @@ async function enrichTagsForOverlay(tags) {
   // Record confirmed observed players in the session book so the tabbed
   // Observed Players readout stays live even if name-tag widgets are toggled.
   if (typeof observedBook !== "undefined" && observedBook) {
+    // SENTRY-HUD-Source#67: before recording, fold any row this player
+    // already holds under the display name (recorded while the lookup was
+    // still pending) into the confirmed handle key, so the confirmed
+    // sighting updates that record instead of creating a duplicate row.
+    if (typeof observedBook.rekey === "function") {
+      for (const tag of out) {
+        const h = String(tag.repHandle || "").trim();
+        const d = String(tag.display || "").trim();
+        if (h && d && h.toLowerCase() !== d.toLowerCase()) {
+          observedBook.rekey(d, h, h);
+        }
+      }
+    }
     observedBook.recordObserved(out);
   }
   // HUD-6: attach the public reputation view when the user picked the
@@ -1446,7 +1459,12 @@ async function enrichTagsForOverlay(tags) {
   }
   await hydrateListRows();
   if (typeof observedBook !== "undefined" && observedBook) {
-    pushObservedPlayersToControl();
+    // SENTRY-HUD-Source#67: the enrichment just filled org/reputation/field
+    // values on the observed rows, so push the overlay filter-list widget
+    // too - pushContactListsToOverlay() also refreshes the control window's
+    // Observed Players readout - instead of waiting up to the 15 s
+    // fallOffRefreshTimer.
+    pushContactListsToOverlay();
   }
   return out;
 }
