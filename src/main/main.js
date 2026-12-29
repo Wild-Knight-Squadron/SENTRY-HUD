@@ -930,6 +930,13 @@ function intelAccountPartition() {
 // memory and disk. Public records stay cached across auth changes. Never
 // touches the credential. typeof-guarded so unit-test vm slices of the
 // account block run without the cache wired.
+//
+// Issue #74 (review round 3): EVERY account change also resets the reused
+// report window - sign-out, a switch between NAVCOM-ID accounts, a switch
+// to an API key, a switch back to a NAVCOM session. The previous account's
+// existing-report state (the remembered entry and any prefilled tags) is
+// cleared here, at the single point every account change passes through,
+// and the renderer is told over hud:report-reset.
 function onAuthChanged(previousPartition) {
   try {
     if (previousPartition && typeof recordCache === "function") {
@@ -940,6 +947,14 @@ function onAuthChanged(previousPartition) {
       }
     }
   } catch { /* a cache failure never blocks the auth change */ }
+  // Issue #74 review round 3: the report window is reused across account
+  // changes, so the previous account's report state must never stay
+  // visible or submittable. typeof-guarded so unit-test vm slices of this
+  // block run without the report window wired.
+  try {
+    if (typeof pushReportReset === "function") pushReportReset();
+    if (typeof clearReportExisting === "function") clearReportExisting();
+  } catch { /* a reset failure never blocks the auth change */ }
 }
 
 // HUD-3: load the persisted contacts widget settings at startup (a missing
@@ -3453,6 +3468,7 @@ async function refreshReportExisting() {
   const lookupToken = cred;
   const lookupType = pendingReportTarget.type;
   const lookupId = pendingReportTarget.id;
+  const lookupAccount = reportAccountFingerprint();
   try {
     const res = await reputationReportsClient().myEntry({
       token: lookupToken,
@@ -3467,7 +3483,8 @@ async function refreshReportExisting() {
       || pendingReportTarget.id !== lookupId
       || !curCred
       || curMethod !== authSession.METHOD_NAVCOM
-      || curCred !== lookupToken) {
+      || curCred !== lookupToken
+      || reportAccountFingerprint() !== lookupAccount) {
       // The target or the signed-in account changed while the request was
       // in flight: this answer is stale and never reaches the window.
       return;
@@ -3478,6 +3495,7 @@ async function refreshReportExisting() {
       type: lookupType,
       id: lookupId,
       token: lookupToken,
+      account: lookupAccount,
     };
     reportWindow.webContents.send("hud:report-existing", {
       entryId: res.entry.entryId || "",
@@ -3502,6 +3520,20 @@ let reportExisting = null;
 
 function clearReportExisting() {
   reportExisting = null;
+}
+
+// Issue #74 review round 3: the identity fingerprint of the CURRENTLY
+// signed-in account, from the renderer-safe account payload only (method
+// + display handle; never a token or key). An existing report is managed
+// by the account that loaded it, so a loaded record carries this
+// fingerprint and the manage handlers re-check it before any API call:
+// a direct switch between two NAVCOM-ID accounts (whose credentials can
+// coincidentally match) or a switch to an API key is caught here even
+// when the credential alone would not change.
+function reportAccountFingerprint() {
+  const acc = authAccountPayload();
+  const a = acc && typeof acc === "object" ? acc : {};
+  return `${String(a.method == null ? "" : a.method)}/${String(a.handle == null ? "" : a.handle).toLowerCase()}`;
 }
 
 // Issue #74 review fix: the report window is REUSED across targets and
@@ -3573,6 +3605,21 @@ ipcMain.handle("rep:submit", async (_event, formIn) => {
       account: authAccountPayload(),
     };
   }
+  // Issue #74 review round 3: a remembered existing-report state that
+  // belongs to a DIFFERENT account (a direct switch between NAVCOM-ID
+  // accounts, or a switch to an API key and back) is refused before any
+  // API call, and the window is reset so the previous account's prefilled
+  // tags can never ride into this account's submit.
+  if (reportExisting && reportExisting.account !== reportAccountFingerprint()) {
+    clearReportExisting();
+    pushReportReset();
+    return {
+      ok: false,
+      error: "invalid",
+      message: "This report belongs to a different signed-in account. The form was reset; select the tags for this report.",
+      account: authAccountPayload(),
+    };
+  }
   const res = await reputationReportsClient().submit({
     token: cred,
     targetType: pendingReportTarget.type,
@@ -3632,13 +3679,18 @@ async function repManageEntry(verb, fIn) {
   // Review fix: the entry id must be the one the main process itself
   // loaded and pushed over hud:report-existing. Any other id (including a
   // guessed one) is refused; the remembered entry is also checked
-  // against the pending target and the current session.
+  // against the pending target, the current session AND the account that
+  // loaded it (review round 3: a prefilled or loaded state belonging to a
+  // DIFFERENT account is rejected before any API call - a direct switch
+  // between NAVCOM-ID accounts or to an API key, even when the credential
+  // alone would not change).
   const entryId = String(f.entryId == null ? "" : f.entryId).trim();
   if (!entryId || !reportExisting
     || reportExisting.entryId !== entryId
     || reportExisting.type !== pendingReportTarget.type
     || reportExisting.id !== pendingReportTarget.id
-    || reportExisting.token !== cred) {
+    || reportExisting.token !== cred
+    || reportExisting.account !== reportAccountFingerprint()) {
     return { ok: false, error: "invalid", message: "This report cannot be managed.", account: authAccountPayload() };
   }
   const opts = {

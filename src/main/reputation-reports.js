@@ -149,6 +149,17 @@ function normalizeTargetType(value) {
   return t === "org" ? "org" : t === "citizen" ? "citizen" : "";
 }
 
+// Case-insensitive target-id comparison (issue #74 review round 3). The
+// API stores citizen handles in lowercase and organization SIDs in
+// uppercase, but a report target can be opened with either casing (a
+// search result, a contact book entry). Org SIDs never differ only by
+// case between two distinct orgs, so a case-insensitive compare is safe
+// for both kinds. Trim only: the API never pads ids.
+function sameTargetId(a, b) {
+  return String(a == null ? "" : a).trim().toLowerCase()
+    === String(b == null ? "" : b).trim().toLowerCase();
+}
+
 // normalizeScore(value) -> integer 0..100 or null (tags only). Junk -> null.
 function normalizeScore(value) {
   if (value === null || value === undefined || value === "") return null;
@@ -629,8 +640,14 @@ function createReputationReports(deps) {
       Authorization: `Bearer ${token}`,
       "User-Agent": userAgent,
     };
+    // Issue #74 review round 3: citizen handles compare case-insensitively.
+    // The API stores them in lowercase, but an opened target can carry
+    // another casing (a search result, a contact book entry). The primary
+    // lookup addresses the canonical lowercase citizen route so a mixed-case
+    // handle still resolves; org SIDs keep the passed casing.
+    const lookupId = type === "citizen" ? id.toLowerCase() : id;
     // Primary: the target's public view carries the viewer's own entries.
-    const res = await request(`${base}/api/v1/reputation/target/${type}/${encodeURIComponent(id)}?view=public`, {
+    const res = await request(`${base}/api/v1/reputation/target/${type}/${encodeURIComponent(lookupId)}?view=public`, {
       method: "GET",
       headers,
     });
@@ -673,8 +690,11 @@ function createReputationReports(deps) {
         const eType = normalizeTargetType(t.type != null ? t.type : e.target_type);
         const eId = String(t.id != null ? t.id : e.target_id != null ? e.target_id : "").trim();
         // Match target and visibility: another player's entry, or a
-        // private entry of the viewer's, is never managed here.
-        if (eType !== type || eId !== id) continue;
+        // private entry of the viewer's, is never managed here. The id
+        // compares case-insensitively (the API stores citizen handles
+        // in lowercase; the opened target may carry another casing).
+        if (eType !== type) continue;
+        if (!sameTargetId(eId, id)) continue;
         if (e.visibility !== undefined && e.visibility !== null && e.visibility !== "public") continue;
         const entry = parseEntry(e);
         if (entry.entryId) return { ok: true, state: "ok", entry };

@@ -274,7 +274,7 @@ const ENTRY_BODY_NO_SCORE = {
         assert.strictEqual(r.entry.entryId, "e-legacy");
         const get = fetch.calls[fetch.calls.length - 1];
         assert.strictEqual(get.init.method, "GET");
-        assert.ok(get.url.includes("/api/v1/reputation/target/citizen/SynthPilotA?view=public"), "myEntry must read the target's public view with the session");
+        assert.ok(get.url.includes("/api/v1/reputation/target/citizen/synthpilota?view=public"), "myEntry must read the target's public view with the session (canonical lowercase citizen route, review round 3)");
         // The entries list route is POST-only: never GET it (405 in the API).
         assert.ok(!fetch.calls.some((c) => /\/entries"/.test(c.url) && c.init.method === "GET"), "myEntry must never GET the POST-only entries list route");
         // The score is tolerated but never part of what the window shows.
@@ -333,6 +333,75 @@ const ENTRY_BODY_NO_SCORE = {
         assert.strictEqual(r.entry, null);
         assert.strictEqual(fetch.calls.filter((c) => c.url.includes("/entries/mine")).length, 0, "an authoritative no-entry answer must not page mine");
         console.log("client: myEntry no-entry answer: ok");
+      });
+    _pending.push(res);
+  }
+
+  // Issue #74 (review round 3): citizen handles match CASE-INSENSITIVELY.
+  // SENTRY-API stores citizen handles in lowercase and organization SIDs
+  // in uppercase, but an opened report target can carry either casing (a
+  // search result, a contact book entry). The primary lookup addresses
+  // the canonical lowercase citizen route, and the entries/mine fallback
+  // compares the nested target id without regard to case.
+  {
+    // Primary path: a mixed-case handle still resolves to the lowercase
+    // canonical route and finds the viewer's own entry.
+    const fetch = mockFetch([
+      { status: 200, body: { reputation: { score: 70 }, tags: { conduct: [], playstyle: [] }, your_entries: { public: { entry_id: "e-case", visibility: "public", anonymous: false, tag_ids: ["helpful"] } } } },
+    ]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const res = client.myEntry({ token: TOKEN, targetType: "citizen", targetId: "SyNtHpIlOtA" })
+      .then((r) => {
+        assert.strictEqual(r.ok, true);
+        assert.ok(r.entry, "a mixed-case citizen handle must resolve through the primary path");
+        assert.strictEqual(r.entry.entryId, "e-case");
+        assert.ok(fetch.calls[0].url.includes("/api/v1/reputation/target/citizen/synthpilota?view=public"),
+          "the primary lookup must address the canonical lowercase citizen route");
+        console.log("client: myEntry mixed-case citizen handle (primary): ok");
+      });
+    _pending.push(res);
+  }
+  {
+    // Fallback path: after a primary failure, the mine fallback matches
+    // the nested target id case-insensitively (the API stores the handle
+    // in lowercase; the opened target carries mixed case).
+    const fetch = mockFetch([
+      // 1: the primary public view does not answer (5xx): fall through.
+      { status: 500, body: { detail: "boom" } },
+      // 2: the viewer's own entries: an entry on a DIFFERENT citizen
+      //    (never picked) and the real entry under the lowercase handle.
+      { status: 200, body: { entries: [
+        { entry_id: "e-other", target: { type: "citizen", id: "synthpilotb" }, visibility: "public", anonymous: false, tag_ids: [] },
+        { entry_id: "e-case-own", target: { type: "citizen", id: "synthpilota" }, visibility: "public", anonymous: true, tag_ids: ["pvp"] },
+      ] } },
+    ]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const res = client.myEntry({ token: TOKEN, targetType: "citizen", targetId: "SyNtHpIlOtA" })
+      .then((r) => {
+        assert.strictEqual(r.ok, true);
+        assert.ok(r.entry, "the mine fallback must match the citizen handle case-insensitively");
+        assert.strictEqual(r.entry.entryId, "e-case-own");
+        console.log("client: myEntry mixed-case citizen handle (mine fallback): ok");
+      });
+    _pending.push(res);
+  }
+  {
+    // Org SIDs keep exact matching: a different casing of an ORG sid is
+    // a different target and must never be matched (the API stores org
+    // SIDs in uppercase; two distinct orgs never differ only by case, so
+    // the case-insensitive compare is safe - this asserts an ORG is not
+    // confused across types).
+    const fetch = mockFetch([
+      { status: 200, body: { reputation: { score: 0 }, tags: { conduct: [], playstyle: [] }, your_entries: { public: null } } },
+    ]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const res = client.myEntry({ token: TOKEN, targetType: "org", targetId: "SYNTHORG" })
+      .then((r) => {
+        assert.strictEqual(r.ok, true);
+        assert.strictEqual(r.entry, null);
+        assert.ok(fetch.calls[0].url.includes("/api/v1/reputation/target/org/SYNTHORG?view=public"),
+          "an org target keeps its passed SID casing");
+        console.log("client: myEntry org target keeps its casing: ok");
       });
     _pending.push(res);
   }
@@ -549,20 +618,25 @@ const ENTRY_BODY_NO_SCORE = {
     slice("function clearReportExisting()", "// Open the report window"),
     slice("async function refreshReportExisting()", "// The report target carried by"),
     slice("function repOpenReportHandler(", 'ipcMain.handle("rep:open-report"'),
+    slice('ipcMain.handle("rep:submit"', 'ipcMain.handle("rep:cancel"'),
     slice("async function repManageEntry(", 'ipcMain.handle("rep:withdraw-entry"'),
   ].join("\n\n");
 
   const sent = [];
   let cred = "session_token_synthpilota_fixture_0001";
   let method = "navcom-id";
+  let handle = "SynthPilotA";
   let myEntryImpl = null;
   let withdrawCalls = [];
   let anonCalls = [];
+  let submitCalls = [];
+  const handlers = {};
   const fakeClient = {
     myEntry: (opts) => {
       if (myEntryImpl) return myEntryImpl(opts);
       return Promise.resolve({ ok: true, state: "ok", entry: null });
     },
+    submit: (opts) => { submitCalls.push(opts); return Promise.resolve({ ok: true, state: "ok", message: "Report submitted.", entry: null }); },
     withdrawEntry: (opts) => { withdrawCalls.push(opts); return Promise.resolve({ ok: true, state: "ok", message: "Report withdrawn.", entry: null }); },
     setEntryAnonymous: (opts) => { anonCalls.push(opts); return Promise.resolve({ ok: true, state: "ok", message: "Report switched.", entry: null }); },
     invalidateTarget: () => 0,
@@ -576,7 +650,9 @@ const ENTRY_BODY_NO_SCORE = {
       account: () => ({ method, signedIn: method === "navcom-id", handle: "SynthPilotA" }),
     },
     reputationReportsClient: () => fakeClient,
-    authAccountPayload: () => ({ method, signedIn: method === "navcom-id", handle: "SynthPilotA" }),
+    authAccountPayload: () => ({ method, signedIn: method !== "none", handle }),
+    handlers,
+    ipcMain: { handle: (channel, fn) => { handlers[channel] = fn; } },
     reportWindow,
     pendingReportTarget: null,
     reportExisting: null,
@@ -592,6 +668,7 @@ const ENTRY_BODY_NO_SCORE = {
     "this.refreshReportExisting = refreshReportExisting;"
     + "this.repOpenReportHandler = repOpenReportHandler;"
     + "this.repManageEntry = repManageEntry;"
+    + "this.submitHandler = handlers['rep:submit'];"
     + "this.__state = () => ({ pendingReportTarget, reportExisting });",
     sandbox,
   );
@@ -647,7 +724,7 @@ const ENTRY_BODY_NO_SCORE = {
 
     // 5. repManageEntry accepts exactly the loaded id and clears state on
     //    a successful withdrawal.
-    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotB", token: cred };
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotB", token: cred, account: "navcom-id/synthpilota" };
     withdrawCalls = [];
     const okRes = await sandbox.repManageEntry("withdraw", { entryId: "e-1" });
     assert.strictEqual(okRes.ok, true, "the loaded id must be accepted");
@@ -661,7 +738,7 @@ const ENTRY_BODY_NO_SCORE = {
     cred = "session_token_synthpilota_fixture_0002";
     withdrawCalls = [];
     sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotB", display: "SynthPilotB" };
-    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotB", token: "session_token_synthpilota_fixture_0001" };
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotB", token: "session_token_synthpilota_fixture_0001", account: "navcom-id/synthpilota" };
     const stale = await sandbox.repManageEntry("withdraw", { entryId: "e-1" });
     assert.strictEqual(stale.ok, false, "an entry loaded under an old session must not be managed");
     assert.strictEqual(withdrawCalls.length, 0);
@@ -673,7 +750,7 @@ const ENTRY_BODY_NO_SCORE = {
     myEntryImpl = () => Promise.resolve({ ok: true, state: "ok", entry: null });
     sent.length = 0;
     sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotB", display: "SynthPilotB" };
-    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotB", token: cred };
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotB", token: cred, account: "navcom-id/synthpilota" };
     const opened = sandbox.repOpenReportHandler(null, { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" });
     assert.strictEqual(opened.ok, true);
     assert.strictEqual(sandbox.__state().reportExisting, null, "reopening for another target clears the remembered entry");
@@ -694,7 +771,7 @@ const ENTRY_BODY_NO_SCORE = {
     cred = "";
     method = "none";
     sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" };
-    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotC", token: "session_token_synthpilota_fixture_0001" };
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotC", token: "session_token_synthpilota_fixture_0001", account: "navcom-id/synthpilota" };
     withdrawCalls = [];
     const signedOut = await sandbox.repManageEntry("withdraw", { entryId: "e-1" });
     assert.strictEqual(signedOut.ok, false, "a signed-out manage call must be refused");
@@ -704,7 +781,99 @@ const ENTRY_BODY_NO_SCORE = {
     assert.strictEqual(sent.filter((s) => s[0] === "hud:report-reset").length, 1, "the reused window is reset when the account changed");
     cred = "session_token_synthpilota_fixture_0001";
     method = "navcom-id";
-    console.log("main.js: issue #74 review fixes (stale lookups, loaded-id gate, reopen clears, reuse reset): ok");
+
+    // --- review round 3 ---
+    // 10. A direct switch to ANOTHER NAVCOM-ID account whose credential
+    //     happens to match (or a switch that kept the same token) must NOT
+    //     let the old account's loaded state ride: repManageEntry refuses
+    //     a record whose account fingerprint differs, before any API call.
+    sent.length = 0;
+    cred = "session_token_shared_fixture_0003";
+    method = "navcom-id";
+    handle = "SynthPilotB";
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" };
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotC", token: cred, account: "navcom-id/synthpilota" };
+    withdrawCalls = [];
+    const switched = await sandbox.repManageEntry("withdraw", { entryId: "e-1" });
+    assert.strictEqual(switched.ok, false, "a record loaded by another account must not be managed");
+    assert.strictEqual(switched.error, "invalid");
+    assert.strictEqual(withdrawCalls.length, 0, "a cross-account manage call never reaches the API client");
+    // The same record IS accepted once the same account signs back in.
+    handle = "SynthPilotA";
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotC", token: cred, account: "navcom-id/synthpilota" };
+    withdrawCalls = [];
+    const sameAccount = await sandbox.repManageEntry("withdraw", { entryId: "e-1" });
+    assert.strictEqual(sameAccount.ok, true, "the loading account manages its own record");
+    handle = "SynthPilotA";
+
+    // 11. rep:submit refuses a prefilled/loaded state that belongs to a
+    //     DIFFERENT account before any API call, clears it and resets the
+    //     window (the previous account's tags can never ride into this
+    //     account's submit).
+    sent.length = 0;
+    cred = "session_token_shared_fixture_0003";
+    handle = "SynthPilotB";
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" };
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotC", token: cred, account: "navcom-id/synthpilota" };
+    submitCalls = [];
+    const refusedSubmit = await sandbox.submitHandler(null, { tagIds: ["helpful"] });
+    assert.strictEqual(refusedSubmit.ok, false, "a submit for another account's loaded state must be refused");
+    assert.strictEqual(refusedSubmit.error, "invalid");
+    assert.strictEqual(submitCalls.length, 0, "the refused submit must never reach the API client");
+    assert.strictEqual(sandbox.__state().reportExisting, null, "the cross-account state is cleared");
+    assert.strictEqual(sent.filter((s) => s[0] === "hud:report-reset").length, 1, "the window is reset after the cross-account refusal");
+
+    // 12. rep:submit ACCEPTS the same account's own loaded state (the
+    //     fingerprint matches): the tags are sent for the pending target.
+    cred = "session_token_shared_fixture_0003";
+    handle = "SynthPilotB";
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" };
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotC", token: cred, account: "navcom-id/synthpilotb" };
+    submitCalls = [];
+    const ownSubmit = await sandbox.submitHandler(null, { tagIds: ["helpful"], anonymous: false });
+    assert.strictEqual(ownSubmit.ok, true, "the loading account submits its own report");
+    assert.strictEqual(submitCalls.length, 1);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(submitCalls[0])), {
+      token: cred,
+      targetType: "citizen",
+      targetId: "SynthPilotC",
+      tagIds: ["helpful"],
+      anonymous: false,
+    });
+
+    // 13. A late lookup answer that arrives after a DIRECT account switch
+    //     (same credential, different account) is discarded: the answer is
+    //     stamped with the account fingerprint it was made for.
+    sent.length = 0;
+    cred = "session_token_shared_fixture_0003";
+    handle = "SynthPilotA";
+    method = "navcom-id";
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" };
+    sandbox.reportExisting = null;
+    let resolveLate3 = null;
+    myEntryImpl = () => new Promise((r) => { resolveLate3 = r; });
+    const late3 = sandbox.refreshReportExisting();
+    handle = "SynthPilotB"; // the account changed while the request was in flight
+    resolveLate3({ ok: true, state: "ok", entry: { entryId: "e-stale3", anonymous: false, tagIds: [] } });
+    await late3;
+    assert.strictEqual(sandbox.__state().reportExisting, null, "a late answer across a direct account switch is discarded");
+    assert.strictEqual(sent.filter((s) => s[0] === "hud:report-existing").length, 0, "the stale answer is never pushed");
+    handle = "SynthPilotA";
+
+    // 14. A late lookup answer for the SAME account after a target change
+    //     is still discarded (the round-2 guard keeps working alongside
+    //     the fingerprint).
+    sent.length = 0;
+    myEntryImpl = () => new Promise((r) => { resolveLate3 = r; });
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" };
+    sandbox.reportExisting = null;
+    const late4 = sandbox.refreshReportExisting();
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotD", display: "SynthPilotD" };
+    resolveLate3({ ok: true, state: "ok", entry: { entryId: "e-stale4", anonymous: false, tagIds: [] } });
+    await late4;
+    assert.strictEqual(sandbox.__state().reportExisting, null, "a late answer for an old target is discarded (fingerprint path intact)");
+    myEntryImpl = null;
+    console.log("main.js: issue #74 review fixes (stale lookups, loaded-id gate, reopen clears, reuse reset, account fingerprint): ok");
   })().then(() => {}, (err) => { console.error(err); process.exit(1); });
 
   // Source gates for the review fixes.
@@ -717,6 +886,16 @@ const ENTRY_BODY_NO_SCORE = {
   // account changes.
   assert.ok(mainSrc.includes('send("hud:report-reset"'), "the window-reuse reset must be pushed to the renderer");
   assert.ok(mainSrc.includes("function pushReportReset()"), "the reset push must be a named function");
+  // Review round 3: every account change resets the reused report window
+  // at the single convergence point (onAuthChanged), and the loaded
+  // existing-report record carries the loading account's fingerprint.
+  assert.ok(mainSrc.includes("function reportAccountFingerprint()"), "the account fingerprint helper must exist");
+  assert.ok(mainSrc.includes("reportExisting.account !== reportAccountFingerprint()"), "the manage/submit handlers must reject a record loaded by another account");
+  const authFnStart = mainSrc.indexOf("function onAuthChanged(");
+  assert.ok(authFnStart !== -1, "onAuthChanged must exist");
+  const authFnBlock = mainSrc.slice(authFnStart, mainSrc.indexOf("// HUD-3: load the persisted contacts widget settings", authFnStart));
+  assert.ok(authFnBlock.includes("pushReportReset()"), "every account change resets the report window");
+  assert.ok(authFnBlock.includes("clearReportExisting()"), "every account change clears the existing-report state");
 }
 
 // --- report-preload.js: the narrow bridge -----------------------------------
