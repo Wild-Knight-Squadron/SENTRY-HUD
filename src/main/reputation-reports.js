@@ -14,13 +14,27 @@
  *   GET  /api/v1/public/reputation/orgs/{sid}       -> the public view
  *   (no auth; optional widget display, never blocks basic lookups)
  * - POST /api/v1/reputation/target/{target_type}/{target_id}/entries
- *   body: { visibility, anonymous, score, tag_ids }  -> the Entry shape
+ *   body: { visibility, anonymous, tag_ids }  -> the Entry shape
  *   (NAVCOM-ID session auth only: the draft contract refuses sen_ API
  *   tokens with 403; flag off answers 404 like an unknown route;
- *   per-account rate limits answer 429 + Retry-After)
+ *   per-account rate limits answer 429 + Retry-After).
+ *   Issue #74: the body NEVER carries a score - the HUD no longer takes a
+ *   manual rep value and the API computes scores from the conduct tags.
+ *   The API's own score answers (null after the cutover, a number before)
+ *   are tolerated everywhere they are read.
+ * - DELETE /api/v1/reputation/target/{target_type}/{target_id}/entries/{entry_id}
+ *   withdraws the signed-in viewer's own entry (issue #74: legacy reports
+ *   with no tags must be withdrawable without adding one)
+ * - PUT /api/v1/reputation/target/{target_type}/{target_id}/entries/{entry_id}
+ *   body: { anonymous } only -> switches the viewer's own entry between
+ *   named and anonymous, also without adding a tag (issue #74)
  *
  * Rules encoded here (from the draft contract):
- * - score: null (tags only) or an integer 0..100;
+ * - tags only: every entry carries at least one catalog tag id (issue
+ *   #74); no score is ever sent or validated. Responses may carry
+ *   score: null (after the cutover) or a stored number (a legacy report);
+ *   the client keeps parseEntry/parsePublicView tolerant of both and the
+ *   report UI never displays the number;
  * - tag ids must come from the catalog (free text is never accepted),
  *   at most MAX_TAGS_PER_ENTRY (8) tags per entry, no duplicates;
  * - playstyle tags never affect the score (the client only groups them
@@ -216,7 +230,10 @@ function parsePublicView(data) {
   };
 }
 
-// Parse the Entry answer of a successful submit.
+// Parse the Entry answer of a successful submit, withdraw or switch.
+// Issue #74: `score` is tolerated as null, missing or a stored number -
+// the API ignores/returns null after the cutover, legacy entries may
+// still carry their old number, and the HUD never displays it.
 function parseEntry(data) {
   const d = data && typeof data === "object" ? data : {};
   return {
@@ -243,8 +260,11 @@ function parseEntry(data) {
  *                                       // cache (the pure-module test path)
  *         now(), sleep(ms), rand() } // injectable for tests
  *
- * submit({ token, targetType, targetId, score, tagIds, anonymous })
+ * submit({ token, targetType, targetId, tagIds, anonymous })
  *   -> Promise<{ ok, state, message, entry }>:
+ *   Issue #74: tags only - the request body never carries a score and a
+ *   report with no tags is refused here (state "invalid"), before any
+ *   request. A stray `score` in opts is ignored, never forwarded.
  *   state "ok"          -> the entry was stored (entry is the Entry shape)
  *   state "sign-in"     -> 401: the session is missing/expired; prompt to
  *                          sign in (never a failure of the report itself)
@@ -506,10 +526,6 @@ function createReputationReports(deps) {
     if (!type || !id) {
       return { ok: false, state: "invalid", message: "Pick a contact to report first.", entry: null };
     }
-    const score = normalizeScore(o.score);
-    if (o.score !== null && o.score !== undefined && o.score !== "" && score === null) {
-      return { ok: false, state: "invalid", message: `Rep value must be a whole number from ${SCORE_MIN} to ${SCORE_MAX}.`, entry: null };
-    }
     const cat = await catalog();
     const known = cat.tags.map((t) => t.tag_id);
     const tags = normalizeTagIds(o.tagIds, known);
@@ -518,10 +534,14 @@ function createReputationReports(deps) {
         ? `At most ${MAX_TAGS_PER_ENTRY} tags per report.`
         : "Tags must come from the catalog.", entry: null };
     }
+    // Issue #74: tags-only reports. A report must carry at least one tag;
+    // the body never carries a score (any o.score is ignored).
+    if (tags.tagIds.length < 1) {
+      return { ok: false, state: "invalid", message: "Select at least one conduct or playstyle tag.", entry: null };
+    }
     const body = {
       visibility: "public",
       anonymous: o.anonymous === true,
-      score,
       tag_ids: tags.tagIds,
     };
     const seg = type === "org" ? `orgs/${encodeURIComponent(id)}` : `citizens/${encodeURIComponent(id)}`;
@@ -565,6 +585,135 @@ function createReputationReports(deps) {
     return { ok: false, state: "error", message: decision.detail || "The report was not accepted. Try again.", entry: null };
   }
 
+  // --- the viewer's own entry on one target (issue #74) ---------------------
+  // GET the target's entries with the NAVCOM session and keep the viewer's
+  // own one. Used to prefill the report window (tags only - a stored score
+  // is never forwarded) and to offer withdraw / anonymous switch on a
+  // legacy report with no tags. A route that does not answer (flag off,
+  // not implemented, no entries) simply yields no entry: the window stays
+  // usable and offers nothing to manage.
+  async function myEntry(opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const token = String(o.token == null ? "" : o.token).trim();
+    const type = normalizeTargetType(o.targetType);
+    const id = String(o.targetId == null ? "" : o.targetId).trim();
+    if (!token || !type || !id) {
+      return { ok: false, state: "invalid", entry: null };
+    }
+    const res = await request(`${base}/api/v1/reputation/target/${type}/${encodeURIComponent(id)}/entries`, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+        "User-Agent": userAgent,
+      },
+    });
+    if (!res) return { ok: false, state: "error", entry: null };
+    const decision = classifyOutcome(res.status, res.data, res.headers);
+    if (decision.kind !== "ok") {
+      // 404/403/422 and everything else: no manageable entry this time.
+      return { ok: false, state: decision.kind === "unavailable" ? "unavailable" : "error", entry: null };
+    }
+    const list = res.data && Array.isArray(res.data.entries) ? res.data.entries
+      : Array.isArray(res.data) ? res.data : [];
+    for (const raw of list) {
+      const e = raw && typeof raw === "object" ? raw : {};
+      // The answer may be a list of every entry on the target (the API
+      // decides which are the viewer's own under the session) or only the
+      // viewer's; either way the first well-formed entry is the one to
+      // manage. The score, if any, is tolerated and never displayed.
+      const entry = parseEntry(e);
+      if (entry.entryId) return { ok: true, state: "ok", entry };
+    }
+    return { ok: true, state: "ok", entry: null };
+  }
+
+  // --- withdraw / switch anonymity of the viewer's own entry (issue #74) ---
+  // Both act on one existing entry through the contract's entry route:
+  // DELETE withdraws it, PUT { anonymous } switches it between named and
+  // anonymous. Neither sends tags, and a legacy report with no tags needs
+  // no tag to be managed. The credential is used for this one call only.
+  async function manageEntryAction(opts, method) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const token = String(o.token == null ? "" : o.token).trim();
+    const type = normalizeTargetType(o.targetType);
+    const id = String(o.targetId == null ? "" : o.targetId).trim();
+    const entryId = String(o.entryId == null ? "" : o.entryId).trim();
+    if (!token) {
+      return { ok: false, state: "sign-in", message: "Sign in with NAVCOM-ID to manage your report.", entry: null };
+    }
+    if (!type || !id || !entryId) {
+      return { ok: false, state: "invalid", message: "This report cannot be managed.", entry: null };
+    }
+    if (method === "PUT") {
+      const anonymous = o.anonymous === true;
+      const res = await request(`${base}/api/v1/reputation/target/${type}/${encodeURIComponent(id)}/entries/${encodeURIComponent(entryId)}`, {
+        method: "PUT",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "User-Agent": userAgent,
+        },
+        body: JSON.stringify({ anonymous }),
+      });
+      return settleEntryAnswer(res, anonymous
+        ? "Report switched to anonymous."
+        : "Report switched to named.",
+      "The report could not be switched. Try again.");
+    }
+    const res = await request(`${base}/api/v1/reputation/target/${type}/${encodeURIComponent(id)}/entries/${encodeURIComponent(entryId)}`, {
+      method: "DELETE",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+        "User-Agent": userAgent,
+      },
+    });
+    return settleEntryAnswer(res, "Report withdrawn.", "The report could not be withdrawn. Try again.");
+  }
+
+  // Shared settlement of a DELETE / PUT entry answer: same state mapping as
+  // submit, minus the tag validation. Any score in the answer is tolerated
+  // (null after the cutover, a number for a legacy entry) and only feeds
+  // the Entry shape; the HUD never displays it.
+  function settleEntryAnswer(res, okMessage, failMessage) {
+    if (!res) {
+      return { ok: false, state: "error", message: "Could not reach the reputation service. Try again.", entry: null };
+    }
+    const decision = classifyOutcome(res.status, res.data, res.headers);
+    if (decision.kind === "ok") {
+      return { ok: true, state: "ok", message: okMessage, entry: parseEntry(res.data) };
+    }
+    if (res.status === 401) {
+      return { ok: false, state: "sign-in", message: "Your session expired. Sign in again.", entry: null };
+    }
+    if (res.status === 403) {
+      return { ok: false, state: "refused", message: "Only the report's author can manage it (a NAVCOM-ID sign-in is required).", entry: null };
+    }
+    if (decision.kind === "unavailable") {
+      markUnavailable("Public reputation is not available.");
+      return { ok: false, state: "unavailable", message: "Public reputation is not available yet.", entry: null };
+    }
+    if (res.status === 429) {
+      const wait = jitter(Math.max(decision.retryAfterMs, PACING_MIN_MS), rand);
+      backoffUntil = now() + wait;
+      const secs = Math.max(1, Math.round(wait / 1000));
+      return { ok: false, state: "rate-limited", message: `Too many requests. Try again in about ${secs} ${secs === 1 ? "second" : "seconds"}.`, entry: null, retryAfterMs: wait };
+    }
+    return { ok: false, state: decision.kind === "retry" ? "error" : "invalid", message: decision.detail || failMessage, entry: null };
+  }
+
+  // withdrawEntry({ token, targetType, targetId, entryId }) -> Promise
+  function withdrawEntry(opts) {
+    return manageEntryAction(opts, "DELETE");
+  }
+
+  // setEntryAnonymous({ token, targetType, targetId, entryId, anonymous }) -> Promise
+  function setEntryAnonymous(opts) {
+    return manageEntryAction(opts, "PUT");
+  }
+
   // --- invalidate one target's cached public view (issue #46 part 5) --------
   // After a successful report submission the target's cached reputation
   // view must not hide the new report: drop it from the shared record
@@ -601,6 +750,9 @@ function createReputationReports(deps) {
     publicView,
     publicViewsBatch,
     submit,
+    myEntry,
+    withdrawEntry,
+    setEntryAnonymous,
     invalidateTarget,
     reset,
     isAvailable: () => !unavailable,

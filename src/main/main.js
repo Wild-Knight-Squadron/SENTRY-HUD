@@ -3175,17 +3175,26 @@ ipcMain.handle("account:copy-text", (_event, text) => {
   return { ok: true };
 });
 
-// --- HUD-6: public reputation reports (ticket 1417) ---
+// --- HUD-6: public reputation reports (ticket 1417; tags-only per issue #74) ---
 //
 // In interact mode a contact's name tag / contacts widget offers "Add
-// reputation report": a rep value (0..100 or tags-only), conduct tags and
-// playstyle tags from the contract's catalog. Submitting needs a NAVCOM-ID
-// session (the draft contract refuses API keys with 403); a signed-out
-// player is prompted to sign in. The report window is a lookup/report
-// window in the step-4 sense: registered in auxiliaryWindows, invisible
-// outside interact mode. When the public_reputation flag is off (every
-// reputation route answers 404) the report actions are disabled with a
-// short message - basic public citizen lookups never depend on this.
+// reputation report": conduct tags and playstyle tags from the contract's
+// catalog. There is no manual rep value any more (issue #74): SENTRY
+// calculates the score from the conduct tags, so a report must carry at
+// least one tag and the request body never carries a score. Submitting
+// needs a NAVCOM-ID session (the draft contract refuses API keys with
+// 403); a signed-out player is prompted to sign in. The report window is a
+// lookup/report window in the step-4 sense: registered in auxiliaryWindows,
+// invisible outside interact mode. When the public_reputation flag is off
+// (every reputation route answers 404) the report actions are disabled with
+// a short message - basic public citizen lookups never depend on this.
+//
+// Issue #74 (legacy reports): when the signed-in viewer already has an
+// entry on the target, the main process looks it up and pushes it to the
+// report window (entryId + anonymous + tag ids only - a stored score is
+// never read out or forwarded). The window then offers withdraw and
+// named/anonymous switch through the entry route, both without adding a
+// tag, so a legacy report with no tags can be cleaned up.
 
 let reputationClient = null;
 let reportWindow = null;
@@ -3274,6 +3283,7 @@ function createReportWindow() {
     if (auxiliaryWindowVisibility(hudMode)) reportWindow.show();
     pushReportCatalog();
     pushReportAccount();
+    refreshReportExisting();
   });
   reportWindow.on("closed", () => { reportWindow = null; });
   // Register as an auxiliary window: the step-4 visibility rule hides it
@@ -3299,6 +3309,36 @@ function pushReportAccount() {
   reportWindow.webContents.send("hud:report-account", authAccountPayload());
 }
 
+// Issue #74: the signed-in viewer's own entry on the pending target, if
+// any. The HUD asks the API which entry the viewer already made (GET the
+// target's entries with the session) and pushes only what the report
+// window may act on: entryId, anonymous and the tag ids. A stored score
+// on a legacy entry is deliberately NOT read out and NOT forwarded.
+async function refreshReportExisting() {
+  if (!reportWindow || reportWindow.isDestroyed()) return;
+  if (!pendingReportTarget) return;
+  const cred = authSessionCtl ? String(authSessionCtl.credential() || "") : "";
+  const method = authSessionCtl ? authSessionCtl.account().method : authSession.METHOD_NONE;
+  if (!cred || method !== authSession.METHOD_NAVCOM) return;
+  try {
+    const res = await reputationReportsClient().myEntry({
+      token: cred,
+      targetType: pendingReportTarget.type,
+      targetId: pendingReportTarget.id,
+    });
+    if (!reportWindow || reportWindow.isDestroyed() || !pendingReportTarget) return;
+    if (!res || !res.ok || !res.entry) return;
+    reportWindow.webContents.send("hud:report-existing", {
+      entryId: res.entry.entryId || "",
+      anonymous: res.entry.anonymous === true,
+      tags: Array.isArray(res.entry.tagIds) ? res.entry.tagIds : [],
+    });
+  } catch {
+    // A lookup failure never blocks the report window: the author simply
+    // gets no management section this time.
+  }
+}
+
 // The report target carried by the overlay's pending request: { type, id,
 // display }. Set by rep:open-report, cleared after a submit or cancel.
 let pendingReportTarget = null;
@@ -3322,6 +3362,7 @@ function repOpenReportHandler(_event, targetIn) {
   if (auxiliaryWindowVisibility(hudMode)) win.show();
   pushReportCatalog();
   pushReportAccount();
+  refreshReportExisting();
   return { ok: true, target: pendingReportTarget };
 }
 
@@ -3349,7 +3390,6 @@ ipcMain.handle("rep:submit", async (_event, formIn) => {
     token: cred,
     targetType: pendingReportTarget.type,
     targetId: pendingReportTarget.id,
-    score: f.score,
     tagIds: Array.isArray(f.tagIds) ? f.tagIds : [],
     anonymous: f.anonymous === true,
   });
@@ -3372,6 +3412,59 @@ ipcMain.handle("rep:cancel", () => {
   if (reportWindow && !reportWindow.isDestroyed()) reportWindow.hide();
   return { ok: true };
 });
+
+// Issue #74: manage the viewer's OWN existing entry on the pending target:
+// rep:withdraw-entry (DELETE) and rep:set-anonymous (PUT { anonymous }).
+// Both act without adding a tag, so a legacy report with no tags can be
+// withdrawn or switched. The credential stays in the main process; the
+// renderer never sees it, and no stored score is read or forwarded.
+async function repManageEntry(verb, fIn) {
+  const f = fIn && typeof fIn === "object" ? fIn : {};
+  if (!pendingReportTarget) {
+    return { ok: false, error: "no report target", account: authAccountPayload() };
+  }
+  const cred = authSessionCtl ? authSessionCtl.credential() : "";
+  const method = authSessionCtl ? authSessionCtl.account().method : authSession.METHOD_NONE;
+  if (!cred || method !== authSession.METHOD_NAVCOM) {
+    return {
+      ok: false,
+      error: "sign-in",
+      message: "Sign in with NAVCOM-ID to manage your report.",
+      account: authAccountPayload(),
+    };
+  }
+  // The entry id comes from the pushed hud:report-existing payload; a
+  // renderer that did not receive one cannot manage anything.
+  const entryId = String(f.entryId == null ? "" : f.entryId).trim();
+  if (!entryId) {
+    return { ok: false, error: "invalid", message: "This report cannot be managed.", account: authAccountPayload() };
+  }
+  const opts = {
+    token: cred,
+    targetType: pendingReportTarget.type,
+    targetId: pendingReportTarget.id,
+    entryId,
+  };
+  const res = verb === "withdraw"
+    ? await reputationReportsClient().withdrawEntry(opts)
+    : await reputationReportsClient().setEntryAnonymous({ ...opts, anonymous: f.anonymous === true });
+  if (reportWindow && !reportWindow.isDestroyed()) {
+    reportWindow.webContents.send("hud:report-result", { ok: res.ok, state: res.state, message: res.message || "" });
+  }
+  if (res.ok) {
+    // Keep the cached public view honest after a withdrawal or switch, and
+    // a withdrawn report no longer exists to manage.
+    try {
+      reputationReportsClient().invalidateTarget(pendingReportTarget.type, pendingReportTarget.id);
+    } catch { /* an invalidation failure never blocks the result */ }
+    if (verb === "withdraw") pendingReportTarget = null;
+    else refreshReportExisting();
+  }
+  return { ok: res.ok, error: res.ok ? "" : res.state, message: res.message || "", account: authAccountPayload() };
+}
+
+ipcMain.handle("rep:withdraw-entry", (_event, fIn) => repManageEntry("withdraw", fIn));
+ipcMain.handle("rep:set-anonymous", (_event, fIn) => repManageEntry("anonymous", fIn));
 
 // --- HUD-7: citizen and org lookup windows in interact mode (ticket 1418) ---
 //

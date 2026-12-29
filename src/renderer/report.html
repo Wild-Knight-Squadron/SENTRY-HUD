@@ -15,16 +15,8 @@
     <p class="notice" id="rep-unavailable" role="alert" hidden></p>
     <p class="notice" id="rep-signin-prompt" hidden>Sign in with NAVCOM-ID to submit a reputation report. Use the control window's Account section.</p>
     <section>
-      <h2>Rep value</h2>
-      <p class="hint">A whole number from 0 (hostile) to 100 (trusted), or leave empty for tags only.</p>
-      <div class="cw-row">
-        <input type="number" id="rep-score" min="0" max="100" step="1" inputmode="numeric" placeholder="0-100 or empty">
-      </div>
-      <p class="hint" id="rep-score-error" hidden></p>
-    </section>
-    <section>
       <h2>Conduct tags</h2>
-      <p class="hint">Community-reported conduct. These drive the score.</p>
+      <p class="hint">Community-reported conduct. SENTRY uses these tags to calculate the score. Some tags count more than others.</p>
       <div id="rep-conduct-tags" class="tag-list"></div>
     </section>
     <section>
@@ -35,11 +27,20 @@
     <section>
       <label class="anon-row"><input type="checkbox" id="rep-anonymous"> Submit anonymously</label>
     </section>
+    <p class="hint">Tags shown here are community-reported opinions. Scores are calculated by SENTRY from the conduct tags in those reports. They are not verified by SENTRY and are not statements of fact about any player.</p>
     <p class="notice" id="rep-result" role="status" hidden></p>
     <div class="cw-row">
       <button type="button" id="rep-submit">Submit report</button>
       <button type="button" id="rep-cancel">Cancel</button>
     </div>
+    <section id="rep-manage" hidden>
+      <h2>Manage your existing report</h2>
+      <p class="hint">You have a report on this player. You can withdraw it, or make it named or anonymous. Withdrawing or switching needs no tags.</p>
+      <div class="cw-row">
+        <button type="button" id="rep-withdraw">Withdraw my report</button>
+        <label class="anon-row"><input type="checkbox" id="rep-manage-anon"> Anonymous</label>
+      </div>
+    </section>
   </main>
   <script src="report.js"></script>
 </body>

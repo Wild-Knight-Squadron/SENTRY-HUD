@@ -4,11 +4,18 @@
  *
  * Synthetic fixtures only (SynthPilotA/SynthPilotB handles, SYNTHORG org
  * SID, mocked API responses). Covers the acceptance criteria:
- * - signed-in submit: a NAVCOM session submits one report (rep value +
- *   conduct + playstyle tags) through the contract's entry route;
+ * - signed-in submit: a NAVCOM session submits one report (conduct +
+ *   playstyle tags; issue #74: no manual rep value, the request body
+ *   never carries a score) through the contract's entry route;
+ * - tags-only (issue #74): a report with no tags is refused with a clear
+ *   message before any request;
+ * - legacy management (issue #74): the viewer's own existing report is
+ *   looked up (score tolerated as null or a stored number, never shown),
+ *   withdrawn with DELETE and switched named/anonymous with PUT { anonymous }
+ *   without adding a tag;
  * - signed-out prompt: submission is refused with a sign-in prompt (and
  *   an API key gets the contract's NAVCOM-session-only refusal);
- * - validation errors: score range, catalog-only tags, the 8-tag cap;
+ * - validation errors: catalog-only tags, the 8-tag cap;
  * - reputation unavailable: the flag-off 404 disables report actions with
  *   a short message and NEVER breaks the basic public citizen lookups;
  * - the report window is a step-4 auxiliary window (hidden outside
@@ -67,9 +74,18 @@ const ENTRY_BODY = {
   entry_id: "e-1",
   visibility: "public",
   anonymous: false,
-  score: 70,
+  score: 70, // a legacy entry may still carry its old number: tolerated
   tag_ids: ["helpful", "pvp"],
   updated_at: "2026-12-23T00:00:00+00:00",
+};
+
+// Issue #74: the post-cutover entry answer carries no score at all.
+const ENTRY_BODY_NO_SCORE = {
+  entry_id: "e-2",
+  visibility: "public",
+  anonymous: true,
+  tag_ids: ["helpful"],
+  updated_at: "2026-12-29T00:00:00+00:00",
 };
 
 // --- reputation-reports.js: the pure client --------------------------------
@@ -163,7 +179,9 @@ const ENTRY_BODY = {
       assert.strictEqual(post.init.headers.Authorization, "Bearer " + TOKEN);
       const body = JSON.parse(post.init.body);
       assert.strictEqual(body.visibility, "public");
-      assert.strictEqual(body.score, 70);
+      // Issue #74: the request body never carries a score, even when the
+      // caller passes one (it is ignored, not forwarded).
+      assert.ok(!("score" in body), "the submit body must never carry a score");
       assert.deepStrictEqual(body.tag_ids, ["helpful", "pvp"]);
       assert.strictEqual(body.anonymous, false);
       // The credential is never cached or returned.
@@ -187,15 +205,118 @@ const ENTRY_BODY = {
     _pending.push(res);
   }
 
-  // Validation: a bad score is refused before any request.
+  // Issue #74: a stray score is ignored and never forwarded; the tags go.
+  {
+    const fetch = mockFetch([
+      { status: 200, body: CATALOG_BODY },
+      { status: 201, body: ENTRY_BODY_NO_SCORE },
+    ]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const res = client.submit({
+      token: TOKEN,
+      targetType: "citizen",
+      targetId: "SynthPilotA",
+      score: 42,
+      tagIds: ["helpful"],
+      anonymous: true,
+    }).then((r) => {
+      assert.strictEqual(r.ok, true);
+      assert.strictEqual(r.state, "ok");
+      // The post-cutover answer carries no score: tolerated as null.
+      assert.strictEqual(r.entry.score, null);
+      const post = fetch.calls[fetch.calls.length - 1];
+      const body = JSON.parse(post.init.body);
+      assert.ok(!("score" in body), "a stray score must never reach the request body");
+      console.log("client: stray score ignored, null-score response ok: ok");
+    });
+    _pending.push(res);
+  }
+
+  // Issue #74: a report with no tags is refused (state invalid) before
+  // any entry request is made; the message is clear.
   {
     const fetch = mockFetch([{ status: 200, body: CATALOG_BODY }]);
     const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
-    const res = client.submit({ token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", score: 150, tagIds: [] })
+    const res = client.submit({ token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", tagIds: [] })
       .then((r) => {
         assert.strictEqual(r.ok, false);
         assert.strictEqual(r.state, "invalid");
-        console.log("client: score validation: ok");
+        assert.ok(/tag/i.test(r.message), "the refusal must name the missing tags");
+        // Only the catalog call may have been made - never an entry POST.
+        const posts = fetch.calls.filter((c) => c.init.method === "POST" || c.init.method === "PUT" || c.init.method === "DELETE");
+        assert.strictEqual(posts.length, 0, "a tagless report must never reach the entry route");
+        console.log("client: tagless report refused: ok");
+      });
+    _pending.push(res);
+  }
+
+  // Issue #74: legacy management of the viewer's own existing report.
+  // myEntry tolerates score null / a stored number and never shows it;
+  // withdraw DELETEs and switches anonymous with PUT { anonymous } only.
+  {
+    const fetch = mockFetch([
+      // 1: myEntry GET (a legacy entry WITH a stored score)
+      { status: 200, body: { entries: [{ entry_id: "e-legacy", visibility: "public", anonymous: false, score: 88, tag_ids: [] }] } },
+      // 2: withdraw DELETE (no tags needed)
+      { status: 200, body: { entry_id: "e-legacy", visibility: "public", anonymous: false, score: null, tag_ids: [] } },
+      // 3: a second myEntry GET (an entry with NO score at all)
+      { status: 200, body: { entries: [{ entry_id: "e-legacy", visibility: "public", anonymous: false, tag_ids: [] }] } },
+      // 4: switch to anonymous PUT { anonymous }
+      { status: 200, body: { entry_id: "e-legacy", visibility: "public", anonymous: true, tag_ids: [] } },
+      // 5: switch back to named PUT { anonymous: false }
+      { status: 200, body: { entry_id: "e-legacy", visibility: "public", anonymous: false, tag_ids: [] } },
+    ]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const base = { token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", entryId: "e-legacy" };
+    const run = client.myEntry(base).then((look) => {
+      assert.strictEqual(look.ok, true);
+      assert.ok(look.entry, "the viewer's existing entry must be found");
+      assert.strictEqual(look.entry.entryId, "e-legacy");
+      // The stored score is tolerated but never part of what the window
+      // may show: myEntry only feeds entryId/anonymous/tagIds to the UI.
+      const get = fetch.calls[fetch.calls.length - 1];
+      assert.ok(get.url.includes("/api/v1/reputation/target/citizen/SynthPilotA/entries"), "myEntry must read the target's entries");
+      assert.strictEqual(get.init.method, "GET");
+      return client.withdrawEntry(base);
+    }).then((w) => {
+      assert.strictEqual(w.ok, true);
+      const del = fetch.calls[fetch.calls.length - 1];
+      assert.strictEqual(del.init.method, "DELETE");
+      assert.ok(del.url.includes("/entries/e-legacy"), "withdraw must target the viewer's own entry");
+      assert.ok(!del.init.body, "withdraw sends no body (no tags, no score)");
+      return client.myEntry(base);
+    }).then(() => client.setEntryAnonymous({ ...base, anonymous: true })).then((sw) => {
+      assert.strictEqual(sw.ok, true);
+      const put = fetch.calls[fetch.calls.length - 1];
+      assert.strictEqual(put.init.method, "PUT");
+      assert.ok(put.url.includes("/entries/e-legacy"), "the switch must target the viewer's own entry");
+      const body = JSON.parse(put.init.body);
+      assert.deepStrictEqual(body, { anonymous: true }, "the switch body carries ONLY anonymous");
+      return client.setEntryAnonymous({ ...base, anonymous: false });
+    }).then((sw) => {
+      assert.strictEqual(sw.ok, true);
+      const put = fetch.calls[fetch.calls.length - 1];
+      assert.deepStrictEqual(JSON.parse(put.init.body), { anonymous: false });
+      console.log("client: legacy withdraw + anonymity switch: ok");
+    });
+    _pending.push(run);
+  }
+
+  // Validation: unknown tags are refused before any request.
+
+  // Validation: a stray score is no longer validated (issue #74: it is
+  // ignored, never forwarded); a tagless report is refused, and an unknown
+  // tag is refused before any entry request.
+  {
+    const fetch = mockFetch([{ status: 200, body: CATALOG_BODY }]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const res = client.submit({ token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", score: 150, tagIds: ["not-a-real-tag"] })
+      .then((r) => {
+        assert.strictEqual(r.ok, false);
+        assert.strictEqual(r.state, "invalid");
+        const posts = fetch.calls.filter((c) => c.init.method !== "GET");
+        assert.strictEqual(posts.length, 0, "an invalid submit must never reach the entry route");
+        console.log("client: score ignored, unknown tag refused: ok");
       });
     _pending.push(res);
   }
@@ -208,7 +329,9 @@ const ENTRY_BODY = {
       { status: 404, body: { detail: "Not Found" } },
     ]);
     const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
-    const res = client.submit({ token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", score: 50, tagIds: [] })
+    // Issue #74: tags-only - the submit must still carry at least one tag
+    // (the 404 path is what this block tests, not the tagless refusal).
+    const res = client.submit({ token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", tagIds: ["helpful"] })
       .then((r) => {
         assert.strictEqual(r.ok, false);
         assert.strictEqual(r.state, "unavailable");
@@ -227,7 +350,7 @@ const ENTRY_BODY = {
       { status: 429, body: { detail: "Too many reputation entries." }, headers: { "retry-after": "30" } },
     ]);
     const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
-    const res = client.submit({ token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", score: 50, tagIds: [] })
+    const res = client.submit({ token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", tagIds: ["helpful"] })
       .then((r) => {
         assert.strictEqual(r.ok, false);
         assert.strictEqual(r.state, "rate-limited");
@@ -265,10 +388,16 @@ const ENTRY_BODY = {
   assert.ok(mainSrc.includes('ipcMain.handle("rep:open-report"'), "the open-report IPC handler must exist");
   assert.ok(mainSrc.includes('ipcMain.handle("rep:submit"'), "the submit IPC handler must exist");
   assert.ok(mainSrc.includes('ipcMain.handle("rep:cancel"'), "the cancel IPC handler must exist");
-  // The submit handler must require a NAVCOM session (the draft contract
-  // refuses API keys) and prompt a signed-out player.
+  // Issue #74: the legacy-report management handlers and the existing-entry
+  // lookup exist, and the submit handler no longer forwards a score.
+  assert.ok(mainSrc.includes('ipcMain.handle("rep:withdraw-entry"'), "the withdraw handler must exist");
+  assert.ok(mainSrc.includes('ipcMain.handle("rep:set-anonymous"'), "the anonymity-switch handler must exist");
+  assert.ok(mainSrc.includes('refreshReportExisting()'), "the report window must look up the viewer's existing report");
   const submitStart = mainSrc.indexOf('ipcMain.handle("rep:submit"');
   const submitBlock = mainSrc.slice(submitStart, mainSrc.indexOf('ipcMain.handle("rep:cancel"'));
+  assert.ok(!submitBlock.includes("score"), "the submit handler must never touch a score (issue #74)");
+  // The submit handler must require a NAVCOM session (the draft contract
+  // refuses API keys) and prompt a signed-out player.
   assert.ok(submitBlock.includes("METHOD_NAVCOM"), "submit must check for a NAVCOM session");
   assert.ok(submitBlock.includes("Sign in with NAVCOM-ID"), "a signed-out player must be prompted to sign in");
   // The credential is read from the auth session in the main process only;
@@ -302,18 +431,28 @@ const ENTRY_BODY = {
   vm.createContext(sandbox);
   vm.runInContext(preloadSrc, sandbox);
   assert.ok(exposed && typeof exposed.submit === "function");
-  assert.deepStrictEqual(Object.keys(exposed), ["onCatalog", "onAccount", "onResult", "submit", "cancel"]);
-  exposed.submit({ score: 50, tagIds: [], anonymous: false });
+  assert.deepStrictEqual(Object.keys(exposed), ["onCatalog", "onAccount", "onResult", "onExistingReport", "submit", "withdraw", "setAnonymous", "cancel"]);
+  exposed.submit({ tagIds: ["helpful"], anonymous: false });
+  // Issue #74: the management calls carry the pushed entry id only - no
+  // score, no tags.
+  exposed.withdraw({ entryId: "e-legacy" });
+  exposed.setAnonymous({ entryId: "e-legacy", anonymous: true });
   exposed.cancel();
-  assert.strictEqual(invokes.length, 2);
+  assert.strictEqual(invokes.length, 4);
   assert.strictEqual(invokes[0][0], "rep:submit");
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(invokes[0][1])), { score: 50, tagIds: [], anonymous: false });
-  assert.strictEqual(invokes[1][0], "rep:cancel");
-  // The three subscribe channels.
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(invokes[0][1])), { tagIds: ["helpful"], anonymous: false });
+  assert.strictEqual(invokes[1][0], "rep:withdraw-entry");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(invokes[1][1])), { entryId: "e-legacy" });
+  assert.strictEqual(invokes[2][0], "rep:set-anonymous");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(invokes[2][1])), { entryId: "e-legacy", anonymous: true });
+  assert.strictEqual(invokes[3][0], "rep:cancel");
+  // The subscribe channels: the three known ones plus the existing-report
+  // push (issue #74).
   exposed.onCatalog(() => {});
   exposed.onAccount(() => {});
   exposed.onResult(() => {});
-  assert.deepStrictEqual(subs.map((s) => s[0]), ["hud:report-catalog", "hud:report-account", "hud:report-result"]);
+  exposed.onExistingReport(() => {});
+  assert.deepStrictEqual(subs.map((s) => s[0]), ["hud:report-catalog", "hud:report-account", "hud:report-result", "hud:report-existing"]);
   console.log("report-preload.js: narrow bridge: ok");
 }
 
@@ -346,24 +485,29 @@ const ENTRY_BODY = {
   const targetEl = el("rep-target");
   const unavailableEl = el("rep-unavailable");
   const signInPromptEl = el("rep-signin-prompt");
-  const scoreEl = el("rep-score");
-  const scoreErrorEl = el("rep-score-error");
   const conductEl = el("rep-conduct-tags");
   const playstyleEl = el("rep-playstyle-tags");
   const anonEl = el("rep-anonymous");
   const resultEl = el("rep-result");
   const submitBtn = el("rep-submit");
   const cancelBtn = el("rep-cancel");
+  // Issue #74: the legacy-report management section.
+  const manageSectionEl = el("rep-manage");
+  const withdrawBtn = el("rep-withdraw");
+  const manageAnonEl = el("rep-manage-anon");
   const els = {
     "rep-target": targetEl, "rep-unavailable": unavailableEl, "rep-signin-prompt": signInPromptEl,
-    "rep-score": scoreEl, "rep-score-error": scoreErrorEl, "rep-conduct-tags": conductEl,
-    "rep-playstyle-tags": playstyleEl, "rep-anonymous": anonEl, "rep-result": resultEl,
-    "rep-submit": submitBtn, "rep-cancel": cancelBtn,
+    "rep-conduct-tags": conductEl, "rep-playstyle-tags": playstyleEl, "rep-anonymous": anonEl,
+    "rep-result": resultEl, "rep-submit": submitBtn, "rep-cancel": cancelBtn,
+    "rep-manage": manageSectionEl, "rep-withdraw": withdrawBtn, "rep-manage-anon": manageAnonEl,
   };
   let catalogHandler = null;
   let accountHandler = null;
   let resultHandler = null;
+  let existingHandler = null;
   let submits = [];
+  let withdraws = 0;
+  let switches = [];
   let cancels = 0;
   const sandbox = {
     window: {
@@ -371,7 +515,10 @@ const ENTRY_BODY = {
         onCatalog: (cb) => { catalogHandler = cb; },
         onAccount: (cb) => { accountHandler = cb; },
         onResult: (cb) => { resultHandler = cb; },
+        onExistingReport: (cb) => { existingHandler = cb; },
         submit: (form) => { submits.push(form); return Promise.resolve({ ok: true, message: "Report submitted." }); },
+        withdraw: (opts) => { withdraws += 1; withdrawsArgs = opts; return Promise.resolve({ ok: true, message: "Report withdrawn." }); },
+        setAnonymous: (opts) => { switches.push(opts); return Promise.resolve({ ok: true, message: "Report switched." }); },
         cancel: () => { cancels += 1; return Promise.resolve({ ok: true }); },
       },
     },
@@ -382,12 +529,14 @@ const ENTRY_BODY = {
     Promise,
     console,
   };
+  let withdrawsArgs = null;
   vm.createContext(sandbox);
   vm.runInContext(reportSrc, sandbox);
 
   // Initial state: signed out -> submit disabled, sign-in prompt hidden
-  // until an account arrives.
+  // until an account arrives; no existing report section.
   assert.strictEqual(submitBtn.disabled, true, "a signed-out player cannot submit");
+  assert.strictEqual(manageSectionEl.hidden, true, "no existing-report section before a report is known");
 
   // The catalog arrives: conduct + playstyle chips are built.
   catalogHandler({ tags: CATALOG_BODY.tags, available: true, reason: "" });
@@ -399,25 +548,23 @@ const ENTRY_BODY = {
   assert.strictEqual(submitBtn.disabled, false, "a signed-in player can submit");
   assert.strictEqual(signInPromptEl.hidden, true);
 
-  // Select tags and submit.
+  // Select tags and submit. Issue #74: the form carries NO score.
   conductEl.children[0].fire("click"); // helpful
   playstyleEl.children[0].fire("click"); // pvp
-  scoreEl.value = "70";
   submitBtn.fire("click");
   assert.strictEqual(submits.length, 1);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(submits[0])), { score: 70, tagIds: ["helpful", "pvp"], anonymous: false });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(submits[0])), { tagIds: ["helpful", "pvp"], anonymous: false });
 
-  // A bad score is refused locally (no request). The in-flight guard from
-  // the previous submit is cleared by draining the microtask queue first;
-  // the successful submit's result also clears the form (score field), so
-  // the bad score is set inside the drained callback.
+  // Issue #74: submitting a NEW report with no tags is refused locally
+  // with a clear message; the in-flight guard from the previous submit is
+  // cleared by draining the microtask queue first.
   submits = [];
   const drain = Promise.resolve();
   _pending.push(drain.then(() => {
-    scoreEl.value = "150";
     submitBtn.fire("click");
-    assert.strictEqual(submits.length, 0, "an out-of-range score must not be submitted");
-    assert.strictEqual(scoreErrorEl.hidden, false, "the score error must show");
+    assert.strictEqual(submits.length, 0, "a tagless report must not be submitted");
+    assert.strictEqual(resultEl.hidden, false, "the refusal must show");
+    assert.ok(/tag/i.test(resultEl.textContent), "the refusal must name the missing tags");
 
     // The sign-in prompt path: an API-key account cannot submit.
     accountHandler({ method: "api-key", signedIn: true, handle: "" });
@@ -441,6 +588,120 @@ const ENTRY_BODY = {
     console.log("report.js: form logic: ok");
   }));
 }
+
+// --- report.js: the legacy-report management section (issue #74) -------------
+const managePromise = (async () => {
+  const reportSrc = fs.readFileSync(path.join(root, "src", "renderer", "report.js"), "utf8");
+  function el(id) {
+    return {
+      id,
+      hidden: true,
+      value: "",
+      checked: false,
+      disabled: false,
+      textContent: "",
+      className: "",
+      children: [],
+      attrs: {},
+      listeners: {},
+      classList: {
+        _set: {},
+        toggle(name, on) { this._set[name] = Boolean(on); },
+      },
+      addEventListener(type, cb) { (this.listeners[type] = this.listeners[type] || []).push(cb); },
+      fire(type, event) { (this.listeners[type] || []).forEach((cb) => cb(event)); },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      getAttribute(k) { return this.attrs[k] || null; },
+      appendChild(child) { this.children.push(child); },
+    };
+  }
+  const els = {};
+  for (const id of ["rep-target", "rep-unavailable", "rep-signin-prompt", "rep-conduct-tags",
+    "rep-playstyle-tags", "rep-anonymous", "rep-result", "rep-submit", "rep-cancel",
+    "rep-manage", "rep-withdraw", "rep-manage-anon"]) {
+    els[id] = el(id);
+  }
+  let catalogHandler = null;
+  let accountHandler = null;
+  let existingHandler = null;
+  let resultHandler = null;
+  let submits = [];
+  let withdrawArgs = [];
+  let switchArgs = [];
+  const sandbox = {
+    window: {
+      sentryHudReport: {
+        onCatalog: (cb) => { catalogHandler = cb; },
+        onAccount: (cb) => { accountHandler = cb; },
+        onResult: (cb) => { resultHandler = cb; },
+        onExistingReport: (cb) => { existingHandler = cb; },
+        submit: (form) => { submits.push(form); return Promise.resolve({ ok: true, message: "Report submitted." }); },
+        withdraw: (opts) => { withdrawArgs.push(opts); return Promise.resolve({ ok: true, message: "Report withdrawn." }); },
+        setAnonymous: (opts) => { switchArgs.push(opts); return Promise.resolve({ ok: true, message: "Report switched." }); },
+        cancel: () => Promise.resolve({ ok: true }),
+      },
+    },
+    document: {
+      getElementById: (id) => els[id] || null,
+      createElement: (tag) => el("created-" + tag),
+    },
+    Promise,
+    console,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(reportSrc, sandbox);
+
+  const manageSectionEl = els["rep-manage"];
+  const withdrawBtn = els["rep-withdraw"];
+  const manageAnonEl = els["rep-manage-anon"];
+  const conductEl = els["rep-conduct-tags"];
+  const playstyleEl = els["rep-playstyle-tags"];
+
+  // Signed in, catalog loaded, then the main process pushes the viewer's
+  // existing legacy report (no tags, and NO score anywhere in the payload).
+  accountHandler({ method: "navcom-id", signedIn: true, handle: "SynthPilotA" });
+  catalogHandler({ tags: CATALOG_BODY.tags, available: true, reason: "" });
+  existingHandler({ entryId: "e-legacy", anonymous: true, tags: [] });
+  assert.strictEqual(manageSectionEl.hidden, false, "the management section shows for an existing report");
+  assert.strictEqual(manageAnonEl.checked, true, "the existing anonymity state is reflected");
+
+  // Withdraw works without adding a tag and carries only the entry id.
+  // (The bridge calls resolve asynchronously; drain before asserting. The
+  // stubs' resolve callbacks run BEFORE the next drain, so one drain is
+  // enough for the call itself.)
+  withdrawBtn.fire("click");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.strictEqual(withdrawArgs.length, 1, "withdraw must route through the bridge");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(withdrawArgs[0])), { entryId: "e-legacy" });
+
+  // The anonymous switch carries the entry id and the checkbox state only.
+  // (The stubs succeed, so the successful withdraw has already hidden the
+  // section and cleared the existing state by the time this runs; re-push
+  // the existing report first, then switch.)
+  existingHandler({ entryId: "e-legacy", anonymous: true, tags: [] });
+  manageAnonEl.checked = false;
+  manageAnonEl.fire("change");
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.strictEqual(switchArgs.length, 1, "the anonymity switch must route through the bridge");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(switchArgs[0])), { entryId: "e-legacy", anonymous: false });
+
+  // Prefill: an existing report's tags show as selected chips (its old
+  // number is never in the payload, so never shown). Unknown ids ignored.
+  existingHandler({ entryId: "e-2", anonymous: false, tags: ["helpful", "not-in-catalog"] });
+  assert.strictEqual(manageSectionEl.hidden, false);
+  let selectedCount = 0;
+  for (const chip of conductEl.children.concat(playstyleEl.children)) {
+    if (chip.getAttribute("data-selected") === "true") selectedCount += 1;
+  }
+  assert.strictEqual(selectedCount, 1, "only the known tag is prefilled");
+
+  // A signed-out viewer never sees the management section.
+  accountHandler({ method: "none", signedIn: false, handle: "" });
+  assert.strictEqual(manageSectionEl.hidden, true, "signing out hides the management section");
+  console.log("report.js: legacy management section: ok");
+})();
+_pending.push(managePromise);
 
 // --- overlay.js: the report action (interact mode, confirmed tag only) ------
 {
@@ -587,13 +848,24 @@ const ENTRY_BODY = {
 // --- report.html: the form elements exist ------------------------------------
 {
   const html = fs.readFileSync(path.join(root, "src", "renderer", "report.html"), "utf8");
-  assert.ok(html.includes('id="rep-score"'), "the rep value input must exist");
+  // Issue #74: the rep value field, its hint and its error element are GONE.
+  assert.ok(!html.includes('id="rep-score"'), "the rep value input must be removed");
+  assert.ok(!html.includes('id="rep-score-error"'), "the score error element must be removed");
+  assert.ok(!html.includes("Rep value"), "the rep value heading must be removed");
+  assert.ok(!html.includes("A whole number from 0"), "the old rep value hint must be removed");
   assert.ok(html.includes('id="rep-conduct-tags"'), "the conduct tag list must exist");
   assert.ok(html.includes('id="rep-playstyle-tags"'), "the playstyle tag list must exist");
   assert.ok(html.includes('id="rep-submit"'), "the submit button must exist");
   assert.ok(html.includes('id="rep-cancel"'), "the cancel button must exist");
   assert.ok(html.includes('id="rep-signin-prompt"'), "the sign-in prompt must exist");
   assert.ok(html.includes('id="rep-unavailable"'), "the unavailable notice must exist");
+  // Issue #74: the updated conduct hint and the reputation disclaimer.
+  assert.ok(html.includes("Community-reported conduct. SENTRY uses these tags to calculate the score. Some tags count more than others."), "the conduct hint must carry the new wording");
+  assert.ok(html.includes("Tags shown here are community-reported opinions. Scores are calculated by SENTRY from the conduct tags in those reports. They are not verified by SENTRY and are not statements of fact about any player."), "the disclaimer must carry Legal's exact wording");
+  // Issue #74: the legacy management section exists (hidden by default).
+  assert.ok(html.includes('id="rep-manage"'), "the management section must exist");
+  assert.ok(html.includes('id="rep-withdraw"'), "the withdraw button must exist");
+  assert.ok(html.includes('id="rep-manage-anon"'), "the anonymity switch must exist");
   const scriptIdx = html.indexOf('<script src="report.js">');
   const btnIdx = html.indexOf('id="rep-submit"');
   assert.ok(scriptIdx > btnIdx, "report.js must load after the form elements");

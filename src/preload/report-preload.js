@@ -15,7 +15,16 @@
  * It may call these actions only:
  * - sentryHudReport.submit(form) -> the main process submits one report
  *   (the credential stays in the main process; the renderer never sees it),
+ * - sentryHudReport.withdraw() -> withdraw the viewer's own existing entry
+ *   on the pending target (issue #74; no tags, no score),
+ * - sentryHudReport.setAnonymous({ anonymous }) -> switch the viewer's own
+ *   existing entry between named and anonymous (issue #74),
  * - sentryHudReport.cancel() -> close/cancel the pending report.
+ *
+ * The main process may also push hud:report-existing -> { entryId,
+ * anonymous, tags }: the viewer's own entry on the pending target, if any
+ * (issue #74). It carries NO score - a legacy entry's stored number is
+ * never forwarded to the window.
  *
  * No other main-process surface is exposed to this window (nodeIntegration
  * false, contextIsolation true, sandbox true).
@@ -38,6 +47,12 @@ contextBridge.exposeInMainWorld("sentryHudReport", {
     if (typeof callback !== "function") return;
     ipcRenderer.on("hud:report-result", (_event, payload) => callback(payload));
   },
+  onExistingReport: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:report-existing", (_event, payload) => callback(payload));
+  },
   submit: (form) => ipcRenderer.invoke("rep:submit", form),
+  withdraw: (opts) => ipcRenderer.invoke("rep:withdraw-entry", opts && typeof opts === "object" ? { entryId: String(opts.entryId == null ? "" : opts.entryId) } : {}),
+  setAnonymous: (opts) => ipcRenderer.invoke("rep:set-anonymous", opts && typeof opts === "object" ? { entryId: String(opts.entryId == null ? "" : opts.entryId), anonymous: opts.anonymous === true } : { anonymous: false }),
   cancel: () => ipcRenderer.invoke("rep:cancel"),
 });
