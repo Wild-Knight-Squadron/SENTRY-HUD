@@ -1114,6 +1114,12 @@ function mergedRowsForList(list, nowMs) {
   const fallOffMin = Number((list && list.fallOffMinutes) || (listsBook && listsBook.defaultFallOffMinutes) || 10);
   const maxAgeMs = fallOffMin * 60 * 1000;
   const byId = new Map();
+  // SENTRY-HUD-Source#69: which merged rows came from the observed book.
+  // The sighting times ride ONLY on observed rows (and on saved contacts
+  // that the observed book matched); a saved contact that was never seen
+  // by the name reader carries no sighting times at all, even if its own
+  // record happens to hold a lastSeenAt-like property.
+  const seenKeys = new Set();
   for (const r of contactRows) {
     if (r && r.id) byId.set(String(r.handle || r.id).toLowerCase(), r);
   }
@@ -1131,6 +1137,7 @@ function mergedRowsForList(list, nowMs) {
     // that never fell in front of the reader simply carry no times.
     const firstSeenAt = Number(r.firstSeenAt);
     const lastSeenAt = Number(r.lastSeenAt);
+    seenKeys.add(key);
     if (!byId.has(key)) {
       byId.set(key, {
         id: "obs:" + key,
@@ -1164,7 +1171,19 @@ function mergedRowsForList(list, nowMs) {
     }
   }
   // v0.1.6 (issue #27/#28): every row carries its hydrated catalog map.
+  // SENTRY-HUD-Source#69: rows that came only from the saved-contact book
+  // never carry sighting timestamps - strip any such property so the
+  // payload shaper cannot fabricate a First seen / Last seen value for a
+  // player the name reader never saw (issue AC: a never-observed row shows
+  // the placeholder).
   return Array.from(byId.values()).map((r) => {
+    if (r.id && !seenKeys.has(String(r.handle || r.id).toLowerCase())
+      && ("firstSeenAt" in r || "lastSeenAt" in r)) {
+      const copy = { ...r };
+      delete copy.firstSeenAt;
+      delete copy.lastSeenAt;
+      r = copy;
+    }
     const f = fieldsForRow(r);
     return f ? { ...r, fields: f } : r;
   });
@@ -1245,6 +1264,9 @@ function contactListsPayload() {
       // seen / Last seen columns (player.firstSeen / player.lastSeen) read
       // through the row's fields map. Epoch ms; missing stays absent so
       // the cell shows the empty placeholder, never a raw epoch.
+      // mergedRowsForList strips the timestamps off saved-contact-only
+      // rows, so a player the name reader never saw stays a placeholder
+      // here even when the saved record carries its own properties.
       if (wantsTable || expanded || Array.isArray(v.fields) && v.fields.length) {
         const fs = Number(r.firstSeenAt);
         const ls = Number(r.lastSeenAt);

@@ -385,6 +385,22 @@ const T0 = Date.UTC(2026, 11, 29, 12, 0, 0);
   assert.ok(tc, "the contact-only row is present");
   assert.ok(!("player.firstSeen" in (tc.fields || {})), "a never-observed row has no firstSeen key");
   assert.ok(!("player.lastSeen" in (tc.fields || {})), "a never-observed row has no lastSeen key");
+
+  // Regression (issue #69, review finding on 78d411a): a saved contact
+  // that carries a NON-ZERO lastSeenAt-like property of its own must still
+  // show the placeholder when the name reader never saw that player. The
+  // timestamps ride only on rows the observed book produced; the #44
+  // "no columns stays lean" fixture depends on this.
+  const contactWithProp = { id: "c:synthpilotd", handle: "SynthPilotD", org: "WKS", rep: 10,
+    conduct: [], playstyle: [], repAvailable: true, fields: null,
+    lastSeenAt: Date.now() };
+  vm.runInContext("contactRows = " + JSON.stringify([contactWithProp]) + ";", sandbox);
+  const payload3 = sandbox.contactListsPayload();
+  const t3 = payload3.lists.find((l) => l.id === "table");
+  const td = t3.rows.find((r) => r.name === "SynthPilotD");
+  assert.ok(td, "the contact-only row with its own property is present");
+  assert.ok(!("player.lastSeen" in (td.fields || {})),
+    "a never-observed saved contact does not fabricate a Last seen value");
   console.log("main.js: shapeRow puts the sighting times on flat/grouped/compact rows: ok");
 }
 
