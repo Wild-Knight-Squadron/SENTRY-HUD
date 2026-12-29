@@ -596,6 +596,17 @@
   // v0.1.6 (issue #27): expanded table view helpers (pure module loaded by
   // overlay.html). Missing module -> compact view only.
   const listTable = window.SentryHudListTable || null;
+  // SENTRY-HUD-Source#72: the catalog aliases resolve the saved "Shown on
+  // each row" ids to catalog keys for the compact rows. Missing module ->
+  // only the legacy ids (org/rep/conduct/playstyle/tags) are honored.
+  const fieldCatalog = window.SentryFieldCatalog || window.SentryHudFieldCatalog || null;
+  // One legacy row value through the hydrated fields map (compact rows,
+  // issue #72): the map wins; the row's own property is the fallback.
+  function cellOf(r, key) {
+    const f = r && r.fields && typeof r.fields === "object" ? r.fields : null;
+    if (f && Object.hasOwn(f, key) && f[key] !== null && f[key] !== undefined) return String(f[key]).trim();
+    return "";
+  }
   // v0.1.6 (issue #44): the selected table columns are part of the list
   // view itself: they draw in play mode as well as interact mode, and the
   // expanded flag only switches the row budget (compact limit vs
@@ -977,21 +988,46 @@
         li.addEventListener("pointercancel", () => { rowDownAt = null; });
       }
       const detail = [];
-      // Issue #44: honor the saved "Shown on each row" ids through the
-      // catalog aliases (org/mainOrg, rep/reputation, conduct, playstyle
-      // and the catalog keys). The compact fallback is only drawn when the
-      // list selected no table columns, so this is what a plain list shows.
-      const hasField = (id) => fields.some((f) => f === id
-        || (typeof f === "string" && listTable && typeof listTable.columnsInclude === "function" && listTable.columnsInclude([id], f)));
-      if (hasField("org") && r.org) detail.push(String(r.org));
-      if (hasField("rep") && r.rep !== null && r.rep !== undefined) {
-        detail.push("Rep " + String(r.rep));
-      }
-      if (hasField("conduct") && Array.isArray(r.conduct) && r.conduct.length) {
-        detail.push(r.conduct.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 "));
-      }
-      if (hasField("playstyle") && Array.isArray(r.playstyle) && r.playstyle.length) {
-        detail.push(r.playstyle.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 "));
+      // Issue #44 + SENTRY-HUD-Source#72: the saved "Shown on each row"
+      // ids decide WHAT shows (catalog aliases: org/mainOrg, rep/reputation,
+      // conduct, playstyle, tags, the legacy row-field aliases) and their
+      // SAVED ORDER decides the sequence (the editor's Move up / Move down
+      // reorders this list). A list whose saved fields are in the default
+      // order renders exactly as before. The handle stays covered by the
+      // name line, so it is never drawn here. Unknown ids simply draw
+      // nothing, as before.
+      const hasKey = (id) => fields.some((f) => typeof f === "string"
+        && (f === id
+          || (fieldCatalog && typeof fieldCatalog.resolveKeys === "function"
+            && fieldCatalog.resolveKeys(f).indexOf(id) !== -1)));
+      const detailFor = (id, value) => {
+        if (!value) return;
+        if (hasKey(id)) detail.push(value);
+      };
+      for (const f of fields) {
+        if (typeof f !== "string") continue;
+        if (f === "org" || f === "mainOrg") detailFor("mainOrg.sid", r.org ? String(r.org) : "");
+        else if (f === "rep" || f === "reputation") {
+          detailFor("player.repScore", r.rep !== null && r.rep !== undefined ? "Rep " + String(r.rep) : "");
+        } else if (f === "conduct") {
+          detailFor("player.conductTags", Array.isArray(r.conduct) && r.conduct.length
+            ? r.conduct.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 ") : "");
+        } else if (f === "playstyle") {
+          detailFor("player.playstyleTags", Array.isArray(r.playstyle) && r.playstyle.length
+            ? r.playstyle.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 ") : "");
+        } else if (f === "tags") {
+          const parts = [];
+          if (Array.isArray(r.conduct) && r.conduct.length) {
+            parts.push(r.conduct.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 "));
+          }
+          if (Array.isArray(r.playstyle) && r.playstyle.length) {
+            parts.push(r.playstyle.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 "));
+          }
+          detailFor("player.conductTags", parts.join(" \u00b7 "));
+        } else if (f === "title") detailFor("player.title", cellOf(r, "player.title"));
+        else if (f === "location") detailFor("player.location", cellOf(r, "player.location"));
+        else if (f === "enlisted") detailFor("player.enlisted", cellOf(r, "player.enlisted"));
+        else if (f === "fluency") detailFor("player.fluency", cellOf(r, "player.fluency"));
       }
       if (detail.length) {
         const meta = document.createElement("span");

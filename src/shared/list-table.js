@@ -45,6 +45,25 @@
     return out;
   }
 
+  // SENTRY-HUD-Source#72: move one id in a saved column/field list by one
+  // position (Move up / Move down). Returns a NEW array; the input is never
+  // mutated. An unknown id (not in the list) or an out-of-range move
+  // (first item up, last item down, junk) returns a copy of the input
+  // unchanged, so repeated clicks at the ends are inert.
+  function moveInList(arr, id, delta) {
+    const list = Array.isArray(arr) ? arr : [];
+    const out = list.slice();
+    const i = list.indexOf(id);
+    const step = delta === -1 || delta === 1 ? delta : 0;
+    if (!step || i < 0) return out;
+    const j = i + step;
+    if (j < 0 || j >= list.length) return out;
+    const tmp = out[i];
+    out[i] = out[j];
+    out[j] = tmp;
+    return out;
+  }
+
   // A sort key is "player.handle" (the name column) or any known column id.
   function normalizeSortKey(value) {
     if (typeof value !== "string") return "player.handle";
@@ -252,6 +271,7 @@
     columnsInclude,
     toggleColumn,
     normalizeColumns,
+    moveInList,
     normalizeSortKey,
     labelFor,
     columnsFor,

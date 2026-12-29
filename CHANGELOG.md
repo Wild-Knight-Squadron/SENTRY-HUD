@@ -6,6 +6,20 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+### Added
+
+- **Reorder the filter-list fields and table columns (issue #72).** Each
+  filter list in the Filter Lists tab now shows its selected "Shown on each
+  row" fields and its selected "Expanded table columns" in an ordered list
+  with Move up / Move down buttons (the Name Tags pattern). The saved order
+  is what the overlay widget draws: table headers and cells follow the
+  `tableColumns` order, and the compact rows follow the saved `fields` order
+  instead of the fixed org/rep/conduct/playstyle sequence. Existing saved
+  lists render unchanged until the user reorders; the player name stays the
+  first column and avatar toggles stay left of the name. No new settings
+  keys and no new persistence path - the order rides the existing
+  `fields` / `tableColumns` arrays and the Save lists button.
+
 ## [0.1.8 (Development Release)] - 2026-12-28
 
 > **Development release warning.** This build may not be stable and may not
