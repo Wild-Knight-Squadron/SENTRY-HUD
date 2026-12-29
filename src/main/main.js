@@ -3262,6 +3262,10 @@ ipcMain.handle("account:signout", () => {
   persistAccount();
   broadcastAccount();
   onAuthChanged(prevPartition);
+  // Issue #74 review fix: the previous account's report must never stay
+  // visible in the reused report window.
+  clearReportExisting();
+  pushReportReset();
   pendingReportTarget = null;
   return { ok: true, account: authAccountPayload() };
 });
@@ -3500,6 +3504,17 @@ function clearReportExisting() {
   reportExisting = null;
 }
 
+// Issue #74 review fix: the report window is REUSED across targets and
+// account changes, so the renderer must be told when the previous
+// existing-report state no longer applies. hud:report-reset clears the
+// management section and any tags prefilled from the previous report,
+// so a submit can never carry the previous target's tags. Called on
+// every reopen (including the same target) and on every account change.
+function pushReportReset() {
+  if (!reportWindow || reportWindow.isDestroyed()) return;
+  reportWindow.webContents.send("hud:report-reset", {});
+}
+
 // Open the report window for one target { type, id, display }. Shared by
 // the overlay's rep:open-report IPC and the HUD-7 lookup window's
 // lookup:report action (HUD-7, ticket 1418). Returns { ok, target|error }.
@@ -3509,13 +3524,19 @@ function repOpenReportHandler(_event, targetIn) {
   const id = String(t.id == null ? "" : t.id).trim();
   if (!type || !id) return { ok: false, error: "invalid target" };
   // Review fix: reopening for another target clears the previous
-  // existing-report state - the old entry belongs to the old target.
+  // existing-report state - the old entry belongs to the old target -
+  // and the reused window is told to reset its form and management
+  // section (hud:report-reset), so nothing from the previous report is
+  // shown or submitted for the new one. The reset is pushed even when
+  // the target is the same: a previous submit's prefilled tags must not
+  // linger as an accidental resend.
   clearReportExisting();
   pendingReportTarget = {
     type,
     id,
     display: String(t.display == null ? "" : t.display).slice(0, 48),
   };
+  pushReportReset();
   const win = createReportWindow();
   // Only show when interact mode is active (the step-4 rule); syncAuxiliary
   // Windows shows it again when interact mode is entered.
@@ -3539,6 +3560,12 @@ ipcMain.handle("rep:submit", async (_event, formIn) => {
   const cred = authSessionCtl ? authSessionCtl.credential() : "";
   const method = authSessionCtl ? authSessionCtl.account().method : authSession.METHOD_NONE;
   if (!cred || method !== authSession.METHOD_NAVCOM) {
+    // Issue #74 review fix: the signed-in account is not the one that
+    // loaded the remembered entry (sign-out or account switch while the
+    // window was open). Refuse AND push the reset so the previous
+    // account's management state never stays visible.
+    clearReportExisting();
+    pushReportReset();
     return {
       ok: false,
       error: "sign-in",
@@ -3591,6 +3618,10 @@ async function repManageEntry(verb, fIn) {
   const cred = authSessionCtl ? authSessionCtl.credential() : "";
   const method = authSessionCtl ? authSessionCtl.account().method : authSession.METHOD_NONE;
   if (!cred || method !== authSession.METHOD_NAVCOM) {
+    // Issue #74 review fix: same rule as rep:submit - the account that
+    // loaded the remembered entry is gone; refuse and reset the window.
+    clearReportExisting();
+    pushReportReset();
     return {
       ok: false,
       error: "sign-in",

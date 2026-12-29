@@ -26,6 +26,11 @@
  * (issue #74). It carries NO score - a legacy entry's stored number is
  * never forwarded to the window.
  *
+ * hud:report-reset -> {}: the report window is being reused for another
+ * target or the account changed (issue #74 review fix). The renderer
+ * clears everything the previous report left behind: the management
+ * section and any tags prefilled from the previous report.
+ *
  * No other main-process surface is exposed to this window (nodeIntegration
  * false, contextIsolation true, sandbox true).
  */
@@ -50,6 +55,10 @@ contextBridge.exposeInMainWorld("sentryHudReport", {
   onExistingReport: (callback) => {
     if (typeof callback !== "function") return;
     ipcRenderer.on("hud:report-existing", (_event, payload) => callback(payload));
+  },
+  onResetReport: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("hud:report-reset", (_event) => callback({}));
   },
   submit: (form) => ipcRenderer.invoke("rep:submit", form),
   withdraw: (opts) => ipcRenderer.invoke("rep:withdraw-entry", opts && typeof opts === "object" ? { entryId: String(opts.entryId == null ? "" : opts.entryId) } : {}),

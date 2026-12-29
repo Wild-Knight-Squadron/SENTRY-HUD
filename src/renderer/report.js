@@ -150,6 +150,23 @@
     if (manageAnonEl && typeof manageAnonEl.checked !== "undefined") manageAnonEl.checked = false;
   }
 
+  // Full reset when the window is reused for another target or the signed-in
+  // account changed (issue #74 review fix, pushed over hud:report-reset).
+  // The window is reused, so without this the PREVIOUS target's management
+  // section and its prefilled tags would stay visible - and a submit would
+  // send those tags for the new target. Clears everything the previous
+  // report left behind, including in-flight busy states.
+  function resetReportForm() {
+    submitInFlight = false;
+    manageInFlight = false;
+    hideManage();
+    selected.length = 0;
+    renderTags();
+    if (anonEl && typeof anonEl.checked !== "undefined") anonEl.checked = false;
+    setNotice(resultEl, "", "");
+    refreshSubmitEnabled();
+  }
+
   // The viewer's existing report on this target (issue #74), pushed by the
   // main process: { entryId, anonymous, tags }. Any stored score is
   // deliberately never read here; only the tags are offered, and a legacy
@@ -324,6 +341,7 @@
   if (bridge && typeof bridge.onAccount === "function") bridge.onAccount(applyAccount);
   if (bridge && typeof bridge.onResult === "function") bridge.onResult(showResult);
   if (bridge && typeof bridge.onExistingReport === "function") bridge.onExistingReport(applyExistingReport);
+  if (bridge && typeof bridge.onResetReport === "function") bridge.onResetReport(resetReportForm);
 
   // Initial state: no catalog yet, submit disabled until the account and
   // catalog arrive; no existing report until the main process pushes one.

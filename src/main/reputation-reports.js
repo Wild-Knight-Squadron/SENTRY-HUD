@@ -34,6 +34,9 @@
  *   viewer's own entries under your_entries.public (issue #74 review:
  *   the ".../entries" list route is POST-only, a GET there is 405)
  * - GET /api/v1/reputation/entries/mine (paged)
+ *   Review fix (Dec 2026): each item carries a nested
+ *   target: { type, id }, and pagination uses the response field
+ *   next_before_id with the query parameter before_id.
  *   the viewer's own entries; the fallback used to find the viewer's
  *   entry on one target when the public view does not carry it
  *
@@ -650,10 +653,13 @@ function createReputationReports(deps) {
       // sticky "unavailable".
     }
     // Fallback: page through the viewer's own entries and match the target.
-    let cursor = "";
+    // Real contract (review fix, Dec 2026): each item carries a nested
+    // target: { type, id }; pagination answers next_before_id and is
+    // continued with the before_id query parameter.
+    let beforeId = "";
     for (let page = 0; page < MY_ENTRIES_MAX_PAGES; page += 1) {
-      const url = cursor
-        ? `${base}/api/v1/reputation/entries/mine?cursor=${encodeURIComponent(cursor)}`
+      const url = beforeId
+        ? `${base}/api/v1/reputation/entries/mine?before_id=${encodeURIComponent(beforeId)}`
         : `${base}/api/v1/reputation/entries/mine`;
       const mine = await request(url, { method: "GET", headers });
       if (!mine) break;
@@ -663,8 +669,9 @@ function createReputationReports(deps) {
       const list = Array.isArray(d.entries) ? d.entries : Array.isArray(mine.data) ? mine.data : [];
       for (const raw of list) {
         const e = raw && typeof raw === "object" ? raw : {};
-        const eType = normalizeTargetType(e.target_type != null ? e.target_type : e.type);
-        const eId = String(e.target_id != null ? e.target_id : (e.id != null ? e.id : "")).trim();
+        const t = e.target && typeof e.target === "object" ? e.target : {};
+        const eType = normalizeTargetType(t.type != null ? t.type : e.target_type);
+        const eId = String(t.id != null ? t.id : e.target_id != null ? e.target_id : "").trim();
         // Match target and visibility: another player's entry, or a
         // private entry of the viewer's, is never managed here.
         if (eType !== type || eId !== id) continue;
@@ -672,9 +679,9 @@ function createReputationReports(deps) {
         const entry = parseEntry(e);
         if (entry.entryId) return { ok: true, state: "ok", entry };
       }
-      const nextRaw = d.next != null ? d.next : (d.next_cursor != null ? d.next_cursor : d.next_page);
-      cursor = typeof nextRaw === "string" ? nextRaw.trim() : "";
-      if (!cursor) break;
+      const nextRaw = d.next_before_id;
+      beforeId = typeof nextRaw === "string" ? nextRaw.trim() : "";
+      if (!beforeId) break;
     }
     return { ok: true, state: "ok", entry: null };
   }
@@ -711,7 +718,7 @@ function createReputationReports(deps) {
       return settleEntryAnswer(res, anonymous
         ? "Report switched to anonymous."
         : "Report switched to named.",
-      "The report could not be switched. Try again.");
+      "The report could not be switched. Try again.", false);
     }
     const res = await request(`${base}/api/v1/reputation/target/${type}/${encodeURIComponent(id)}/entries/${encodeURIComponent(entryId)}`, {
       method: "DELETE",
@@ -721,7 +728,7 @@ function createReputationReports(deps) {
         "User-Agent": userAgent,
       },
     });
-    return settleEntryAnswer(res, "Report withdrawn.", "The report could not be withdrawn. Try again.");
+    return settleEntryAnswer(res, "Report withdrawn.", "The report could not be withdrawn. Try again.", true);
   }
 
   // Shared settlement of a DELETE / PUT entry answer: same state mapping as
@@ -731,19 +738,20 @@ function createReputationReports(deps) {
   //
   // Review fixes (Dec 2026):
   // - a successful withdrawal answers 204 No Content with an empty body:
-  //   204 is success for the per-entry actions ONLY (classifyOutcome
-  //   itself stays 200/201-only, so a submit never treats 204 as an
-  //   accepted Entry);
+  //   204 is success for the WITHDRAWAL only (DELETE). The switch route
+  //   answers with an Entry body (200/201); a 204 there is not treated as
+  //   success. classifyOutcome itself stays 200/201-only, so a submit
+  //   never treats 204 as an accepted Entry;
   // - a 404 on a per-entry action does NOT mean the whole reputation
   //   feature is off: the API also answers 404 when that entry no longer
   //   exists. It is reported as "no longer exists" and never marks the
   //   client unavailable.
-  function settleEntryAnswer(res, okMessage, failMessage) {
+  function settleEntryAnswer(res, okMessage, failMessage, allowNoContent) {
     if (!res) {
       return { ok: false, state: "error", message: "Could not reach the reputation service. Try again.", entry: null };
     }
     const code = Number(res.status) || 0;
-    if (code === 204) {
+    if (allowNoContent === true && code === 204) {
       return { ok: true, state: "ok", message: okMessage, entry: null };
     }
     const decision = classifyOutcome(res.status, res.data, res.headers);

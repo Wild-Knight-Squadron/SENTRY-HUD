@@ -284,21 +284,24 @@ const ENTRY_BODY_NO_SCORE = {
   }
 
   // Issue #74: the fallback pages through entries/mine and matches the
-  // target; other players' and private entries are never picked.
+  // target; other players' and private entries are never picked. The
+  // REAL contract (review fix, Dec 2026): each item carries a nested
+  // target: { type, id }, and pagination answers next_before_id and is
+  // continued with the before_id query parameter.
   {
     const fetch = mockFetch([
       // 1: the primary public view does not answer (5xx): fall through.
       { status: 500, body: { detail: "boom" } },
       // 2: the viewer's own entries, page 1: an entry on ANOTHER target
       //    (never picked) and a PRIVATE entry on this target (never
-      //    managed here), then a cursor.
+      //    managed here), then the real pagination field.
       { status: 200, body: { entries: [
-        { entry_id: "e-b", target_type: "citizen", target_id: "SynthPilotB", visibility: "public", anonymous: false, tag_ids: [] },
-        { entry_id: "e-private", target_type: "citizen", target_id: "SynthPilotA", visibility: "private", anonymous: false, tag_ids: [] },
-      ], next: "cur-1" } },
-      // 3: page 2: the viewer's own entry on the target.
+        { entry_id: "e-b", target: { type: "citizen", id: "SynthPilotB" }, visibility: "public", anonymous: false, tag_ids: [] },
+        { entry_id: "e-private", target: { type: "citizen", id: "SynthPilotA" }, visibility: "private", anonymous: false, tag_ids: [] },
+      ], next_before_id: "id-42" } },
+      // 3: page 2 (via before_id): the viewer's own entry on the target.
       { status: 200, body: { entries: [
-        { entry_id: "e-own", target_type: "citizen", target_id: "SynthPilotA", visibility: "public", anonymous: true, tag_ids: ["helpful"] },
+        { entry_id: "e-own", target: { type: "citizen", id: "SynthPilotA" }, visibility: "public", anonymous: true, tag_ids: ["helpful"] },
       ] } },
     ]);
     const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
@@ -309,8 +312,9 @@ const ENTRY_BODY_NO_SCORE = {
         assert.strictEqual(r.entry.entryId, "e-own", "entries on other targets and private entries must never be managed");
         const mineCalls = fetch.calls.filter((c) => c.url.includes("/api/v1/reputation/entries/mine"));
         assert.strictEqual(mineCalls.length, 2, "the mine fallback must page");
-        assert.ok(mineCalls[1].url.includes("cursor=cur-1"), "the second page must carry the cursor");
-        console.log("client: myEntry entries/mine fallback: ok");
+        assert.ok(mineCalls[1].url.includes("before_id=id-42"), "the second page must carry before_id (the real pagination parameter)");
+        assert.ok(!mineCalls.some((c) => c.url.includes("cursor=")), "the cursor parameter is not the API's contract");
+        console.log("client: myEntry entries/mine fallback (nested target, before_id): ok");
       });
     _pending.push(res);
   }
@@ -389,6 +393,27 @@ const ENTRY_BODY_NO_SCORE = {
       const put = fetch.calls[fetch.calls.length - 1];
       assert.deepStrictEqual(JSON.parse(put.init.body), { anonymous: false });
       console.log("client: legacy anonymity switch: ok");
+    });
+    _pending.push(run);
+  }
+
+  // Issue #74 (review fix, round 2): a 204 No Content is success for the
+  // WITHDRAWAL only. The switch route answers with an Entry body;
+  // a 204 there is NOT an accepted switch (classifyOutcome stays
+  // 200/201-only for both).
+  {
+    const fetch = mockFetch([
+      { status: 204, body: null },
+      { status: 204, body: null },
+    ]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const base = { token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", entryId: "e-legacy" };
+    const run = client.setEntryAnonymous({ ...base, anonymous: true }).then((sw) => {
+      assert.strictEqual(sw.ok, false, "a 204 on the switch route is NOT success (only withdrawal accepts 204)");
+      return client.withdrawEntry(base);
+    }).then((w) => {
+      assert.strictEqual(w.ok, true, "the same 204 IS success for withdrawal");
+      console.log("client: 204 withdrawal-only acceptance: ok");
     });
     _pending.push(run);
   }
@@ -499,14 +524,18 @@ const ENTRY_BODY_NO_SCORE = {
 }
 
 // --- main.js: issue #74 review fixes (vm slice) -----------------------------
-// Covers the three review findings:
+// Covers the review findings:
 // - the existing-entry lookup is discarded when the target or the signed-in
 //   account changed while the request was in flight, and the loaded entry
 //   is remembered in main;
 // - repManageEntry accepts ONLY the entry id main itself loaded (a
 //   renderer-supplied or guessed id is refused);
 // - repOpenReportHandler clears the previous existing-report state when
-//   the window reopens for another target.
+//   the window reopens for another target AND pushes the window-reuse
+//   reset (hud:report-reset) so the reused window cannot show or submit
+//   the previous target's report (review round 2);
+// - a manage/submit against a changed account (sign-out) also resets the
+//   window instead of leaving the old state visible.
 {
   const mainSrc = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
   function slice(startMarker, endMarker) {
@@ -637,16 +666,45 @@ const ENTRY_BODY_NO_SCORE = {
     assert.strictEqual(stale.ok, false, "an entry loaded under an old session must not be managed");
     assert.strictEqual(withdrawCalls.length, 0);
 
-    // 7. Reopening the window for another target clears the old state.
+    // 7. Reopening the window for another target clears the old state AND
+    //    tells the reused window to reset (hud:report-reset), so nothing
+    //    from the previous report stays visible or submittable.
     cred = "session_token_synthpilota_fixture_0001";
     myEntryImpl = () => Promise.resolve({ ok: true, state: "ok", entry: null });
+    sent.length = 0;
     sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotB", display: "SynthPilotB" };
     sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotB", token: cred };
     const opened = sandbox.repOpenReportHandler(null, { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" });
     assert.strictEqual(opened.ok, true);
     assert.strictEqual(sandbox.__state().reportExisting, null, "reopening for another target clears the remembered entry");
     assert.strictEqual(sandbox.__state().pendingReportTarget.id, "SynthPilotC");
-    console.log("main.js: issue #74 review fixes (stale lookups, loaded-id gate, reopen clears): ok");
+    const resets = sent.filter((s) => s[0] === "hud:report-reset");
+    assert.strictEqual(resets.length, 1, "every reopen pushes the window-reuse reset (the window is reused)");
+
+    // 8. Reopening for the SAME target also resets: a previous submit's
+    //    prefilled tags must not linger as an accidental resend.
+    sent.length = 0;
+    sandbox.repOpenReportHandler(null, { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" });
+    assert.strictEqual(sent.filter((s) => s[0] === "hud:report-reset").length, 1, "a reopen of the same target still resets the reused window");
+
+    // 9. A manage call after the account changed (sign-out) is refused AND
+    //    resets the window: the previous account's report never stays
+    //    visible (review round 2).
+    sent.length = 0;
+    cred = "";
+    method = "none";
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" };
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotC", token: "session_token_synthpilota_fixture_0001" };
+    withdrawCalls = [];
+    const signedOut = await sandbox.repManageEntry("withdraw", { entryId: "e-1" });
+    assert.strictEqual(signedOut.ok, false, "a signed-out manage call must be refused");
+    assert.strictEqual(signedOut.error, "sign-in");
+    assert.strictEqual(withdrawCalls.length, 0, "no API call after sign-out");
+    assert.strictEqual(sandbox.__state().reportExisting, null, "the remembered entry is cleared on the account change");
+    assert.strictEqual(sent.filter((s) => s[0] === "hud:report-reset").length, 1, "the reused window is reset when the account changed");
+    cred = "session_token_synthpilota_fixture_0001";
+    method = "navcom-id";
+    console.log("main.js: issue #74 review fixes (stale lookups, loaded-id gate, reopen clears, reuse reset): ok");
   })().then(() => {}, (err) => { console.error(err); process.exit(1); });
 
   // Source gates for the review fixes.
@@ -655,6 +713,10 @@ const ENTRY_BODY_NO_SCORE = {
   assert.ok(mainSrc.includes("curCred !== lookupToken"), "the existing-report lookup must be discarded on an account change");
   assert.ok(mainSrc.includes("pendingReportTarget.id !== lookupId"), "the existing-report lookup must be discarded on a target change");
   assert.ok(mainSrc.includes("clearReportExisting();"), "state must be cleared on cancel, withdraw and reopen");
+  // Review round 2: the reused window is reset on every reopen and on
+  // account changes.
+  assert.ok(mainSrc.includes('send("hud:report-reset"'), "the window-reuse reset must be pushed to the renderer");
+  assert.ok(mainSrc.includes("function pushReportReset()"), "the reset push must be a named function");
 }
 
 // --- report-preload.js: the narrow bridge -----------------------------------
@@ -681,7 +743,7 @@ const ENTRY_BODY_NO_SCORE = {
   vm.createContext(sandbox);
   vm.runInContext(preloadSrc, sandbox);
   assert.ok(exposed && typeof exposed.submit === "function");
-  assert.deepStrictEqual(Object.keys(exposed), ["onCatalog", "onAccount", "onResult", "onExistingReport", "submit", "withdraw", "setAnonymous", "cancel"]);
+  assert.deepStrictEqual(Object.keys(exposed), ["onCatalog", "onAccount", "onResult", "onExistingReport", "onResetReport", "submit", "withdraw", "setAnonymous", "cancel"]);
   exposed.submit({ tagIds: ["helpful"], anonymous: false });
   // Issue #74: the management calls carry the pushed entry id only - no
   // score, no tags.
@@ -696,13 +758,21 @@ const ENTRY_BODY_NO_SCORE = {
   assert.strictEqual(invokes[2][0], "rep:set-anonymous");
   assert.deepStrictEqual(JSON.parse(JSON.stringify(invokes[2][1])), { entryId: "e-legacy", anonymous: true });
   assert.strictEqual(invokes[3][0], "rep:cancel");
-  // The subscribe channels: the three known ones plus the existing-report
-  // push (issue #74).
+  // The subscribe channels: the known ones plus the existing-report push
+  // and the window-reuse reset push (issue #74 review fix).
   exposed.onCatalog(() => {});
   exposed.onAccount(() => {});
   exposed.onResult(() => {});
   exposed.onExistingReport(() => {});
-  assert.deepStrictEqual(subs.map((s) => s[0]), ["hud:report-catalog", "hud:report-account", "hud:report-result", "hud:report-existing"]);
+  exposed.onResetReport(() => {});
+  assert.deepStrictEqual(subs.map((s) => s[0]), ["hud:report-catalog", "hud:report-account", "hud:report-result", "hud:report-existing", "hud:report-reset"]);
+  // The reset push reaches the renderer callback with an empty payload.
+  let resetSeen = null;
+  exposed.onResetReport((p) => { resetSeen = p; });
+  const resetSub = subs[subs.length - 1];
+  assert.strictEqual(resetSub[0], "hud:report-reset");
+  resetSub[1]({}, {});
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(resetSeen)), {});
   console.log("report-preload.js: narrow bridge: ok");
 }
 
@@ -874,6 +944,7 @@ const managePromise = (async () => {
   let catalogHandler = null;
   let accountHandler = null;
   let existingHandler = null;
+  let resetHandler = null;
   let resultHandler = null;
   let submits = [];
   let withdrawArgs = [];
@@ -885,6 +956,7 @@ const managePromise = (async () => {
         onAccount: (cb) => { accountHandler = cb; },
         onResult: (cb) => { resultHandler = cb; },
         onExistingReport: (cb) => { existingHandler = cb; },
+        onResetReport: (cb) => { resetHandler = cb; },
         submit: (form) => { submits.push(form); return Promise.resolve({ ok: true, message: "Report submitted." }); },
         withdraw: (opts) => { withdrawArgs.push(opts); return Promise.resolve({ ok: true, message: "Report withdrawn." }); },
         setAnonymous: (opts) => { switchArgs.push(opts); return Promise.resolve({ ok: true, message: "Report switched." }); },
@@ -906,6 +978,9 @@ const managePromise = (async () => {
   const manageAnonEl = els["rep-manage-anon"];
   const conductEl = els["rep-conduct-tags"];
   const playstyleEl = els["rep-playstyle-tags"];
+  const resultEl = els["rep-result"];
+  const submitBtn = els["rep-submit"];
+  const anonEl = els["rep-anonymous"];
 
   // Signed in, catalog loaded, then the main process pushes the viewer's
   // existing legacy report (no tags, and NO score anywhere in the payload).
@@ -949,7 +1024,33 @@ const managePromise = (async () => {
   // A signed-out viewer never sees the management section.
   accountHandler({ method: "none", signedIn: false, handle: "" });
   assert.strictEqual(manageSectionEl.hidden, true, "signing out hides the management section");
-  console.log("report.js: legacy management section: ok");
+
+  // Issue #74 (review round 2): the window is REUSED across targets and
+  // account changes. The pushed reset (hud:report-reset) must clear the
+  // previous report's management state AND its prefilled tags, so a submit
+  // for the new target can never carry the old report's tags.
+  accountHandler({ method: "navcom-id", signedIn: true, handle: "SynthPilotA" });
+  catalogHandler({ tags: CATALOG_BODY.tags, available: true, reason: "" });
+  existingHandler({ entryId: "e-2", anonymous: true, tags: ["helpful", "pvp"] });
+  assert.strictEqual(manageSectionEl.hidden, false, "the existing report shows again for the reloaded catalog");
+  anonEl.checked = true;
+  resetHandler({});
+  assert.strictEqual(manageSectionEl.hidden, true, "the reset hides the previous report's management section");
+  assert.strictEqual(existingHandler && manageAnonEl.checked, false, "the reset clears the previous anonymity state");
+  let selectedAfterReset = 0;
+  for (const chip of conductEl.children.concat(playstyleEl.children)) {
+    if (chip.getAttribute("data-selected") === "true") selectedAfterReset += 1;
+  }
+  assert.strictEqual(selectedAfterReset, 0, "the reset clears the tags prefilled from the previous report");
+  assert.strictEqual(anonEl.checked, false, "the reset clears the anonymous checkbox");
+  assert.strictEqual(resultEl.hidden, true, "the reset clears the result notice");
+  // And a submit after the reset refuses: the previous report's tags are
+  // not carried into the new target's request.
+  submits = [];
+  submitBtn.fire("click");
+  assert.strictEqual(submits.length, 0, "after a reset a tagless submit must be refused, never resend the old tags");
+  assert.ok(/tag/i.test(resultEl.textContent), "the refusal must name the missing tags");
+  console.log("report.js: legacy management section + window-reuse reset: ok");
 })();
 _pending.push(managePromise);
 
