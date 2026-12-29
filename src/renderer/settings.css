@@ -437,6 +437,20 @@ select {
 .cl-value {
   flex: 1;
 }
+/* SENTRY-HUD-Source#71: Stance rule value picker ("is one of" shows one
+   checkbox per state instead of a text input). */
+.cl-stance-choices {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+}
+.cl-stance-choice {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
 .cl-cross {
   display: flex;
   align-items: center;

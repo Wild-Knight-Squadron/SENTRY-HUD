@@ -74,6 +74,24 @@ const OPS = {
   set: { has: "has", miss: "lacks", one: "has any of", every: "has all of" },
 };
 
+// SENTRY-HUD-Source#71 (Nameplate Stance part 2): the three Stance states
+// a rule may match. Rules on player.stance compare these internal values
+// case-insensitively; the editor offers them as the display words
+// (Hostile / Ally / Neutral) from a picker instead of free text.
+const STANCE_FIELD = "player.stance";
+const STANCE_VALUES = Object.freeze(["hostile", "ally", "neutral"]);
+const STANCE_LABELS = Object.freeze({ hostile: "Hostile", ally: "Ally", neutral: "Neutral" });
+
+// The Stance values a rule value (comma-separated for "is one of", a
+// single value otherwise) resolves to, lower-cased; [] when it names no
+// known Stance.
+function stanceTerms(value) {
+  if (typeof value !== "string") return [];
+  return value.split(",")
+    .map((t) => t.trim().toLowerCase())
+    .filter((t) => STANCE_VALUES.includes(t));
+}
+
 // v0.1.6 (issue #28): a rule may use any canonical catalog key (or a
 // legacy alias). The operator family follows the catalog field type:
 // num -> numeric comparisons, set -> tag matching, text/date/image ->
@@ -152,6 +170,12 @@ function filterFieldCatalog() {
     kind: fieldKind(e.key),
     type: e.type,
     auth: e.auth === true,
+    // SENTRY-HUD-Source#71: Stance rules pick their value from this list
+    // instead of a free-text input (the editor renders a select for
+    // eq/neq and checkboxes for one). null on every other field.
+    choices: e.key === STANCE_FIELD
+      ? STANCE_VALUES.map((v) => ({ value: v, label: STANCE_LABELS[v] }))
+      : null,
     ops: Object.keys(testOps(e.key)).map((op) => ({ op, label: testOps(e.key)[op] })),
   }));
 }
@@ -233,6 +257,12 @@ function validGroup(g, depth = 0, count = { n: 0 }) {
     const kind = fieldKind(r.f);
     if (kind === "num" && !Number.isFinite(Number(v))) return false;
     if (kind === "bool" && !["true", "false"].includes(v.toLowerCase())) return false;
+    // SENTRY-HUD-Source#71: a Stance rule's value must name at least one
+    // of the three Stance states (the picker only offers them, but a
+    // hand-edited settings file could carry anything).
+    if (r.f === STANCE_FIELD || catalog.resolveKeys(r.f).includes(STANCE_FIELD)) {
+      if (!stanceTerms(v).length) return false;
+    }
     return true;
   });
 }
@@ -393,6 +423,19 @@ function fieldValue(row, f) {
   return any ? out : null;
 }
 
+// SENTRY-HUD-Source#71: the Stance a row carries, as one of the three
+// internal values or null when the colour could not be read. Reads the
+// hydrated map first, then the row's own stance property (the observed
+// book stores Stance on the ROW - part 1, #70 - because hydration
+// replaces the map). Display words and case are accepted; anything that
+// is not one of the three states reads as unknown.
+function stanceValue(row) {
+  const raw = fieldValue(row, STANCE_FIELD);
+  if (typeof raw !== "string") return null;
+  const v = raw.trim().toLowerCase();
+  return STANCE_VALUES.includes(v) ? v : null;
+}
+
 // Flatten one level of nested affiliate lists (e.g. activities per
 // affiliate org) into single values; drops null/empty entries.
 function flatValues(x) {
@@ -505,6 +548,19 @@ function matches(r, row) {
     const x = fieldValue(row, r.f), n = low(r.value), op = r.op;
     if (op === "unknown") return empty(x);
     if (op === "known") return !empty(x);
+    // SENTRY-HUD-Source#71: Stance rules match the three nameplate states
+    // case-insensitively (display words included). A row with an unknown
+    // Stance never matches a positive rule (eq / one); "is not Hostile"
+    // keeps the existing text semantics (an unknown Stance reads as
+    // not-equal and matches). "contains"/"excludes" stay ordinary text
+    // operators on the raw value.
+    if (r.f === STANCE_FIELD || catalog.resolveKeys(r.f).includes(STANCE_FIELD)) {
+      const s = stanceValue(row);
+      if (s === null) return op === "neq";
+      if (op === "eq") return s === n;
+      if (op === "one") return stanceTerms(r.value).includes(s);
+      if (op === "neq") return s !== n;
+    }
     if (empty(x) || !n) return false;
     if (isAffiliateField(r.f)) return testAffiliate(kind, x, op, n);
     if (kind === "set" && Array.isArray(x) && x.some((v) => Array.isArray(v))) {
@@ -753,4 +809,11 @@ module.exports = {
   listUsesReputationField,
   GROUP_LABELS,
   NO_VALUE_LABEL,
+  // SENTRY-HUD-Source#71: the Stance surface (states, labels, reading one
+  // row's Stance, resolving a rule value's terms).
+  STANCE_FIELD,
+  STANCE_VALUES,
+  STANCE_LABELS,
+  stanceValue,
+  stanceTerms,
 };

@@ -119,6 +119,9 @@
     location: "player.location",
     fluency: "player.fluency",
     handle: "player.handle",
+    // SENTRY-HUD-Source#71: short alias for the local nameplate Stance so
+    // saved rules can use either id.
+    stance: "player.stance",
     org: "mainOrg.sid",
     rep: "player.repScore",
     reputation: "player.repScore",

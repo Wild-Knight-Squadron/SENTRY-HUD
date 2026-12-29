@@ -1138,6 +1138,10 @@ function mergedRowsForList(list, nowMs) {
         // v0.1.6 (issue #28): carry the hydrated catalog fields map so
         // catalog-key filter rules and grouping work on observed rows too.
         fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
+        // SENTRY-HUD-Source#71: carry the observed row's local nameplate
+        // Stance so Stance filter rules and the Stance column read it from
+        // the merged row (the fields map may be null or reset by hydration).
+        stance: typeof r.stance === "string" && r.stance ? r.stance : null,
       });
     } else {
       // A saved contact row already in the map may lack hydration; adopt
@@ -1145,6 +1149,10 @@ function mergedRowsForList(list, nowMs) {
       const existing = byId.get(key);
       if (existing && !existing.fields && r.fields && typeof r.fields === "object") {
         existing.fields = { ...r.fields };
+      }
+      // SENTRY-HUD-Source#71: the observed row's Stance rides along too.
+      if (existing && typeof existing.stance !== "string" && typeof r.stance === "string" && r.stance) {
+        existing.stance = r.stance;
       }
     }
   }
