@@ -128,6 +128,11 @@ const ENTRY_BODY_NO_SCORE = {
   assert.strictEqual(mod.classifyOutcome(401, {}, {}).kind, "error");
   assert.strictEqual(mod.classifyOutcome(403, {}, {}).kind, "error");
   assert.strictEqual(mod.classifyOutcome(500, {}, {}).kind, "retry");
+  // Issue #74 review: classifyOutcome itself stays 200/201-only - the
+  // 204 No Content success of a withdrawal is recognized in the
+  // per-entry settlement only, so a submit never treats 204 as an
+  // accepted Entry (the block below proves the 204 path).
+  assert.notStrictEqual(mod.classifyOutcome(204, {}, {}).kind, "ok");
 
   // Catalog parsing: junk or empty falls back to the frozen catalog.
   assert.deepStrictEqual(mod.parseCatalog({ tags: [] }).length, 28);
@@ -250,54 +255,140 @@ const ENTRY_BODY_NO_SCORE = {
     _pending.push(res);
   }
 
-  // Issue #74: legacy management of the viewer's own existing report.
-  // myEntry tolerates score null / a stored number and never shows it;
-  // withdraw DELETEs and switches anonymous with PUT { anonymous } only.
+  // Issue #74 (review fix): the existing-entry lookup loads the viewer's
+  // own entry from the REAL routes: the target's public view with the
+  // session (your_entries.public). The ".../entries" list route is
+  // POST-only in the API (a GET there is 405) and is never called. The
+  // stored score is tolerated and never surfaced.
   {
     const fetch = mockFetch([
-      // 1: myEntry GET (a legacy entry WITH a stored score)
-      { status: 200, body: { entries: [{ entry_id: "e-legacy", visibility: "public", anonymous: false, score: 88, tag_ids: [] }] } },
-      // 2: withdraw DELETE (no tags needed)
-      { status: 200, body: { entry_id: "e-legacy", visibility: "public", anonymous: false, score: null, tag_ids: [] } },
-      // 3: a second myEntry GET (an entry with NO score at all)
-      { status: 200, body: { entries: [{ entry_id: "e-legacy", visibility: "public", anonymous: false, tag_ids: [] }] } },
-      // 4: switch to anonymous PUT { anonymous }
-      { status: 200, body: { entry_id: "e-legacy", visibility: "public", anonymous: true, tag_ids: [] } },
-      // 5: switch back to named PUT { anonymous: false }
-      { status: 200, body: { entry_id: "e-legacy", visibility: "public", anonymous: false, tag_ids: [] } },
+      // 1: the target's public view carries the viewer's own entry (with
+      //    a stored legacy score, tolerated).
+      { status: 200, body: { reputation: { score: 70 }, tags: { conduct: [], playstyle: [] }, your_entries: { public: { entry_id: "e-legacy", visibility: "public", anonymous: false, score: 88, tag_ids: [] } } } },
+    ]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const res = client.myEntry({ token: TOKEN, targetType: "citizen", targetId: "SynthPilotA" })
+      .then((r) => {
+        assert.strictEqual(r.ok, true);
+        assert.ok(r.entry, "the viewer's existing entry must be found");
+        assert.strictEqual(r.entry.entryId, "e-legacy");
+        const get = fetch.calls[fetch.calls.length - 1];
+        assert.strictEqual(get.init.method, "GET");
+        assert.ok(get.url.includes("/api/v1/reputation/target/citizen/SynthPilotA?view=public"), "myEntry must read the target's public view with the session");
+        // The entries list route is POST-only: never GET it (405 in the API).
+        assert.ok(!fetch.calls.some((c) => /\/entries"/.test(c.url) && c.init.method === "GET"), "myEntry must never GET the POST-only entries list route");
+        // The score is tolerated but never part of what the window shows.
+        console.log("client: myEntry via your_entries.public: ok");
+      });
+    _pending.push(res);
+  }
+
+  // Issue #74: the fallback pages through entries/mine and matches the
+  // target; other players' and private entries are never picked.
+  {
+    const fetch = mockFetch([
+      // 1: the primary public view does not answer (5xx): fall through.
+      { status: 500, body: { detail: "boom" } },
+      // 2: the viewer's own entries, page 1: an entry on ANOTHER target
+      //    (never picked) and a PRIVATE entry on this target (never
+      //    managed here), then a cursor.
+      { status: 200, body: { entries: [
+        { entry_id: "e-b", target_type: "citizen", target_id: "SynthPilotB", visibility: "public", anonymous: false, tag_ids: [] },
+        { entry_id: "e-private", target_type: "citizen", target_id: "SynthPilotA", visibility: "private", anonymous: false, tag_ids: [] },
+      ], next: "cur-1" } },
+      // 3: page 2: the viewer's own entry on the target.
+      { status: 200, body: { entries: [
+        { entry_id: "e-own", target_type: "citizen", target_id: "SynthPilotA", visibility: "public", anonymous: true, tag_ids: ["helpful"] },
+      ] } },
+    ]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const res = client.myEntry({ token: TOKEN, targetType: "citizen", targetId: "SynthPilotA" })
+      .then((r) => {
+        assert.strictEqual(r.ok, true);
+        assert.ok(r.entry, "the mine fallback must find the viewer's own entry");
+        assert.strictEqual(r.entry.entryId, "e-own", "entries on other targets and private entries must never be managed");
+        const mineCalls = fetch.calls.filter((c) => c.url.includes("/api/v1/reputation/entries/mine"));
+        assert.strictEqual(mineCalls.length, 2, "the mine fallback must page");
+        assert.ok(mineCalls[1].url.includes("cursor=cur-1"), "the second page must carry the cursor");
+        console.log("client: myEntry entries/mine fallback: ok");
+      });
+    _pending.push(res);
+  }
+
+  // Issue #74: an authoritative "no public entry" answer (your_entries
+  // without a public entry) yields no entry and never falls through to
+  // the mine route.
+  {
+    const fetch = mockFetch([
+      { status: 200, body: { reputation: { score: 0 }, tags: { conduct: [], playstyle: [] }, your_entries: { public: null } } },
+    ]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const res = client.myEntry({ token: TOKEN, targetType: "citizen", targetId: "SynthPilotA" })
+      .then((r) => {
+        assert.strictEqual(r.ok, true);
+        assert.strictEqual(r.entry, null);
+        assert.strictEqual(fetch.calls.filter((c) => c.url.includes("/entries/mine")).length, 0, "an authoritative no-entry answer must not page mine");
+        console.log("client: myEntry no-entry answer: ok");
+      });
+    _pending.push(res);
+  }
+
+  // Issue #74: legacy management of the viewer's own existing report.
+  // Withdraw answers 204 No Content with an EMPTY body (the real API):
+  // success, not a failure. A 404 on the entry route means "the entry no
+  // longer exists", NOT the whole feature being unavailable.
+  {
+    const fetch = mockFetch([
+      // 1: withdraw DELETE -> 204 No Content, empty body.
+      { status: 204, body: null },
+      // 2: a withdraw against an entry that no longer exists -> 404.
+      { status: 404, body: { detail: "Not Found" } },
     ]);
     const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
     const base = { token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", entryId: "e-legacy" };
-    const run = client.myEntry(base).then((look) => {
-      assert.strictEqual(look.ok, true);
-      assert.ok(look.entry, "the viewer's existing entry must be found");
-      assert.strictEqual(look.entry.entryId, "e-legacy");
-      // The stored score is tolerated but never part of what the window
-      // may show: myEntry only feeds entryId/anonymous/tagIds to the UI.
-      const get = fetch.calls[fetch.calls.length - 1];
-      assert.ok(get.url.includes("/api/v1/reputation/target/citizen/SynthPilotA/entries"), "myEntry must read the target's entries");
-      assert.strictEqual(get.init.method, "GET");
-      return client.withdrawEntry(base);
-    }).then((w) => {
-      assert.strictEqual(w.ok, true);
+    const run = client.withdrawEntry(base).then((w) => {
+      assert.strictEqual(w.ok, true, "a 204 withdrawal is a success");
+      assert.strictEqual(w.state, "ok");
       const del = fetch.calls[fetch.calls.length - 1];
       assert.strictEqual(del.init.method, "DELETE");
       assert.ok(del.url.includes("/entries/e-legacy"), "withdraw must target the viewer's own entry");
       assert.ok(!del.init.body, "withdraw sends no body (no tags, no score)");
-      return client.myEntry(base);
-    }).then(() => client.setEntryAnonymous({ ...base, anonymous: true })).then((sw) => {
+      // The per-entry 404 is reported as "no longer exists" and must NOT
+      // disable the whole reputation feature.
+      return client.withdrawEntry(base);
+    }).then((w2) => {
+      assert.strictEqual(w2.ok, false);
+      assert.strictEqual(w2.state, "invalid");
+      assert.ok(/no longer exists/i.test(w2.message), "a per-entry 404 must say the entry no longer exists");
+      assert.strictEqual(client.isAvailable(), true, "a per-entry 404 must never mark the feature unavailable");
+      console.log("client: withdraw 204 + per-entry 404: ok");
+    });
+    _pending.push(run);
+  }
+
+  // Issue #74: the anonymity switch on a legacy tagless report: PUT { anonymous }
+  // only, in both directions, with no tags and no score anywhere.
+  {
+    const fetch = mockFetch([
+      // 1: switch to anonymous (a legacy entry with NO tags).
+      { status: 200, body: { entry_id: "e-legacy", visibility: "public", anonymous: true, tag_ids: [] } },
+      // 2: switch back to named.
+      { status: 200, body: { entry_id: "e-legacy", visibility: "public", anonymous: false, tag_ids: [] } },
+    ]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const base = { token: TOKEN, targetType: "citizen", targetId: "SynthPilotA", entryId: "e-legacy" };
+    const run = client.setEntryAnonymous({ ...base, anonymous: true }).then((sw) => {
       assert.strictEqual(sw.ok, true);
       const put = fetch.calls[fetch.calls.length - 1];
       assert.strictEqual(put.init.method, "PUT");
       assert.ok(put.url.includes("/entries/e-legacy"), "the switch must target the viewer's own entry");
-      const body = JSON.parse(put.init.body);
-      assert.deepStrictEqual(body, { anonymous: true }, "the switch body carries ONLY anonymous");
+      assert.deepStrictEqual(JSON.parse(put.init.body), { anonymous: true }, "the switch body carries ONLY anonymous");
       return client.setEntryAnonymous({ ...base, anonymous: false });
     }).then((sw) => {
       assert.strictEqual(sw.ok, true);
       const put = fetch.calls[fetch.calls.length - 1];
       assert.deepStrictEqual(JSON.parse(put.init.body), { anonymous: false });
-      console.log("client: legacy withdraw + anonymity switch: ok");
+      console.log("client: legacy anonymity switch: ok");
     });
     _pending.push(run);
   }
@@ -405,6 +496,165 @@ const ENTRY_BODY_NO_SCORE = {
   assert.ok(submitBlock.includes("authSessionCtl.credential()"), "the credential must come from the auth session");
   assert.ok(!/console\.(log|error|warn|info)/.test(submitBlock), "the submit block must not log");
   console.log("main.js: report window wiring: ok");
+}
+
+// --- main.js: issue #74 review fixes (vm slice) -----------------------------
+// Covers the three review findings:
+// - the existing-entry lookup is discarded when the target or the signed-in
+//   account changed while the request was in flight, and the loaded entry
+//   is remembered in main;
+// - repManageEntry accepts ONLY the entry id main itself loaded (a
+//   renderer-supplied or guessed id is refused);
+// - repOpenReportHandler clears the previous existing-report state when
+//   the window reopens for another target.
+{
+  const mainSrc = fs.readFileSync(path.join(root, "src", "main", "main.js"), "utf8");
+  function slice(startMarker, endMarker) {
+    const s = mainSrc.indexOf(startMarker);
+    assert.ok(s !== -1, "slice anchor must exist: " + startMarker.slice(0, 40));
+    const e = mainSrc.indexOf(endMarker, s);
+    assert.ok(e !== -1, "slice end anchor must exist: " + endMarker.slice(0, 40));
+    return mainSrc.slice(s, e);
+  }
+  const combined = [
+    slice("function clearReportExisting()", "// Open the report window"),
+    slice("async function refreshReportExisting()", "// The report target carried by"),
+    slice("function repOpenReportHandler(", 'ipcMain.handle("rep:open-report"'),
+    slice("async function repManageEntry(", 'ipcMain.handle("rep:withdraw-entry"'),
+  ].join("\n\n");
+
+  const sent = [];
+  let cred = "session_token_synthpilota_fixture_0001";
+  let method = "navcom-id";
+  let myEntryImpl = null;
+  let withdrawCalls = [];
+  let anonCalls = [];
+  const fakeClient = {
+    myEntry: (opts) => {
+      if (myEntryImpl) return myEntryImpl(opts);
+      return Promise.resolve({ ok: true, state: "ok", entry: null });
+    },
+    withdrawEntry: (opts) => { withdrawCalls.push(opts); return Promise.resolve({ ok: true, state: "ok", message: "Report withdrawn.", entry: null }); },
+    setEntryAnonymous: (opts) => { anonCalls.push(opts); return Promise.resolve({ ok: true, state: "ok", message: "Report switched.", entry: null }); },
+    invalidateTarget: () => 0,
+  };
+  const reportWindow = { isDestroyed: () => false, webContents: { send: (ch, p) => sent.push([ch, p]) }, show: () => {} };
+  const sandbox = {
+    console,
+    authSession: { METHOD_NONE: "none", METHOD_NAVCOM: "navcom-id" },
+    authSessionCtl: {
+      credential: () => cred,
+      account: () => ({ method, signedIn: method === "navcom-id", handle: "SynthPilotA" }),
+    },
+    reputationReportsClient: () => fakeClient,
+    authAccountPayload: () => ({ method, signedIn: method === "navcom-id", handle: "SynthPilotA" }),
+    reportWindow,
+    pendingReportTarget: null,
+    reportExisting: null,
+    hudMode: "interact",
+    auxiliaryWindowVisibility: () => false,
+    createReportWindow: () => reportWindow,
+    pushReportCatalog: () => {},
+    pushReportAccount: () => {},
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(combined, sandbox);
+  vm.runInContext(
+    "this.refreshReportExisting = refreshReportExisting;"
+    + "this.repOpenReportHandler = repOpenReportHandler;"
+    + "this.repManageEntry = repManageEntry;"
+    + "this.__state = () => ({ pendingReportTarget, reportExisting });",
+    sandbox,
+  );
+
+  (async () => {
+    // 1. Normal load: the entry main loads is remembered and pushed.
+    myEntryImpl = () => Promise.resolve({ ok: true, state: "ok", entry: { entryId: "e-1", anonymous: false, tagIds: ["helpful"] } });
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotA", display: "SynthPilotA" };
+    await sandbox.refreshReportExisting();
+    const st1 = sandbox.__state();
+    assert.ok(st1.reportExisting, "the loaded entry must be remembered in main");
+    assert.strictEqual(st1.reportExisting.entryId, "e-1");
+    assert.strictEqual(st1.reportExisting.token, cred, "the remembered entry carries the session it was loaded with");
+    const pushed = sent.filter((s) => s[0] === "hud:report-existing");
+    assert.strictEqual(pushed.length, 1);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(pushed[0][1])), { entryId: "e-1", anonymous: false, tags: ["helpful"] });
+
+    // 2. Stale lookup: the target changes while the request is in flight;
+    //    the late answer is discarded and nothing is pushed.
+    sent.length = 0;
+    sandbox.reportExisting = null;
+    let resolveLate = null;
+    myEntryImpl = () => new Promise((r) => { resolveLate = r; });
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotA", display: "SynthPilotA" };
+    const late = sandbox.refreshReportExisting();
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotB", display: "SynthPilotB" };
+    resolveLate({ ok: true, state: "ok", entry: { entryId: "e-stale", anonymous: false, tagIds: [] } });
+    await late;
+    assert.strictEqual(sandbox.__state().reportExisting, null, "a late answer for an old target is discarded");
+    assert.strictEqual(sent.filter((s) => s[0] === "hud:report-existing").length, 0, "a stale answer is never pushed");
+
+    // 3. Stale lookup: the account changes (sign-out) mid-request.
+    sent.length = 0;
+    myEntryImpl = () => new Promise((r) => { resolveLate = r; });
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotB", display: "SynthPilotB" };
+    const late2 = sandbox.refreshReportExisting();
+    cred = "";
+    resolveLate({ ok: true, state: "ok", entry: { entryId: "e-stale2", anonymous: false, tagIds: [] } });
+    await late2;
+    assert.strictEqual(sandbox.__state().reportExisting, null, "a late answer after sign-out is discarded");
+    assert.strictEqual(sent.filter((s) => s[0] === "hud:report-existing").length, 0, "no push after sign-out");
+    cred = "session_token_synthpilota_fixture_0001";
+
+    // 4. repManageEntry refuses a renderer-supplied id main never loaded.
+    sent.length = 0;
+    withdrawCalls = [];
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotB", display: "SynthPilotB" };
+    sandbox.reportExisting = null;
+    const refused = await sandbox.repManageEntry("withdraw", { entryId: "e-guessed" });
+    assert.strictEqual(refused.ok, false, "an id main did not load must be refused");
+    assert.strictEqual(refused.error, "invalid");
+    assert.strictEqual(withdrawCalls.length, 0, "a refused manage call must never reach the API client");
+
+    // 5. repManageEntry accepts exactly the loaded id and clears state on
+    //    a successful withdrawal.
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotB", token: cred };
+    withdrawCalls = [];
+    const okRes = await sandbox.repManageEntry("withdraw", { entryId: "e-1" });
+    assert.strictEqual(okRes.ok, true, "the loaded id must be accepted");
+    assert.strictEqual(withdrawCalls.length, 1);
+    assert.strictEqual(withdrawCalls[0].entryId, "e-1");
+    assert.strictEqual(withdrawCalls[0].token, cred, "the credential comes from the main-process session");
+    assert.strictEqual(sandbox.__state().pendingReportTarget, null, "a withdrawn report clears the pending target");
+    assert.strictEqual(sandbox.__state().reportExisting, null, "a withdrawn report clears the remembered entry");
+
+    // 6. repManageEntry refuses when the session changed since the load.
+    cred = "session_token_synthpilota_fixture_0002";
+    withdrawCalls = [];
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotB", display: "SynthPilotB" };
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotB", token: "session_token_synthpilota_fixture_0001" };
+    const stale = await sandbox.repManageEntry("withdraw", { entryId: "e-1" });
+    assert.strictEqual(stale.ok, false, "an entry loaded under an old session must not be managed");
+    assert.strictEqual(withdrawCalls.length, 0);
+
+    // 7. Reopening the window for another target clears the old state.
+    cred = "session_token_synthpilota_fixture_0001";
+    myEntryImpl = () => Promise.resolve({ ok: true, state: "ok", entry: null });
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotB", display: "SynthPilotB" };
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotB", token: cred };
+    const opened = sandbox.repOpenReportHandler(null, { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" });
+    assert.strictEqual(opened.ok, true);
+    assert.strictEqual(sandbox.__state().reportExisting, null, "reopening for another target clears the remembered entry");
+    assert.strictEqual(sandbox.__state().pendingReportTarget.id, "SynthPilotC");
+    console.log("main.js: issue #74 review fixes (stale lookups, loaded-id gate, reopen clears): ok");
+  })().then(() => {}, (err) => { console.error(err); process.exit(1); });
+
+  // Source gates for the review fixes.
+  assert.ok(mainSrc.includes("reportExisting.entryId !== entryId"), "the manage handlers must accept only the loaded entry id");
+  assert.ok(mainSrc.includes("reportExisting.token !== cred"), "the manage handlers must re-check the session they loaded with");
+  assert.ok(mainSrc.includes("curCred !== lookupToken"), "the existing-report lookup must be discarded on an account change");
+  assert.ok(mainSrc.includes("pendingReportTarget.id !== lookupId"), "the existing-report lookup must be discarded on a target change");
+  assert.ok(mainSrc.includes("clearReportExisting();"), "state must be cleared on cancel, withdraw and reopen");
 }
 
 // --- report-preload.js: the narrow bridge -----------------------------------

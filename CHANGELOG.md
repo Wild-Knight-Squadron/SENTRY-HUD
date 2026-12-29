@@ -20,9 +20,9 @@ the version numbers follow the SENTRY Overlay release line.
 
 ### Notes
 
-- Tags shown in reports are community-reported opinions. Scores are
-  calculated by SENTRY from the conduct tags in those reports. They are
-  not verified by SENTRY and are not statements of fact about any player.
+- Tags shown here are community-reported opinions. Scores are calculated
+  by SENTRY from the conduct tags in those reports. They are not verified
+  by SENTRY and are not statements of fact about any player.
 - Star Citizen telemetry stays strictly local.
 
 ## [0.1.8 (Development Release)] - 2026-12-28

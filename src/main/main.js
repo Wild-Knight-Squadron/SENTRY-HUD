@@ -3310,24 +3310,54 @@ function pushReportAccount() {
 }
 
 // Issue #74: the signed-in viewer's own entry on the pending target, if
-// any. The HUD asks the API which entry the viewer already made (GET the
-// target's entries with the session) and pushes only what the report
-// window may act on: entryId, anonymous and the tag ids. A stored score
-// on a legacy entry is deliberately NOT read out and NOT forwarded.
+// any. The HUD asks the API which entry the viewer already made (the
+// target's public view with the session; the client's entries/mine
+// fallback) and pushes only what the report window may act on: entryId,
+// anonymous and the tag ids. A stored score on a legacy entry is
+// deliberately NOT read out and NOT forwarded.
+//
+// Review fixes (Dec 2026): the lookup records the token and target it
+// was made for and is discarded when either changed while the request
+// was in flight (sign-out, account switch, a different target); the
+// successful entry is remembered in reportExisting so the manage
+// handlers can act on it without trusting a renderer-supplied id.
 async function refreshReportExisting() {
   if (!reportWindow || reportWindow.isDestroyed()) return;
   if (!pendingReportTarget) return;
   const cred = authSessionCtl ? String(authSessionCtl.credential() || "") : "";
   const method = authSessionCtl ? authSessionCtl.account().method : authSession.METHOD_NONE;
   if (!cred || method !== authSession.METHOD_NAVCOM) return;
+  // Stale-lookup guard: remember the exact account and target this lookup
+  // belongs to; a changed account, session or target discards the answer.
+  const lookupToken = cred;
+  const lookupType = pendingReportTarget.type;
+  const lookupId = pendingReportTarget.id;
   try {
     const res = await reputationReportsClient().myEntry({
-      token: cred,
-      targetType: pendingReportTarget.type,
-      targetId: pendingReportTarget.id,
+      token: lookupToken,
+      targetType: lookupType,
+      targetId: lookupId,
     });
-    if (!reportWindow || reportWindow.isDestroyed() || !pendingReportTarget) return;
+    if (!reportWindow || reportWindow.isDestroyed()) return;
+    const curCred = authSessionCtl ? String(authSessionCtl.credential() || "") : "";
+    const curMethod = authSessionCtl ? authSessionCtl.account().method : authSession.METHOD_NONE;
+    if (!pendingReportTarget
+      || pendingReportTarget.type !== lookupType
+      || pendingReportTarget.id !== lookupId
+      || !curCred
+      || curMethod !== authSession.METHOD_NAVCOM
+      || curCred !== lookupToken) {
+      // The target or the signed-in account changed while the request was
+      // in flight: this answer is stale and never reaches the window.
+      return;
+    }
     if (!res || !res.ok || !res.entry) return;
+    reportExisting = {
+      entryId: res.entry.entryId || "",
+      type: lookupType,
+      id: lookupId,
+      token: lookupToken,
+    };
     reportWindow.webContents.send("hud:report-existing", {
       entryId: res.entry.entryId || "",
       anonymous: res.entry.anonymous === true,
@@ -3343,6 +3373,16 @@ async function refreshReportExisting() {
 // display }. Set by rep:open-report, cleared after a submit or cancel.
 let pendingReportTarget = null;
 
+// Issue #74 (review fix): the viewer's own existing entry on the pending
+// target, as loaded by the main process itself: { entryId, type, id,
+// token }. The manage handlers act on THIS record only; a renderer that
+// never received a pushed hud:report-existing cannot manage anything.
+let reportExisting = null;
+
+function clearReportExisting() {
+  reportExisting = null;
+}
+
 // Open the report window for one target { type, id, display }. Shared by
 // the overlay's rep:open-report IPC and the HUD-7 lookup window's
 // lookup:report action (HUD-7, ticket 1418). Returns { ok, target|error }.
@@ -3351,6 +3391,9 @@ function repOpenReportHandler(_event, targetIn) {
   const type = t.type === "org" ? "org" : t.type === "citizen" ? "citizen" : "";
   const id = String(t.id == null ? "" : t.id).trim();
   if (!type || !id) return { ok: false, error: "invalid target" };
+  // Review fix: reopening for another target clears the previous
+  // existing-report state - the old entry belongs to the old target.
+  clearReportExisting();
   pendingReportTarget = {
     type,
     id,
@@ -3403,12 +3446,14 @@ ipcMain.handle("rep:submit", async (_event, formIn) => {
       reputationReportsClient().invalidateTarget(pendingReportTarget.type, pendingReportTarget.id);
     } catch { /* an invalidation failure never blocks the result */ }
     pendingReportTarget = null;
+    clearReportExisting();
   }
   return { ok: res.ok, error: res.ok ? "" : res.state, message: res.message || "", account: authAccountPayload() };
 });
 
 ipcMain.handle("rep:cancel", () => {
   pendingReportTarget = null;
+  clearReportExisting();
   if (reportWindow && !reportWindow.isDestroyed()) reportWindow.hide();
   return { ok: true };
 });
@@ -3418,6 +3463,9 @@ ipcMain.handle("rep:cancel", () => {
 // Both act without adding a tag, so a legacy report with no tags can be
 // withdrawn or switched. The credential stays in the main process; the
 // renderer never sees it, and no stored score is read or forwarded.
+// Review fix (Dec 2026): only the entry id the main process itself loaded
+// and pushed (reportExisting) is accepted - a renderer-supplied id is not
+// trusted. A successful withdrawal answers 204, handled by the client.
 async function repManageEntry(verb, fIn) {
   const f = fIn && typeof fIn === "object" ? fIn : {};
   if (!pendingReportTarget) {
@@ -3433,10 +3481,16 @@ async function repManageEntry(verb, fIn) {
       account: authAccountPayload(),
     };
   }
-  // The entry id comes from the pushed hud:report-existing payload; a
-  // renderer that did not receive one cannot manage anything.
+  // Review fix: the entry id must be the one the main process itself
+  // loaded and pushed over hud:report-existing. Any other id (including a
+  // guessed one) is refused; the remembered entry is also checked
+  // against the pending target and the current session.
   const entryId = String(f.entryId == null ? "" : f.entryId).trim();
-  if (!entryId) {
+  if (!entryId || !reportExisting
+    || reportExisting.entryId !== entryId
+    || reportExisting.type !== pendingReportTarget.type
+    || reportExisting.id !== pendingReportTarget.id
+    || reportExisting.token !== cred) {
     return { ok: false, error: "invalid", message: "This report cannot be managed.", account: authAccountPayload() };
   }
   const opts = {
@@ -3457,8 +3511,12 @@ async function repManageEntry(verb, fIn) {
     try {
       reputationReportsClient().invalidateTarget(pendingReportTarget.type, pendingReportTarget.id);
     } catch { /* an invalidation failure never blocks the result */ }
-    if (verb === "withdraw") pendingReportTarget = null;
-    else refreshReportExisting();
+    if (verb === "withdraw") {
+      pendingReportTarget = null;
+      clearReportExisting();
+    } else {
+      refreshReportExisting();
+    }
   }
   return { ok: res.ok, error: res.ok ? "" : res.state, message: res.message || "", account: authAccountPayload() };
 }

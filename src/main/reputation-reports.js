@@ -24,10 +24,18 @@
  *   are tolerated everywhere they are read.
  * - DELETE /api/v1/reputation/target/{target_type}/{target_id}/entries/{entry_id}
  *   withdraws the signed-in viewer's own entry (issue #74: legacy reports
- *   with no tags must be withdrawable without adding one)
+ *   with no tags must be withdrawable without adding one; success answers
+ *   204 No Content with an empty body)
  * - PUT /api/v1/reputation/target/{target_type}/{target_id}/entries/{entry_id}
  *   body: { anonymous } only -> switches the viewer's own entry between
  *   named and anonymous, also without adding a tag (issue #74)
+ * - GET /api/v1/reputation/target/{target_type}/{target_id}?view=public
+ *   the target's public view; with a NAVCOM session it carries the
+ *   viewer's own entries under your_entries.public (issue #74 review:
+ *   the ".../entries" list route is POST-only, a GET there is 405)
+ * - GET /api/v1/reputation/entries/mine (paged)
+ *   the viewer's own entries; the fallback used to find the viewer's
+ *   entry on one target when the public view does not carry it
  *
  * Rules encoded here (from the draft contract):
  * - tags only: every entry carries at least one catalog tag id (issue
@@ -39,9 +47,12 @@
  *   at most MAX_TAGS_PER_ENTRY (8) tags per entry, no duplicates;
  * - playstyle tags never affect the score (the client only groups them
  *   for display; the server decides);
- * - a 404 on any reputation route means "feature unavailable" (flag off
+ * - a 404 on a reputation route means "feature unavailable" (flag off
  *   is indistinguishable from an unknown route): the caller disables
- *   report actions with a short message, never fails loudly;
+ *   report actions with a short message, never fails loudly. Exception
+ *   (issue #74 review): on the per-entry route (DELETE/PUT one entry) a
+ *   404 also means "this entry no longer exists" - it is reported as
+ *   such and never marks the feature unavailable;
  * - the catalog is cached (TTL); public views are cached per target;
  * - requests are paced (about one per second) with Retry-After + jitter
  *   backoff; the module never throws on API or network failures.
@@ -64,6 +75,7 @@ const VIEW_TTL_MS = recordCacheModule.RECORD_TTL_MS;
 const MISS_TTL_ERROR_MS = recordCacheModule.MISS_TTL_ERROR_MS;
 const BACKOFF_CAP_MS = 60000;
 const MAX_TAGS_PER_ENTRY = 8;     // the contract's MAX_TAGS_PER_ENTRY
+const MY_ENTRIES_MAX_PAGES = 10;  // cap for the entries/mine fallback paging
 const SCORE_MIN = 0;
 const SCORE_MAX = 100;
 
@@ -586,12 +598,21 @@ function createReputationReports(deps) {
   }
 
   // --- the viewer's own entry on one target (issue #74) ---------------------
-  // GET the target's entries with the NAVCOM session and keep the viewer's
-  // own one. Used to prefill the report window (tags only - a stored score
-  // is never forwarded) and to offer withdraw / anonymous switch on a
-  // legacy report with no tags. A route that does not answer (flag off,
-  // not implemented, no entries) simply yields no entry: the window stays
-  // usable and offers nothing to manage.
+  // Loads the signed-in viewer's OWN public entry on the target so the
+  // report window can prefill its tags (never its score) and offer
+  // withdraw / anonymous switch on a legacy report with no tags.
+  //
+  // Route (review fix, Dec 2026): the target's public view route answers
+  // with the session's own entries under your_entries -
+  //   GET /api/v1/reputation/target/{target_type}/{target_id}?view=public
+  //     -> { ..., your_entries: { public: <Entry|null> } }
+  // The ".../entries" list route is POST-only in the API (a GET there is
+  // 405 Method Not Allowed), so it is never called. Fallback: page
+  // through GET /api/v1/reputation/entries/mine and keep the entry that
+  // matches this target and public visibility (the session guarantees
+  // ownership; another player's entry is never picked). A stored score
+  // on a legacy entry is tolerated and never surfaced. A lookup that
+  // does not answer simply yields no entry: the window stays usable.
   async function myEntry(opts) {
     const o = opts && typeof opts === "object" ? opts : {};
     const token = String(o.token == null ? "" : o.token).trim();
@@ -600,30 +621,60 @@ function createReputationReports(deps) {
     if (!token || !type || !id) {
       return { ok: false, state: "invalid", entry: null };
     }
-    const res = await request(`${base}/api/v1/reputation/target/${type}/${encodeURIComponent(id)}/entries`, {
+    const headers = {
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+      "User-Agent": userAgent,
+    };
+    // Primary: the target's public view carries the viewer's own entries.
+    const res = await request(`${base}/api/v1/reputation/target/${type}/${encodeURIComponent(id)}?view=public`, {
       method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-        "User-Agent": userAgent,
-      },
+      headers,
     });
-    if (!res) return { ok: false, state: "error", entry: null };
-    const decision = classifyOutcome(res.status, res.data, res.headers);
-    if (decision.kind !== "ok") {
-      // 404/403/422 and everything else: no manageable entry this time.
-      return { ok: false, state: decision.kind === "unavailable" ? "unavailable" : "error", entry: null };
+    if (res) {
+      const decision = classifyOutcome(res.status, res.data, res.headers);
+      if (decision.kind === "ok") {
+        const d = res.data && typeof res.data === "object" ? res.data : {};
+        const ye = d.your_entries && typeof d.your_entries === "object" ? d.your_entries : {};
+        const own = ye.public && typeof ye.public === "object" ? ye.public : null;
+        if (own) {
+          const entry = parseEntry(own);
+          if (entry.entryId) return { ok: true, state: "ok", entry };
+        }
+        // Authoritative: the session says the viewer has no public entry
+        // on this target. Never fall through to the mine route.
+        return { ok: true, state: "ok", entry: null };
+      }
+      // A failed primary answer (network, 5xx, 404/403): try the mine
+      // route before giving up. A per-entry lookup failure is never a
+      // sticky "unavailable".
     }
-    const list = res.data && Array.isArray(res.data.entries) ? res.data.entries
-      : Array.isArray(res.data) ? res.data : [];
-    for (const raw of list) {
-      const e = raw && typeof raw === "object" ? raw : {};
-      // The answer may be a list of every entry on the target (the API
-      // decides which are the viewer's own under the session) or only the
-      // viewer's; either way the first well-formed entry is the one to
-      // manage. The score, if any, is tolerated and never displayed.
-      const entry = parseEntry(e);
-      if (entry.entryId) return { ok: true, state: "ok", entry };
+    // Fallback: page through the viewer's own entries and match the target.
+    let cursor = "";
+    for (let page = 0; page < MY_ENTRIES_MAX_PAGES; page += 1) {
+      const url = cursor
+        ? `${base}/api/v1/reputation/entries/mine?cursor=${encodeURIComponent(cursor)}`
+        : `${base}/api/v1/reputation/entries/mine`;
+      const mine = await request(url, { method: "GET", headers });
+      if (!mine) break;
+      const decision = classifyOutcome(mine.status, mine.data, mine.headers);
+      if (decision.kind !== "ok") break;
+      const d = mine.data && typeof mine.data === "object" ? mine.data : {};
+      const list = Array.isArray(d.entries) ? d.entries : Array.isArray(mine.data) ? mine.data : [];
+      for (const raw of list) {
+        const e = raw && typeof raw === "object" ? raw : {};
+        const eType = normalizeTargetType(e.target_type != null ? e.target_type : e.type);
+        const eId = String(e.target_id != null ? e.target_id : (e.id != null ? e.id : "")).trim();
+        // Match target and visibility: another player's entry, or a
+        // private entry of the viewer's, is never managed here.
+        if (eType !== type || eId !== id) continue;
+        if (e.visibility !== undefined && e.visibility !== null && e.visibility !== "public") continue;
+        const entry = parseEntry(e);
+        if (entry.entryId) return { ok: true, state: "ok", entry };
+      }
+      const nextRaw = d.next != null ? d.next : (d.next_cursor != null ? d.next_cursor : d.next_page);
+      cursor = typeof nextRaw === "string" ? nextRaw.trim() : "";
+      if (!cursor) break;
     }
     return { ok: true, state: "ok", entry: null };
   }
@@ -677,9 +728,23 @@ function createReputationReports(deps) {
   // submit, minus the tag validation. Any score in the answer is tolerated
   // (null after the cutover, a number for a legacy entry) and only feeds
   // the Entry shape; the HUD never displays it.
+  //
+  // Review fixes (Dec 2026):
+  // - a successful withdrawal answers 204 No Content with an empty body:
+  //   204 is success for the per-entry actions ONLY (classifyOutcome
+  //   itself stays 200/201-only, so a submit never treats 204 as an
+  //   accepted Entry);
+  // - a 404 on a per-entry action does NOT mean the whole reputation
+  //   feature is off: the API also answers 404 when that entry no longer
+  //   exists. It is reported as "no longer exists" and never marks the
+  //   client unavailable.
   function settleEntryAnswer(res, okMessage, failMessage) {
     if (!res) {
       return { ok: false, state: "error", message: "Could not reach the reputation service. Try again.", entry: null };
+    }
+    const code = Number(res.status) || 0;
+    if (code === 204) {
+      return { ok: true, state: "ok", message: okMessage, entry: null };
     }
     const decision = classifyOutcome(res.status, res.data, res.headers);
     if (decision.kind === "ok") {
@@ -691,9 +756,8 @@ function createReputationReports(deps) {
     if (res.status === 403) {
       return { ok: false, state: "refused", message: "Only the report's author can manage it (a NAVCOM-ID sign-in is required).", entry: null };
     }
-    if (decision.kind === "unavailable") {
-      markUnavailable("Public reputation is not available.");
-      return { ok: false, state: "unavailable", message: "Public reputation is not available yet.", entry: null };
+    if (code === 404) {
+      return { ok: false, state: "invalid", message: "This report no longer exists. It may already have been withdrawn.", entry: null };
     }
     if (res.status === 429) {
       const wait = jitter(Math.max(decision.retryAfterMs, PACING_MIN_MS), rand);
