@@ -6,6 +6,22 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Initial name detection delay (issue #66).** The reader loop scheduled its
+  next capture round with the supervisor's unchanged-frame backoff delay
+  (up to 10 s), so a nameplate that appeared during that sleep was not looked
+  at until the sleep ended — the 5-10 s first-detection gap. The loop now
+  keeps a fixed ~1 s cadence: every round still does only the cheap change
+  check (grab the frame through the kept-alive capture stream and hash it),
+  and the IRIS read runs only when the picture changed, a plate is still
+  unconfirmed, or a detected-but-unread candidate is retrying. A nameplate
+  that appears during the backoff window now gets its first read within about
+  1 s of appearing and is confirmed within about 3 s. The supervisor's
+  backoff delay is still computed and reported (stats and reader state), and
+  the existing #17 retention, #30 unconfirmed-plate cap and #47
+  unread-candidate retry behavior are unchanged.
+
 ## [0.1.8 (Development Release)] - 2026-12-28
 
 > **Development release warning.** This build may not be stable and may not
