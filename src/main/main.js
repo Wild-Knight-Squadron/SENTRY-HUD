@@ -1125,6 +1125,12 @@ function mergedRowsForList(list, nowMs) {
     const seen = Number(r.lastSeenAt || 0);
     if (seen > 0 && (now - seen) > maxAgeMs) continue;
     const key = String(r.handle).toLowerCase();
+    // SENTRY-HUD-Source#69: the observed sighting times ride along so the
+    // overlay rows can show First seen / Last seen (player.firstSeen /
+    // player.lastSeen). Only the observed book has them; saved contacts
+    // that never fell in front of the reader simply carry no times.
+    const firstSeenAt = Number(r.firstSeenAt);
+    const lastSeenAt = Number(r.lastSeenAt);
     if (!byId.has(key)) {
       byId.set(key, {
         id: "obs:" + key,
@@ -1138,6 +1144,9 @@ function mergedRowsForList(list, nowMs) {
         // v0.1.6 (issue #28): carry the hydrated catalog fields map so
         // catalog-key filter rules and grouping work on observed rows too.
         fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
+        // Issue #69: sighting timestamps (epoch ms; 0 = never observed).
+        firstSeenAt: Number.isFinite(firstSeenAt) && firstSeenAt > 0 ? firstSeenAt : 0,
+        lastSeenAt: Number.isFinite(lastSeenAt) && lastSeenAt > 0 ? lastSeenAt : 0,
       });
     } else {
       // A saved contact row already in the map may lack hydration; adopt
@@ -1145,6 +1154,12 @@ function mergedRowsForList(list, nowMs) {
       const existing = byId.get(key);
       if (existing && !existing.fields && r.fields && typeof r.fields === "object") {
         existing.fields = { ...r.fields };
+      }
+      // Issue #69: when the same player is both a saved contact and an
+      // observed row, the merged row uses the OBSERVED sighting times.
+      if (Number.isFinite(lastSeenAt) && lastSeenAt > 0) {
+        existing.lastSeenAt = lastSeenAt;
+        existing.firstSeenAt = Number.isFinite(firstSeenAt) && firstSeenAt > 0 ? firstSeenAt : lastSeenAt;
       }
     }
   }
@@ -1226,6 +1241,22 @@ function contactListsPayload() {
       // expanded list also hydrates the rows for the table view.
       const rf = (wantsTable || expanded) ? fieldsForRow(r) : null;
       if (rf) row.fields = { ...rf };
+      // Issue #69: the observed sighting times ride along so the First
+      // seen / Last seen columns (player.firstSeen / player.lastSeen) read
+      // through the row's fields map. Epoch ms; missing stays absent so
+      // the cell shows the empty placeholder, never a raw epoch.
+      if (wantsTable || expanded || Array.isArray(v.fields) && v.fields.length) {
+        const fs = Number(r.firstSeenAt);
+        const ls = Number(r.lastSeenAt);
+        if (Number.isFinite(fs) && fs > 0) {
+          if (!row.fields) row.fields = {};
+          row.fields["player.firstSeen"] = fs;
+        }
+        if (Number.isFinite(ls) && ls > 0) {
+          if (!row.fields) row.fields = {};
+          row.fields["player.lastSeen"] = ls;
+        }
+      }
       return row;
     };
     const rows = orderedRows.slice(0, rowCap).map(shapeRow);
@@ -4042,6 +4073,18 @@ app.whenReady().then(() => {
   // Periodically refresh observed-player / filter-list readouts so names fall off on schedule.
   if (!fallOffRefreshTimer) {
     fallOffRefreshTimer = setInterval(() => {
+      // Issue #69: fall-off only HIDES a player from the list views. Move
+      // entries that aged out of every list's fall-off window into the
+      // retained store (never deleted; they come back with their full
+      // record when the player is seen again) before re-pushing the payload.
+      if (typeof observedBook !== "undefined" && observedBook
+        && typeof observedBook.sweepInactive === "function") {
+        try {
+          if (observedBook.sweepInactive(listsBook, Date.now())) {
+            pushObservedPlayersToControl();
+          }
+        } catch { /* a failed sweep never blocks the refresh */ }
+      }
       if (observedBook.allRows().length > 0) {
         pushContactListsToOverlay();
       }

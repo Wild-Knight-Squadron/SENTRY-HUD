@@ -6,6 +6,26 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+### Added
+
+- **First seen / Last seen list fields + retained fall-off data (issue
+  #69).** The overlay filter-list widgets gained two local-only catalog
+  fields, "First seen" and "Last seen": selectable as expanded table
+  columns (drawn at all times) and as compact-row fields, formatted as
+  readable local times (time of day for today, date + time for an earlier
+  day). They read the name reader's session sightings only - selecting
+  them makes no SENTRY-API requests - and a saved contact that was never
+  observed shows the empty placeholder. Falling off a list's fall-off
+  window now only hides the player from that list's view: entries that
+  aged out of every list move to a retained in-memory store (bounded
+  separately, default 2000 handles) instead of being deleted by the
+  200-entry cap, and a returning player comes back with the original
+  first-seen time and all retained org / reputation / field data. The
+  explicit Clear action still clears everything. Observed entries are
+  keyed by the stable citizen handle when known, so a display name that
+  differs from the handle can no longer strand a record (compatible with
+  issue #67's canonical-handle keying).
+
 ## [0.1.8 (Development Release)] - 2026-12-28
 
 > **Development release warning.** This build may not be stable and may not

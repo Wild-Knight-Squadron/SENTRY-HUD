@@ -346,6 +346,10 @@ const LEGACY_FALLBACK = {
   "player.repScore": "rep",
   "player.conductTags": "conduct",
   "player.playstyleTags": "playstyle",
+  // Issue #69: the local sighting times fall back to the row's own
+  // timestamp properties (0/absent means never observed -> null).
+  "player.firstSeen": "firstSeenAt",
+  "player.lastSeen": "lastSeenAt",
 };
 
 function fieldsMap(row) {
@@ -361,7 +365,15 @@ function readKey(row, key) {
   const fields = fieldsMap(row);
   if (fields && Object.hasOwn(fields, key) && fields[key] !== null && fields[key] !== undefined) return fields[key];
   const legacy = LEGACY_FALLBACK[key];
-  if (legacy && row && row[legacy] !== undefined && row[legacy] !== null) return row[legacy];
+  if (legacy && row && row[legacy] !== undefined && row[legacy] !== null) {
+    // Issue #69: the sighting fallbacks carry 0 for "never observed";
+    // 0 is not a time, so it stays null (placeholder) like missing data.
+    if (key === "player.firstSeen" || key === "player.lastSeen") {
+      const n = Number(row[legacy]);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    }
+    return row[legacy];
+  }
   return null;
 }
 

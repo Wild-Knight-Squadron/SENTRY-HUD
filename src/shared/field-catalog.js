@@ -50,6 +50,12 @@
     { key: "player.lastFetched", label: "Last updated", group: "player", type: "date", source: "metadata.last_fetched", auth: false },
     { key: "player.archived", label: "Archived", group: "player", type: "bool", source: "metadata.is_archived", auth: false },
     { key: "player.renamedFrom", label: "Previous handles", group: "player", type: "set", source: "renamed_from[].handle", auth: false },
+    // Local HUD sighting times (SENTRY-HUD-Source#69), NOT SENTRY-API
+    // fields: the name reader's session book fills them from firstSeenAt /
+    // lastSeenAt. They must never trigger a fetch (keysNeeded skips the
+    // local-source entries) and never leave the machine.
+    { key: "player.firstSeen", label: "First seen", group: "player", type: "date", source: "local:observed.firstSeenAt", auth: false },
+    { key: "player.lastSeen", label: "Last seen", group: "player", type: "date", source: "local:observed.lastSeenAt", auth: false },
 
     // Player public reputation (GET /api/v1/public/reputation/citizens/{handle})
     { key: "player.repScore", label: "Public rep score", group: "reputation", type: "num", source: "reputation.score", auth: false },

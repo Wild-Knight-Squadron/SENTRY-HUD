@@ -353,6 +353,10 @@ function keysNeeded(selections) {
   for (const k of keys) {
     const entry = catalog.entryForKey(k);
     if (!entry) continue;
+    // Issue #69: local HUD sighting times (source "local:...") are filled
+    // from the session observed-player book, never from SENTRY-API data.
+    // Selecting them must not ask for any extra fetch.
+    if (typeof entry.source === "string" && entry.source.indexOf("local:") === 0) continue;
     if (entry.type === "image") out.avatars = true;
     if (entry.auth) { out.intel = true; continue; }
     switch (entry.group) {

@@ -506,6 +506,29 @@
       li.appendChild(lab);
       fieldList.appendChild(li);
     }
+    // Issue #69: the local sighting times join the compact-row pickers.
+    // They are local HUD data (the observed-player book), never fetched;
+    // a row that was never observed shows nothing on the compact row.
+    for (const extra of [{ f: "player.firstSeen", label: "First seen" }, { f: "player.lastSeen", label: "Last seen" }]) {
+      if (catalog.props.some((p) => p && p.f === extra.f)) continue;
+      const li = document.createElement("li");
+      li.className = "cl-field-item";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = Array.isArray(list.fields) && list.fields.indexOf(extra.f) !== -1;
+      box.addEventListener("change", () => {
+        const next = Array.isArray(list.fields) ? list.fields.slice() : [];
+        const i = next.indexOf(extra.f);
+        if (box.checked && i === -1) next.push(extra.f);
+        if (!box.checked && i !== -1) next.splice(i, 1);
+        list.fields = next;
+      });
+      li.appendChild(box);
+      const lab = document.createElement("span");
+      lab.textContent = extra.label;
+      li.appendChild(lab);
+      fieldList.appendChild(li);
+    }
     wrap.appendChild(fieldList);
 
     // v0.1.6 (issue #27): columns of this list's expanded table view.

@@ -105,11 +105,44 @@
     return legacyValue(row, key);
   }
 
-  function formatOne(key, value) {
+  // Issue #69: readable local rendering of a sighting epoch-ms value.
+  // Time of day only for today (like the control window's Last Seen
+  // column); date + time for an earlier day in a long session. Junk and
+  // non-positive values render as "" (the empty-cell placeholder), never
+  // "Invalid Date", "0" or a raw epoch number.
+  function formatSightTime(value, nowMs) {
+    const ts = Number(value);
+    if (!Number.isFinite(ts) || ts <= 0) return "";
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return "";
+    let now;
+    if (Number.isFinite(Number(nowMs)) && Number(nowMs) > 0) now = new Date(Number(nowMs));
+    else now = new Date();
+    try {
+      const sameDay = d.getFullYear() === now.getFullYear()
+        && d.getMonth() === now.getMonth()
+        && d.getDate() === now.getDate();
+      if (sameDay) {
+        return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      }
+      return d.toLocaleString([], {
+        month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+      });
+    } catch {
+      return "";
+    }
+  }
+
+  function formatOne(key, value, opts) {
     if (value == null) return "";
     const e = catalog ? catalog.entryForKey(key) : null;
     const type = e ? e.type : "text";
     if (type === "image") return "";
+    // Issue #69: local HUD sighting times (source "local:...") render as
+    // readable local times; anything else keeps the raw-value behavior.
+    if (e && typeof e.source === "string" && e.source.indexOf("local:") === 0) {
+      return formatSightTime(value, opts && opts.now);
+    }
     if (type === "bool") return value === true ? "yes" : value === false ? "no" : "";
     if (type === "num") {
       if (Array.isArray(value)) return flatten(value, []).join(" · ");
@@ -121,12 +154,13 @@
   }
 
   // Display text for one column id on one row. Legacy "tags" merges
-  // conduct + playstyle. Missing -> "".
-  function cellText(row, id) {
+  // conduct + playstyle. Missing -> "". opts.now (epoch ms) anchors the
+  // today-vs-earlier-day decision for sighting times (issue #69).
+  function cellText(row, id, opts) {
     const keys = id === "player.handle" ? ["player.handle"] : (catalog ? catalog.resolveKeys(id) : []);
     const parts = [];
     for (const k of keys) {
-      const t = formatOne(k, rawValue(row, k));
+      const t = formatOne(k, rawValue(row, k), opts);
       if (t && parts.indexOf(t) === -1) parts.push(t);
     }
     return parts.join(" · ");
@@ -138,34 +172,40 @@
   }
 
   // Comparable value for sorting: numbers compare numerically, everything
-  // else as text. Missing values sort last in both directions.
-  function sortValue(row, id) {
+  // else as text. Missing values sort last in both directions. Issue #69:
+  // the local sighting keys sort by the underlying epoch timestamp, not
+  // the formatted text.
+  function sortValue(row, id, opts) {
     const keys = id === "player.handle" ? ["player.handle"] : (catalog ? catalog.resolveKeys(id) : []);
     if (id === "player.handle") return rowName(row) || null;
     for (const k of keys) {
       const v = rawValue(row, k);
       if (v == null || v === "" || (Array.isArray(v) && !v.length)) continue;
       const e = catalog ? catalog.entryForKey(k) : null;
+      if (e && typeof e.source === "string" && e.source.indexOf("local:") === 0) {
+        const n = Number(v);
+        return Number.isFinite(n) && n > 0 ? n : null;
+      }
       if (e && e.type === "num" && !Array.isArray(v)) {
         const n = Number(v);
         if (Number.isFinite(n)) return n;
       }
       if (e && e.type === "bool") return v === true ? 1 : v === false ? 0 : null;
-      const t = formatOne(k, v);
+      const t = formatOne(k, v, opts);
       if (t) return t;
     }
     if (keys.length > 1) {
-      const t = cellText(row, id);
+      const t = cellText(row, id, opts);
       return t || null;
     }
     return null;
   }
 
-  function sortRows(rows, sortKey, dir) {
+  function sortRows(rows, sortKey, dir, opts) {
     const key = normalizeSortKey(sortKey);
     const sign = dir === "desc" ? -1 : 1;
     const list = (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r === "object");
-    return list.map((r, i) => ({ r, i, v: sortValue(r, key) })).sort((a, b) => {
+    return list.map((r, i) => ({ r, i, v: sortValue(r, key, opts) })).sort((a, b) => {
       const am = a.v === null || a.v === undefined;
       const bm = b.v === null || b.v === undefined;
       if (am || bm) return am && bm ? a.i - b.i : am ? 1 : -1;
@@ -256,6 +296,7 @@
     labelFor,
     columnsFor,
     cellText,
+    formatSightTime,
     rowName,
     sortRows,
     avatarsFor,
