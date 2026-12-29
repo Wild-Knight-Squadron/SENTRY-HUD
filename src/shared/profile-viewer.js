@@ -221,9 +221,29 @@
     return out;
   }
 
-  function repBlock(view) {
+  // conductDefs: { [tag_id]: definition } from the caller (entry or view
+  // description first, else the local conduct copy). Only tags with a
+  // non-empty definition get an entry; the label list is unchanged.
+  function conductDefList(conduct, defs) {
+    const list = Array.isArray(conduct) ? conduct : [];
+    const map = defs && typeof defs === "object" ? defs : {};
+    const out = [];
+    for (const t of list) {
+      const tag = t && typeof t === "object" ? t : null;
+      if (!tag) continue;
+      const id = String(tag.tag_id == null ? "" : tag.tag_id).trim();
+      if (!id) continue;
+      const desc = str(map[id], 500);
+      if (!desc) continue;
+      out.push({ tag_id: id, label: str(tag.label || id, 160), description: desc });
+      if (out.length >= LIST_MAX) break;
+    }
+    return out;
+  }
+
+  function repBlock(view, defs) {
     const v = view && typeof view === "object" ? view : null;
-    if (!v) return { available: false, score: null, label: "", confidence: "", quorumMet: null, conduct: [], playstyle: [], summary: "" };
+    if (!v) return { available: false, score: null, label: "", confidence: "", quorumMet: null, conduct: [], conductDefs: [], playstyle: [], summary: "" };
     const tagLabel = (t) => (t && typeof t === "object" ? (t.label || t.tag_id) : t);
     return {
       available: true,
@@ -232,6 +252,7 @@
       confidence: str(v.confidence, 40),
       quorumMet: boolOrNull(v.quorumMet !== undefined ? v.quorumMet : v.quorum_met),
       conduct: textList(v.conduct, tagLabel),
+      conductDefs: conductDefList(v.conduct, defs),
       playstyle: textList(v.playstyle, tagLabel),
       summary: str(v.summary, 200),
     };
@@ -305,9 +326,10 @@
   }
 
   /**
-   * shapeCitizenProfile({ handle, record, repView, orgDetails, orgRepViews,
-   *                       intel, signedIn, avatars })
-   * orgDetails / orgRepViews: { [sidLower]: record|view }
+   * shapeCitizenProfile({ handle, record, repView, conductDefs, orgDetails,
+   *                       orgRepViews, intel, signedIn, avatars })
+   * conductDefs: { [tag_id]: definition } for the citizen's own conduct
+   * tags (issue #73); orgDetails / orgRepViews: { [sidLower]: record|view }
    * avatars: { player: dataUri|null, orgs: { [sidLower]: dataUri|null } }
    */
   function shapeCitizenProfile(input) {
@@ -377,7 +399,7 @@
       bio: str(profile.bio, TEXT_MAX),
       orgCount: memberships.length,
       orgs,
-      reputation: repBlock(inp.repView),
+      reputation: repBlock(inp.repView, inp.conductDefs),
       intel: intelBlock(Boolean(inp.signedIn), inp.intel),
       membershipHistory: membershipHistoryRows(record.membership_history),
       renameHistory: renamed,
@@ -413,8 +435,8 @@
   }
 
   /**
-   * shapeOrgProfile({ sid, record, repView, intel, signedIn, avatar,
-   *                   membershipHistory })
+   * shapeOrgProfile({ sid, record, repView, conductDefs, intel, signedIn,
+   *                   avatar, membershipHistory })
    */
   function shapeOrgProfile(input) {
     const inp = input && typeof input === "object" ? input : {};
@@ -447,7 +469,7 @@
       members: mem.members,
       memberTotal: mem.total,
       membershipHistory: membershipHistoryRows(inp.membershipHistory),
-      reputation: repBlock(inp.repView),
+      reputation: repBlock(inp.repView, inp.conductDefs),
       intel: intelBlock(Boolean(inp.signedIn), inp.intel),
     };
   }

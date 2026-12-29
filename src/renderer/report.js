@@ -4,9 +4,12 @@
  *
  * The report form: a rep value (0..100 or empty for tags-only), conduct
  * tags and playstyle tags from the catalog the main process pushed, and an
- * anonymous checkbox. Submitting calls the main process (the credential
- * stays there); the outcome arrives over hud:report-result and is shown as
- * a success / error / sign-in-prompt state.
+ * anonymous checkbox. Conduct tags carry a plain-text definition shown
+ * before the user picks a tag (hover or keyboard focus; reading a
+ * definition never selects the tag). Submitting calls the main process
+ * (the credential stays there); the outcome arrives over
+ * hud:report-result and is shown as a success / error / sign-in-prompt
+ * state.
  *
  * Pure DOM logic, no network: everything comes through the narrow
  * sentryHudReport preload bridge. Junk payloads never throw; the window
@@ -21,6 +24,7 @@
   const scoreEl = document.getElementById("rep-score");
   const scoreErrorEl = document.getElementById("rep-score-error");
   const conductEl = document.getElementById("rep-conduct-tags");
+  const conductDefsEl = document.getElementById("rep-conduct-definitions");
   const playstyleEl = document.getElementById("rep-playstyle-tags");
   const anonEl = document.getElementById("rep-anonymous");
   const resultEl = document.getElementById("rep-result");
@@ -33,6 +37,35 @@
   let signedIn = false;
   let submitInFlight = false;
   const selected = []; // tag ids in selection order
+  // Issue #73: conduct tag definitions (plain text, from the catalog the
+  // main process pushed). The panel shows one definition at a time; the
+  // default is the first conduct tag that has one.
+  let conductDefs = []; // [{ tag_id, label, description }]
+
+  function defText(tagId) {
+    for (const d of conductDefs) {
+      if (d.tag_id === tagId) return d.description;
+    }
+    return "";
+  }
+
+  function firstDef() {
+    return conductDefs.length ? conductDefs[0] : null;
+  }
+
+  // Show one conduct definition as plain text (never a tag toggle).
+  function showDefinition(tagId) {
+    if (!conductDefsEl) return;
+    const d = tagId ? conductDefs.find((x) => x.tag_id === tagId) : null;
+    const pick = d || firstDef();
+    if (!pick || !pick.description) {
+      conductDefsEl.hidden = true;
+      conductDefsEl.textContent = "";
+      return;
+    }
+    conductDefsEl.hidden = false;
+    conductDefsEl.textContent = pick.label + ": " + pick.description;
+  }
 
   function setNotice(el, text, kind) {
     if (!el) return;
@@ -94,6 +127,34 @@
     }
   }
 
+  // Issue #73: conduct chips also carry their definition through
+  // pointerenter/pointerleave and focus/blur (mouse, keyboard and touch
+  // all reach the definition without selecting the tag). Reading a
+  // definition never changes the selection.
+  function buildConductChips(container, tags) {
+    if (!container || typeof container.appendChild !== "function") return;
+    container.textContent = "";
+    for (const t of tags) {
+      const chip = document.createElement("span");
+      chip.className = "tag-chip";
+      chip.textContent = t.label || t.tag_id;
+      if (typeof chip.setAttribute === "function") {
+        chip.setAttribute("data-tag-id", t.tag_id);
+        if (defText(t.tag_id)) chip.setAttribute("tabindex", "0");
+      }
+      if (typeof chip.addEventListener === "function") {
+        chip.addEventListener("click", () => toggleTag(t.tag_id, chip));
+        if (defText(t.tag_id)) {
+          chip.addEventListener("pointerenter", () => showDefinition(t.tag_id));
+          chip.addEventListener("pointerleave", () => showDefinition(""));
+          chip.addEventListener("focus", () => showDefinition(t.tag_id));
+          chip.addEventListener("blur", () => showDefinition(""));
+        }
+      }
+      container.appendChild(chip);
+    }
+  }
+
   // The catalog from the main process: { tags, available, reason }.
   function applyCatalog(payload) {
     const p = payload && typeof payload === "object" ? payload : {};
@@ -101,8 +162,17 @@
     const tags = Array.isArray(p.tags) ? p.tags : [];
     const conduct = tags.filter((t) => t && t.kind === "conduct");
     const playstyle = tags.filter((t) => t && t.kind === "playstyle");
-    buildTagChips(conductEl, conduct);
+    // Issue #73: collect the conduct definitions (plain text only; a
+    // missing, null, empty or non-string description means the tag shows
+    // only its label).
+    conductDefs = [];
+    for (const t of conduct) {
+      const desc = typeof t.description === "string" ? t.description.trim() : "";
+      if (desc) conductDefs.push({ tag_id: t.tag_id, label: t.label || t.tag_id, description: desc });
+    }
+    buildConductChips(conductEl, conduct);
     buildTagChips(playstyleEl, playstyle);
+    showDefinition("");
     if (!available) {
       setNotice(unavailableEl, p.reason || "Public reputation is not available yet.", "");
       if (submitBtn) submitBtn.disabled = true;

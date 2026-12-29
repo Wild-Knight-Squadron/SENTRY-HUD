@@ -21,6 +21,7 @@
 "use strict";
 
 const profileViewer = require("../shared/profile-viewer.js");
+const reputationReports = require("./reputation-reports.js");
 
 const ORG_DETAIL_CAP = 12; // org details fetched per citizen profile (paced + cached)
 const STUB_RECHECK_MS = 4000;
@@ -117,6 +118,9 @@ function createProfileLoader(deps) {
       handle: confirmed,
       record,
       repView: playerRep,
+      // Issue #73: conduct definitions for the viewer (the view answer's
+      // description wins, else the local conduct copy); plain text only.
+      conductDefs: playerRep ? reputationReports.definitionsForEntries(playerRep.conduct) : {},
       orgDetails,
       orgRepViews,
       intel,
@@ -140,7 +144,15 @@ function createProfileLoader(deps) {
       intelFor("organization", sid, cred),
       avatarFor(record.profile && record.profile.avatar_url),
     ]);
-    const profile = profileViewer.shapeOrgProfile({ sid, record, repView: rep, intel, signedIn, avatar });
+    const profile = profileViewer.shapeOrgProfile({
+      sid,
+      record,
+      repView: rep,
+      conductDefs: rep ? reputationReports.definitionsForEntries(rep.conduct) : {},
+      intel,
+      signedIn,
+      avatar,
+    });
     return { state: "ready", kind: "org", id: profile.id || sid, profile };
   }
 

@@ -6,6 +6,20 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+### Added
+
+- **Conduct tag definitions and three new tags (issue #73).** The reputation
+  report window shows what every conduct tag means before you pick it (hover
+  or keyboard focus; reading a definition never selects the tag), and a note
+  under the conduct tags states they describe in-game conduct only and point
+  real-world threats at RSI or the relevant platform. The report form and the
+  profile viewer gained the approved negative conduct tag **No Mercy** and the
+  neutral playstyle tags **Miner** and **Hauler**. Definitions come from the
+  catalog's `description` field; when it is missing or unusable the client
+  falls back to its locally stored plain-text copy for known conduct tags.
+  Playstyle tags never carry definitions. The catalog may grow: the client
+  never pins the tag count.
+
 ## [0.1.9 (Development Release)] - 2026-12-29
 
 > **Development release warning.** This build may not be stable and may not

@@ -56,9 +56,11 @@ const SCORE_MAX = 100;
 // The frozen tag catalog: mirrors the contract's single source of truth
 // (the draft branch's reputation tag catalog module). Used when the
 // catalog API is unreachable or the feature flag is off, so the report
-// UI can still list tags. Ids/labels/kinds/polarities only; the contract
-// keeps internal descriptions out of every API response and this module
-// never carries them.
+// UI can still list tags. Carries ids/labels/kinds/polarities plus the
+// locally stored plain-text definition of every CONDUCT tag (issue #73):
+// the live API's description always wins; a conduct tag whose description
+// is missing, empty or not a string falls back to its local copy here.
+// Playstyle tags never carry a definition.
 const FALLBACK_CATALOG = [
   // Playstyle: neutral, never affects the score.
   { tag_id: "pvp", kind: "playstyle", label: "PvP-focused", polarity: null },
@@ -93,7 +95,66 @@ const FALLBACK_CATALOG = [
   { tag_id: "reliable_trader_broker", kind: "conduct", label: "Reliable Trader / Broker", polarity: "positive" },
   { tag_id: "good_leader_fc", kind: "conduct", label: "Good Leader / FC", polarity: "positive" },
   { tag_id: "new_player_friendly", kind: "conduct", label: "New-Player Friendly / Guide", polarity: "positive" },
+  // Issue #73 batch (contract order: appended after new_player_friendly).
+  { tag_id: "no_mercy", kind: "conduct", label: "No Mercy", polarity: "negative" },
+  { tag_id: "miner", kind: "playstyle", label: "Miner", polarity: null },
+  { tag_id: "hauler", kind: "playstyle", label: "Hauler", polarity: null },
 ];
+
+// The locally stored conduct definitions (issue #73, approved wording).
+// Used ONLY when the catalog answer carries no usable description for a
+// known conduct tag; the API value always wins. Plain text only.
+const CONDUCT_DEFINITIONS = {
+  no_mercy: "Reported for killing a player in-game who was clearly out of the fight, such as a crippled ship trying to leave or a player who had surrendered.",
+  honorable: "Community-reported honest, decent conduct in-game, such as keeping one's word.",
+  reliable: "Community-reported dependable participation in-game, such as showing up and following through.",
+  helpful: "Community-reported willingness to assist other players in-game.",
+  scammer: "Reported for deceiving other players out of in-game currency, cargo or items in an in-game deal. In-game conduct only.",
+  exploiter: "Reported for abusing bugs or glitches within the game to harm other players or gain an unfair advantage in-game. Not for real-world hacking or account compromise.",
+  safe_zone_abuse: "Reported for attacking others or misusing protection in or around in-game safe zones or armistice zones.",
+  stream_sniper: "Reported for using another player's live stream to find and target them in-game.",
+  harassment: "Reported for persistently targeting or abusing another player in-game beyond ordinary PvP. In-game conduct only.",
+  spy: "Reported for joining or befriending an in-game group to pass its in-game information to rivals. In-game conduct only.",
+  murderhobo: "Reported for a repeated pattern of killing other players on sight in-game without an in-game reason. Not for ordinary or organized PvP, piracy, bounty hunting, missions, self-defense or a one-off fight.",
+  betrayer_teamkiller: "Reported for attacking or looting allies or party members in-game.",
+  beacon_trapper: "Reported for ambushing medical or transport service beacons in-game.",
+  ransom_breaker: "Reported for taking a ransom payment and killing the victim anyway in-game.",
+  combat_logger: "Reported for disconnecting or menu-logging to avoid an in-game engagement.",
+  suspected_impersonator: "Reported for claiming to represent another in-game player or org without authorization — in-game conduct only.",
+  fair_pvp_good_sport: "Community-reported clean PvP conduct and good sportsmanship in-game.",
+  reliable_trader_broker: "Community-reported positive in-game trade experience — not verified or endorsed by SENTRY.",
+  good_leader_fc: "Community-reported strong squad or fleet leadership in-game.",
+  new_player_friendly: "Community-reported patience and helpfulness teaching newer players in-game.",
+};
+
+// Cap the stored/forwarded definition text; the approved wording is far
+// below this, the cap only stops a hostile catalog answer from carrying
+// a very long string through the cache and the IPC bridge.
+const DEFINITION_MAX = 500;
+
+// definitionFor(tagId) -> the local conduct definition, "" when the id is
+// unknown, junk or a playstyle tag (playstyle never carries one).
+function definitionFor(tagId) {
+  const id = String(tagId == null ? "" : tagId).trim();
+  return Object.prototype.hasOwnProperty.call(CONDUCT_DEFINITIONS, id) ? CONDUCT_DEFINITIONS[id] : "";
+}
+
+// normalizeDescription(value) -> trimmed plain text or "" (junk -> "").
+function normalizeDescription(value) {
+  if (typeof value !== "string") return "";
+  return value.trim().slice(0, DEFINITION_MAX);
+}
+
+// conductDescription(raw, tagId) -> the definition to store on a parsed
+// conduct tag: the API copy when usable, else the local fallback, else
+// null. Playstyle tags and unknown conduct ids get null (never a
+// definition): the UI shows only the label for those.
+function conductDescription(raw, tagId) {
+  const api = normalizeDescription(raw && raw.description);
+  if (api) return api;
+  const local = definitionFor(tagId);
+  return local ? local : null;
+}
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -173,7 +234,13 @@ function classifyOutcome(status, data, headers) {
 }
 
 // Parse the catalog answer into tag entries. Junk or an empty list falls
-// back to the frozen catalog (the UI always has tags to offer).
+// back to the frozen catalog (the UI always has tags to offer). Each entry
+// keeps a validated `description`: the API copy always wins for conduct
+// tags; a missing, empty or non-string description falls back to the
+// locally stored copy for known conduct tags; playstyle tags and unknown
+// ids carry null (never a definition). The description rides the 30-minute
+// cache and the IPC bridge with the rest of the normalized entry; the
+// renderer never fetches anything itself.
 function parseCatalog(data) {
   const items = data && Array.isArray(data.tags) ? data.tags : [];
   const out = [];
@@ -185,9 +252,28 @@ function parseCatalog(data) {
     const polarity = kind === "conduct"
       ? (t.polarity === "positive" || t.polarity === "negative" ? t.polarity : null)
       : null;
-    out.push({ tag_id: id, kind, label: String(t.label == null ? id : t.label), polarity });
+    const description = kind === "conduct" ? conductDescription(t, id) : null;
+    out.push({ tag_id: id, kind, label: String(t.label == null ? id : t.label), polarity, description });
   }
-  if (!out.length) return FALLBACK_CATALOG.map((t) => ({ ...t }));
+  if (!out.length) return FALLBACK_CATALOG.map((t) => ({ ...t, description: t.kind === "conduct" ? definitionFor(t.tag_id) || null : null }));
+  return out;
+}
+
+// definitionsForEntries(entries) -> { [tag_id]: definition } for the tags
+// that have one (an entry's own description wins, else the local copy).
+// Used to attach definitions to an already recorded conduct tag list.
+function definitionsForEntries(entries) {
+  const out = {};
+  const list = Array.isArray(entries) ? entries : [];
+  for (const raw of list) {
+    const t = raw && typeof raw === "object" ? raw : null;
+    if (!t) continue;
+    const id = String(t.tag_id == null ? "" : t.tag_id).trim();
+    if (!id) continue;
+    const api = normalizeDescription(t.description);
+    const def = api || definitionFor(id);
+    if (def) out[id] = def;
+  }
   return out;
 }
 
@@ -199,7 +285,7 @@ function parsePublicView(data) {
   const score = normalizeScore(rep.score);
   const conduct = (Array.isArray(tags.conduct) ? tags.conduct : [])
     .filter((t) => t && typeof t === "object")
-    .map((t) => ({ tag_id: String(t.tag_id || ""), label: String(t.label || t.tag_id || ""), count: Number(t.count) || 0 }))
+    .map((t) => ({ tag_id: String(t.tag_id || ""), label: String(t.label || t.tag_id || ""), count: Number(t.count) || 0, description: normalizeDescription(t.description) || null }))
     .filter((t) => t.tag_id);
   const playstyle = (Array.isArray(tags.playstyle) ? tags.playstyle : [])
     .filter((t) => t && typeof t === "object")
@@ -618,6 +704,10 @@ module.exports = {
   parsePublicView,
   parseEntry,
   FALLBACK_CATALOG,
+  CONDUCT_DEFINITIONS,
+  DEFINITION_MAX,
+  definitionFor,
+  definitionsForEntries,
   MAX_TAGS_PER_ENTRY,
   SCORE_MIN,
   SCORE_MAX,

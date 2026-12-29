@@ -73,7 +73,11 @@ any log; the renderer only ever sees a safe account status.
 Signed in with a NAVCOM-ID session, you can add a public reputation report
 for a confirmed contact: the overlay's "Add reputation report" action
 (interact mode) opens the report form. Reports carry a reputation value and
-conduct / playstyle tags. The public reputation view may be unavailable for
+conduct / playstyle tags. Every conduct tag shows its definition before you
+pick it (hover or keyboard focus a tag; reading a definition never selects
+it), and a note under the conduct tags states that the tags describe
+in-game conduct only and that real-world threats or abuse belong with RSI
+or the relevant platform. The public reputation view may be unavailable for
 some players; the app shows an explicit "Reputation not available yet"
 state and keeps the other filters working.
 
