@@ -6,6 +6,16 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+### Added
+
+- **Stance filter-list rules and editor picker (issue #71, Nameplate Stance
+  part 2).** Filter lists can match on the local nameplate Stance
+  (Hostile / Ally / Neutral): "is", "is not", "is one of", "has a value"
+  and "is unknown", plus the ordinary text operators. The rule editor shows
+  Stance in the field menu and offers the three states from a picker (a
+  select for "is"/"is not", checkboxes for "is one of") instead of free
+  text. Stance rules are local only: no sign-in and no SENTRY-API lookups.
+
 ## [0.1.8 (Development Release)] - 2026-12-28
 
 > **Development release warning.** This build may not be stable and may not
