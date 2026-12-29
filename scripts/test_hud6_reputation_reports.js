@@ -872,8 +872,39 @@ const ENTRY_BODY_NO_SCORE = {
     resolveLate3({ ok: true, state: "ok", entry: { entryId: "e-stale4", anonymous: false, tagIds: [] } });
     await late4;
     assert.strictEqual(sandbox.__state().reportExisting, null, "a late answer for an old target is discarded (fingerprint path intact)");
+
+    // 15. A switch to an API KEY account also refuses the previous
+    //     NAVCOM-loaded state before any API call (review round 3 named
+    //     this case explicitly). The API key is not a NAVCOM session, so
+    //     the sign-in gate refuses first - the key never touches the
+    //     reputation API, the loaded state is cleared and the window is
+    //     reset so the previous account's report cannot stay visible.
+    sent.length = 0;
+    method = "api-key";
+    cred = "shk_synthetic_fixture_key_0001";
+    handle = "";
+    sandbox.pendingReportTarget = { type: "citizen", id: "SynthPilotC", display: "SynthPilotC" };
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotC", token: cred, account: "navcom-id/synthpilota" };
+    withdrawCalls = [];
+    anonCalls = [];
+    const keyWithdraw = await sandbox.repManageEntry("withdraw", { entryId: "e-1" });
+    assert.strictEqual(keyWithdraw.ok, false, "an API-key account must not manage a NAVCOM-loaded report");
+    assert.strictEqual(withdrawCalls.length, 0, "the cross-method manage call never reaches the API client");
+    assert.strictEqual(anonCalls.length, 0, "the cross-method manage call never reaches the API client");
+    assert.strictEqual(sandbox.__state().reportExisting, null, "the cross-method loaded state is cleared");
+    assert.strictEqual(sent.filter((s) => s[0] === "hud:report-reset").length, 1, "the window is reset after the cross-method refusal");
+    submitCalls = [];
+    sandbox.reportExisting = { entryId: "e-1", type: "citizen", id: "SynthPilotC", token: cred, account: "navcom-id/synthpilota" };
+    const keySubmit = await sandbox.submitHandler(null, { tagIds: ["helpful"] });
+    assert.strictEqual(keySubmit.ok, false, "an API-key account must not submit a NAVCOM-loaded report state");
+    assert.strictEqual(submitCalls.length, 0, "the cross-method submit never reaches the API client");
+    assert.strictEqual(sandbox.__state().reportExisting, null, "the cross-method state is cleared");
+    method = "navcom-id";
+    cred = "session_token_shared_fixture_0003";
+    handle = "SynthPilotA";
+
     myEntryImpl = null;
-    console.log("main.js: issue #74 review fixes (stale lookups, loaded-id gate, reopen clears, reuse reset, account fingerprint): ok");
+    console.log("main.js: issue #74 review fixes (stale lookups, loaded-id gate, reopen clears, reuse reset, account fingerprint, api-key switch): ok");
   })().then(() => {}, (err) => { console.error(err); process.exit(1); });
 
   // Source gates for the review fixes.
