@@ -127,6 +127,42 @@ async function section3ProfileLoader() {
   assert.strictEqual(ready.id, "TestPlayer");
   assert.ok(ready.profile, "a ready answer carries the shaped profile");
 
+  // Issue #76: the loader passes the new conduct tags' definitions
+  // through to the profile (the view answer carries no description, so
+  // the local copies answer); the renderer draws them as plain text.
+  const tagLoader = mod.createProfileLoader({
+    citizen: { lookup: async (handle) => ({ state: "ready", record: { profile: { handle } } }) },
+    reputation: { publicView: async () => ({ view: {
+      score: 38,
+      conduct: [
+        { tag_id: "poor_teamwork", label: "Poor teamwork", count: 1 },
+        { tag_id: "unreliable", label: "Unreliable", count: 1 },
+        { tag_id: "bad_sport", label: "Bad sport", count: 1 },
+      ],
+      playstyle: [],
+    } }) },
+    credential: () => "",
+  });
+  const tagged = await tagLoader.load("citizen", "TestPlayer");
+  assert.strictEqual(tagged.state, "ready");
+  const defs = tagged.profile.reputation.conductDefs;
+  assert.deepStrictEqual(defs.map((d) => d.tag_id), ["poor_teamwork", "unreliable", "bad_sport"], "the three new tags carry their definitions through the loader");
+  for (const d of defs) {
+    assert.ok(typeof d.description === "string" && d.description.length > 0, `${d.tag_id} carries a definition`);
+  }
+  // A view answer carrying its own description wins over the local copy.
+  const viewLoader = mod.createProfileLoader({
+    citizen: { lookup: async (handle) => ({ state: "ready", record: { profile: { handle } } }) },
+    reputation: { publicView: async () => ({ view: {
+      score: 38,
+      conduct: [{ tag_id: "poor_teamwork", label: "Poor teamwork", count: 1, description: "View copy." }],
+      playstyle: [],
+    } }) },
+    credential: () => "",
+  });
+  const viewTagged = await viewLoader.load("citizen", "TestPlayer");
+  assert.strictEqual(viewTagged.profile.reputation.conductDefs[0].description, "View copy.", "the view answer's description wins");
+
   const nf = await loader.load("org", "abc");
   assert.strictEqual(nf.state, "not_found");
 

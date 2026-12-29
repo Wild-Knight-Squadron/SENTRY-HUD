@@ -89,10 +89,23 @@ const ENTRY_BODY = {
   }
   // Issue #73: the original 28 tags are the prefix, then no_mercy,
   // miner and hauler in contract order (asserted by the #73 test file).
+  // Issue #76: the mildest negative conduct tags are appended after
+  // them (contract order: poor_teamwork, unreliable, bad_sport); the
+  // catalog may grow, so only presence and relative order are pinned.
   assert.ok(catalogIds.length >= 28, "the frozen catalog keeps the original 28 tags");
   assert.ok(catalogIds.includes("no_mercy"), "No Mercy is in the frozen catalog");
   assert.ok(catalogIds.includes("miner"), "Miner is in the frozen catalog");
   assert.ok(catalogIds.includes("hauler"), "Hauler is in the frozen catalog");
+  for (const id of ["poor_teamwork", "unreliable", "bad_sport"]) {
+    assert.ok(catalogIds.includes(id), `${id} is in the frozen catalog`);
+    const t = mod.FALLBACK_CATALOG.find((x) => x.tag_id === id);
+    assert.strictEqual(t.kind, "conduct", `${id} is a conduct tag`);
+    assert.strictEqual(t.polarity, "negative", `${id} is negative`);
+    assert.ok(mod.definitionFor(id).length > 0, `${id} carries a local definition`);
+  }
+  assert.ok(catalogIds.indexOf("hauler") < catalogIds.indexOf("poor_teamwork"), "the #76 batch follows the #73 batch");
+  assert.ok(catalogIds.indexOf("poor_teamwork") < catalogIds.indexOf("unreliable"), "poor_teamwork precedes unreliable");
+  assert.ok(catalogIds.indexOf("unreliable") < catalogIds.indexOf("bad_sport"), "unreliable precedes bad_sport");
 
   // Score normalization: null for tags-only, integers 0..100 only.
   assert.strictEqual(mod.normalizeScore(null), null);
@@ -112,6 +125,11 @@ const ENTRY_BODY = {
   const many = [];
   for (let i = 0; i < 9; i += 1) many.push("pvp");
   assert.strictEqual(mod.normalizeTagIds(many, known).ok, false, "the 8-tag cap must hold");
+  // Issue #76: normalizeTagIds accepts the three new tags with the
+  // frozen-catalog default AND with a live-catalog id list that carries
+  // them (the #76 test file covers the live list in depth).
+  assert.deepStrictEqual(mod.normalizeTagIds(["poor_teamwork", "unreliable", "bad_sport"]), { ok: true, tagIds: ["poor_teamwork", "unreliable", "bad_sport"], error: "" });
+  assert.deepStrictEqual(mod.normalizeTagIds(["poor_teamwork", "unreliable", "bad_sport"], catalogIds), { ok: true, tagIds: ["poor_teamwork", "unreliable", "bad_sport"], error: "" });
 
   // classifyOutcome: 404 is "unavailable" (flag off), 429 is retry, the
   // rest map to their states.
@@ -179,6 +197,33 @@ const ENTRY_BODY = {
       // The credential is never cached or returned.
       assert.ok(!JSON.stringify(r).includes(TOKEN), "the result must never carry the credential");
       console.log("client: signed-in submit: ok");
+    });
+    _pending.push(res);
+  }
+
+  // Issue #76: a signed-in submit carrying the three mildest negative
+  // conduct tags posts the exact tag ids through the entry route (the
+  // catalog is the frozen fallback, which carries them + definitions).
+  {
+    const fetch = mockFetch([
+      { status: 500, body: {} },
+      { status: 200, body: { entry_id: "e-76b", visibility: "public", anonymous: false, score: null, tag_ids: ["poor_teamwork", "unreliable", "bad_sport"], updated_at: "2026-12-29T00:00:00+00:00" } },
+    ]);
+    const client = mod.createReputationReports({ fetch, base: API_BASE, sleep: () => Promise.resolve() });
+    const res = client.submit({
+      token: TOKEN,
+      targetType: "citizen",
+      targetId: "SynthPilotA",
+      score: null,
+      tagIds: ["poor_teamwork", "unreliable", "bad_sport"],
+      anonymous: false,
+    }).then((r) => {
+      assert.strictEqual(r.ok, true, "the three new tags submit on the fallback catalog");
+      const post = fetch.calls[fetch.calls.length - 1];
+      assert.strictEqual(post.init.method, "POST");
+      const body = JSON.parse(post.init.body);
+      assert.deepStrictEqual(body.tag_ids, ["poor_teamwork", "unreliable", "bad_sport"], "the exact tag ids are submitted");
+      console.log("client: signed-in submit with the new tags: ok");
     });
     _pending.push(res);
   }

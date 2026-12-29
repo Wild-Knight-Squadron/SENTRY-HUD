@@ -8,6 +8,17 @@ the version numbers follow the SENTRY Overlay release line.
 
 ### Added
 
+- **Three milder negative conduct tags (issue #76).** The reputation report
+  form and profile viewer gained three milder negative conduct tags —
+  **Poor teamwork**, **Unreliable** and **Bad sport** — for reporting minor
+  in-game conduct problems. Each shows its plain-text definition before you
+  pick it (the live catalog's description always wins; when it is missing or
+  unusable the client falls back to its locally stored copy), and they
+  submit by their exact tag ids. The tags are community reports, not
+  statements of fact, and remain in-game-conduct-only. A live catalog that
+  does not offer the tags is never augmented, so reports stay consistent
+  with the server's catalog.
+
 - **Conduct tag definitions and three new tags (issue #73).** The reputation
   report window shows what every conduct tag means before you pick it (hover
   or keyboard focus; reading a definition never selects the tag), and a note
