@@ -209,7 +209,10 @@
       const p = fieldEntry(rule.f);
       if (p && p.ops.length) {
         rule.op = p.ops[0].op;
-        rule.value = p.kind === "num" ? "50" : p.kind === "bool" ? "true" : "";
+        // SENTRY-HUD-Source#71: a field with a fixed choice list (Stance)
+        // defaults to its first choice instead of empty text.
+        rule.value = p.kind === "num" ? "50" : p.kind === "bool" ? "true"
+          : Array.isArray(p.choices) && p.choices.length ? String(p.choices[0].value) : "";
       }
       onChange();
       render();
@@ -227,7 +230,25 @@
       opSel.appendChild(opt);
     }
     opSel.value = rule.op;
-    opSel.addEventListener("change", () => { rule.op = opSel.value; onChange(); });
+    opSel.addEventListener("change", () => {
+      rule.op = opSel.value;
+      // SENTRY-HUD-Source#71: switching a Stance rule between the single
+      // and multi value forms keeps one valid choice instead of a comma
+      // list the single select cannot show (and vice versa keeps every
+      // picked term).
+      const choices = p && Array.isArray(p.choices) ? p.choices.filter((c) => c && c.value) : [];
+      if (choices.length) {
+        const allowed = choices.map((c) => String(c.value).toLowerCase());
+        const terms = String(rule.value == null ? "" : rule.value)
+          .split(",").map((t) => t.trim().toLowerCase()).filter((t) => allowed.includes(t));
+        if (rule.op === "one") {
+          rule.value = terms.length ? terms.join(", ") : String(choices[0].value);
+        } else {
+          rule.value = terms.length ? terms[0] : String(choices[0].value);
+        }
+      }
+      onChange();
+    });
     wrap.appendChild(opSel);
 
     const needsValue = !["known", "unknown"].includes(rule.op);
@@ -235,7 +256,54 @@
       // v0.1.6 (issue #28 part 2): the value control follows the field
       // type - bool fields get a Yes/No select, every other type a text
       // input (num values stay plain text inputs the rule validates).
-      if (p && p.kind === "bool") {
+      // SENTRY-HUD-Source#71 (Nameplate Stance part 2): a field with a
+      // fixed choice list (Stance) gets a picker instead - a select for
+      // "is"/"is not", one checkbox per choice for "is one of" (stored
+      // in the same comma-separated value string).
+      const choices = p && Array.isArray(p.choices) ? p.choices.filter((c) => c && c.value) : [];
+      if (choices.length && rule.op === "one") {
+        const box = document.createElement("div");
+        box.className = "cl-stance-choices";
+        const picked = String(rule.value == null ? "" : rule.value)
+          .split(",").map((t) => t.trim().toLowerCase());
+        for (const c of choices) {
+          const lab = document.createElement("label");
+          lab.className = "cl-stance-choice";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = picked.includes(String(c.value).toLowerCase());
+          cb.addEventListener("change", () => {
+            const cur = String(rule.value == null ? "" : rule.value)
+              .split(",").map((t) => t.trim()).filter((t) => t);
+            const v = String(c.value);
+            const i = cur.findIndex((t) => t.toLowerCase() === v.toLowerCase());
+            if (cb.checked && i === -1) cur.push(v);
+            if (!cb.checked && i !== -1) cur.splice(i, 1);
+            rule.value = cur.join(", ");
+            onChange();
+          });
+          lab.appendChild(cb);
+          const txt = document.createElement("span");
+          txt.textContent = " " + String(c.label == null ? c.value : c.label);
+          lab.appendChild(txt);
+          box.appendChild(lab);
+        }
+        wrap.appendChild(box);
+      } else if (choices.length && ["eq", "neq"].includes(rule.op)) {
+        const val = document.createElement("select");
+        val.className = "cl-value";
+        for (const c of choices) {
+          const opt = document.createElement("option");
+          opt.value = String(c.value);
+          opt.textContent = String(c.label == null ? c.value : c.label);
+          val.appendChild(opt);
+        }
+        const cur = String(rule.value == null ? "" : rule.value).trim().toLowerCase();
+        val.value = choices.some((c) => String(c.value).toLowerCase() === cur) ? cur : String(choices[0].value);
+        rule.value = val.value;
+        val.addEventListener("change", () => { rule.value = val.value; onChange(); });
+        wrap.appendChild(val);
+      } else if (p && p.kind === "bool") {
         const val = document.createElement("select");
         val.className = "cl-value";
         for (const [v, label] of [["true", "Yes"], ["false", "No"]]) {
@@ -503,6 +571,29 @@
       li.appendChild(box);
       const lab = document.createElement("span");
       lab.textContent = f.label;
+      li.appendChild(lab);
+      fieldList.appendChild(li);
+    }
+    // Issue #69: the local sighting times join the compact-row pickers.
+    // They are local HUD data (the observed-player book), never fetched;
+    // a row that was never observed shows nothing on the compact row.
+    for (const extra of [{ f: "player.firstSeen", label: "First seen" }, { f: "player.lastSeen", label: "Last seen" }]) {
+      if (catalog.props.some((p) => p && p.f === extra.f)) continue;
+      const li = document.createElement("li");
+      li.className = "cl-field-item";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = Array.isArray(list.fields) && list.fields.indexOf(extra.f) !== -1;
+      box.addEventListener("change", () => {
+        const next = Array.isArray(list.fields) ? list.fields.slice() : [];
+        const i = next.indexOf(extra.f);
+        if (box.checked && i === -1) next.push(extra.f);
+        if (!box.checked && i !== -1) next.splice(i, 1);
+        list.fields = next;
+      });
+      li.appendChild(box);
+      const lab = document.createElement("span");
+      lab.textContent = extra.label;
       li.appendChild(lab);
       fieldList.appendChild(li);
     }

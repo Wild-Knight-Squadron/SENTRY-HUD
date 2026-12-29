@@ -398,6 +398,11 @@ class PlateState {
     this.lastReadMs = 0;
     this.name = null;
     this.recent = [];
+    // SENTRY-HUD-Source#70: the last readable classified plate colour
+    // ("white" | "green" | "red"), so held/jitter/consensus paths keep the
+    // last known colour instead of forcing null. Unreadable samples (null)
+    // never wipe it.
+    this.colour = null;
     // HUD fix (issue #17): proximity matching. The lowercased handle and the
     // normalised position of the plate's LAST read, so a repeat read of the
     // same nameplate at a slightly different position reuses this plate.
@@ -490,12 +495,17 @@ class ReadPolicy {
   }
 }
 
-/* Map confirmed plate output to { name, distance, colour, box, confidence } */
+/* Map confirmed plate output to { name, distance, colour, box, confidence }.
+ * SENTRY-HUD-Source#70: when the caller passes no colour (the supervisor's
+ * fast-confirm path), fall back to the tag's pre-classified colourName and
+ * then the plate's last readable colour, instead of forcing null. */
 function plateOutput(plate, tag, colour) {
+  const fallback = (tag && typeof tag.colourName === "string" && tag.colourName)
+    || (plate && typeof plate.colour === "string" ? plate.colour : null);
   return {
     name: plate.name,
     distance: tag && tag.distance != null ? tag.distance : null,
-    colour: colour || null,
+    colour: colour || fallback || null,
     box: tag ? { x: tag.x, y: tag.y, w: tag.w, h: tag.h } : null,
     confidence: plate.status === PlateStatus.Confirmed ? "confirmed" : "unsure",
   };
@@ -569,7 +579,14 @@ function confirmFromTags(tags, states, policy, frameMs) {
       color: tag.colour || "white",
     };
     const result = policy.apply(plate, observation, plate.readsTotal);
-    const colour = tag.colour ? classifyColor(tag.colour.hue, tag.colour.saturation) : null;
+    // SENTRY-HUD-Source#70: a pre-classified colourName (the supervisor
+    // sampled the plate from the frame with the IRIS RowColour thresholds)
+    // wins over re-classifying tag.colour {hue, saturation} with the
+    // PlateColors defaults. Remember it on the plate so later reads and the
+    // consensus path keep it; a null sample never wipes it.
+    const colour = (typeof tag.colourName === "string" && tag.colourName)
+      || (tag.colour ? classifyColor(tag.colour.hue, tag.colour.saturation) : null);
+    if (colour) plate.colour = colour;
     out.push({ tag, event: result.event, output: plateOutput(plate, tag, colour) });
   }
   return out;
@@ -623,7 +640,9 @@ function confirmNearMatchConsensus(states, policy) {
         output: {
           name: agreed,
           distance: null,
-          colour: null,
+          // SENTRY-HUD-Source#70: keep the plate's last readable sampled
+          // colour instead of forcing null.
+          colour: (typeof anchor.colour === "string" && anchor.colour) || null,
           box: { x: anchor.x, y: anchor.y, w: 0.08, h: 0.02 },
           confidence: "confirmed",
         },

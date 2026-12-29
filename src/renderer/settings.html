@@ -160,6 +160,17 @@ Rep %player.repScore% - %player.conductTags%"
             aria-label="Custom name-tag template"></textarea>
         </div>
         <p id="cw-template-hint" class="info-note">One line break per tag line. Use %fieldname% for a field value (for example %mainOrg.name%, %player.repScore%, %tags%). Unknown %tokens% stay as typed, and %% is one % sign. Private intel fields only have values when signed in.</p>
+        <!-- SENTRY-HUD-Source#68: the field-name lookup for the template.
+             Built dynamically from the shared field catalog in
+             contacts-widget-picker.js (never a hard-coded key list). -->
+        <details id="cw-template-ref" class="cw-template-ref">
+          <summary>Available field names</summary>
+          <div class="cw-template-ref-controls">
+            <input type="search" id="cw-template-ref-search" class="cw-template-ref-search"
+              placeholder="Filter by token or name..." aria-label="Filter field names">
+          </div>
+          <ul id="cw-template-ref-list" class="cw-template-ref-list" aria-label="Available template field names"></ul>
+        </details>
         <pre id="cw-template-preview" class="cw-template-preview" aria-label="Template preview"></pre>
         <div id="cw-template-error" class="cw-error" hidden></div>
         <h3>Shown on the tag</h3>
