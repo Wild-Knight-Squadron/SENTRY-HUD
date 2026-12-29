@@ -1149,8 +1149,11 @@ function mergedRowsForList(list, nowMs) {
     }
   }
   // v0.1.6 (issue #27/#28): every row carries its hydrated catalog map.
+  // SENTRY-HUD-Source#70: observed rows also merge their local nameplate
+  // Stance into that map (the map itself is not mutated; stance survives a
+  // later hydration pass because it is re-merged from the row every time).
   return Array.from(byId.values()).map((r) => {
-    const f = fieldsForRow(r);
+    const f = withStanceField(r, fieldsForRow(r));
     return f ? { ...r, fields: f } : r;
   });
 }
@@ -1169,6 +1172,17 @@ function fieldsForRow(row) {
   if (row && row.fields && typeof row.fields === "object") return row.fields;
   const hit = hydratedFieldsByHandle.get(handleKeyOf(row));
   return hit && typeof hit === "object" ? hit : null;
+}
+
+// SENTRY-HUD-Source#70: copy a row's local nameplate Stance onto the fields
+// map handed to the list/column code. Stance is stored on the ROW (observed
+// book, supervisor tag), never only inside the hydrated fields map: a later
+// hydration pass replaces that map and hydrateFields resets every catalog
+// key to null. Merging here, after hydration, keeps Stance visible.
+function withStanceField(row, fields) {
+  if (!row || typeof row !== "object" || !fields || typeof fields !== "object") return fields;
+  if (typeof row.stance !== "string" || !row.stance) return fields;
+  return { ...fields, "player.stance": row.stance };
 }
 
 function contactListsPayload() {
@@ -1224,8 +1238,10 @@ function contactListsPayload() {
       // Hydrated catalog values (issue #25) ride along for table columns.
       // Issue #44: columns selected draw them in both modes; #45: an
       // expanded list also hydrates the rows for the table view.
+      // SENTRY-HUD-Source#70: the local nameplate Stance merges in after
+      // hydration so the Stance column always shows a held Stance.
       const rf = (wantsTable || expanded) ? fieldsForRow(r) : null;
-      if (rf) row.fields = { ...rf };
+      if (rf) row.fields = withStanceField(r, rf);
       return row;
     };
     const rows = orderedRows.slice(0, rowCap).map(shapeRow);
@@ -1352,6 +1368,11 @@ async function enrichTagsForOverlay(tags) {
     const bh = Number(t.h);
     if (Number.isFinite(bw) && bw > 0 && bw <= 1) out.w = bw;
     if (Number.isFinite(bh) && bh > 0 && bh <= 1) out.h = bh;
+    // SENTRY-HUD-Source#70: the local nameplate Stance rides the tag through
+    // enrichment so the supervisor's sampled stance reaches the observed
+    // book and the overlay payload (enrichment copies tags; nothing strips
+    // it). Local screen data only; never sent anywhere.
+    if (typeof t.stance === "string" && t.stance) out.stance = t.stance;
     return out;
   });
   if (!widgetSettings.enabled) return base;

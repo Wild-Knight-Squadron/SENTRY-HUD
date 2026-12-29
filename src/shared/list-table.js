@@ -107,6 +107,15 @@
 
   function formatOne(key, value) {
     if (value == null) return "";
+    // SENTRY-HUD-Source#70: local nameplate Stance cell text shows the
+    // display names (Hostile / Ally / Neutral); unknown -> "".
+    if (key === "player.stance" && typeof value === "string") {
+      const low = value.trim().toLowerCase();
+      if (low === "hostile") return "Hostile";
+      if (low === "ally") return "Ally";
+      if (low === "neutral") return "Neutral";
+      return "";
+    }
     const e = catalog ? catalog.entryForKey(key) : null;
     const type = e ? e.type : "text";
     if (type === "image") return "";

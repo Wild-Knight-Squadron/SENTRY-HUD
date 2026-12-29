@@ -335,6 +335,14 @@ const ORG_REP_ONLY_KEYS = new Set([
   "affiliateOrgs.playstyleTags",
 ]);
 
+// SENTRY-HUD-Source#70: local-only catalog keys (HUD nameplate data, not a
+// SENTRY-API field). Selecting them must NEVER cause a fetch: no citizen,
+// reputation, org or intel request. The value is merged onto rows at payload
+// time, after hydration (hydrateFields resets every catalog key to null).
+const LOCAL_ONLY_KEYS = new Set([
+  "player.stance",
+]);
+
 function keysNeeded(selections) {
   const keys = [];
   for (const id of Array.isArray(selections) ? selections : []) {
@@ -351,6 +359,7 @@ function keysNeeded(selections) {
     avatars: false,      // avatar image fetches (main-process data: URIs)
   };
   for (const k of keys) {
+    if (LOCAL_ONLY_KEYS.has(k)) continue; // local HUD data: never a fetch reason
     const entry = catalog.entryForKey(k);
     if (!entry) continue;
     if (entry.type === "image") out.avatars = true;
@@ -391,6 +400,7 @@ function keysNeeded(selections) {
 
 module.exports = {
   AFFILIATE_CAP,
+  LOCAL_ONLY_KEYS,
   hydrateFields,
   keysNeeded,
   visibleMemberships,

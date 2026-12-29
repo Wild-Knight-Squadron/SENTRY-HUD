@@ -50,6 +50,11 @@
     { key: "player.lastFetched", label: "Last updated", group: "player", type: "date", source: "metadata.last_fetched", auth: false },
     { key: "player.archived", label: "Archived", group: "player", type: "bool", source: "metadata.is_archived", auth: false },
     { key: "player.renamedFrom", label: "Previous handles", group: "player", type: "set", source: "renamed_from[].handle", auth: false },
+    // SENTRY-HUD-Source#70: LOCAL HUD nameplate data (IRIS nameplate colour
+    // -> hostile/ally/neutral), NOT a SENTRY-API field. keysNeeded() never
+    // fetches for it; the value is merged onto rows at payload time, after
+    // hydration, because hydrateFields resets every catalog key to null.
+    { key: "player.stance", label: "Stance", group: "player", type: "text", source: "local: IRIS nameplate colour", auth: false },
 
     // Player public reputation (GET /api/v1/public/reputation/citizens/{handle})
     { key: "player.repScore", label: "Public rep score", group: "reputation", type: "num", source: "reputation.score", auth: false },

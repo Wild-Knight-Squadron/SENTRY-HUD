@@ -71,6 +71,9 @@ function createObservedPlayersBook(opts) {
         prev.lastSeenAt = now;
         prev.seenCount += 1;
         if (typeof tag.state === "string" && tag.state) prev.lookupState = tag.state;
+        // SENTRY-HUD-Source#70: the tag's readable Stance updates the row;
+        // a tag without one keeps the previous value (never wiped).
+        if (typeof tag.stance === "string" && tag.stance) prev.stance = tag.stance;
         changed = true;
       } else {
         entries.set(key, {
@@ -82,6 +85,10 @@ function createObservedPlayersBook(opts) {
           conduct: [],
           playstyle: [],
           fields: null,
+          // SENTRY-HUD-Source#70: local nameplate Stance ("hostile" |
+          // "ally" | "neutral" | null). Session-local screen data; never
+          // uploaded, never sent to SENTRY-API.
+          stance: typeof tag.stance === "string" && tag.stance ? tag.stance : null,
           lookupState: typeof tag.state === "string" && tag.state ? tag.state : "looking",
           firstSeenAt: now,
           lastSeenAt: now,
@@ -139,6 +146,10 @@ function createObservedPlayersBook(opts) {
         conduct: r.conduct.slice(),
         playstyle: r.playstyle.slice(),
         fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
+        // SENTRY-HUD-Source#70: local nameplate Stance rides with the row
+        // (not inside the hydrated fields map - updateEnrichment replaces
+        // that map, and hydrateFields resets every catalog key to null).
+        stance: typeof r.stance === "string" && r.stance ? r.stance : null,
         lookupState: r.lookupState,
         firstSeenAt: r.firstSeenAt,
         lastSeenAt: r.lastSeenAt,
@@ -155,6 +166,9 @@ function createObservedPlayersBook(opts) {
       conduct: Array.isArray(r.conduct) ? r.conduct.slice() : [],
       playstyle: Array.isArray(r.playstyle) ? r.playstyle.slice() : [],
       fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
+      // SENTRY-HUD-Source#70: local nameplate Stance on the shaped row too
+      // (Observed Players payload rows).
+      stance: typeof r.stance === "string" && r.stance ? r.stance : null,
       lookupState: r.lookupState || "ready",
       firstSeenAt: r.firstSeenAt || 0,
       lastSeenAt: r.lastSeenAt || 0,

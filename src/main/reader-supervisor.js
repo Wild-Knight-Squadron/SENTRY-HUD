@@ -22,6 +22,7 @@
 
 const crypto = require("crypto");
 const nameRules = require("../renderer/iris-reader/name-rules.js");
+const plateColor = require("../renderer/iris-reader/plate-color.js");
 const isContactCode = typeof nameRules.isContactCode === "function" ? nameRules.isContactCode : () => false;
 
 // Fingerprint one raw RGB24 frame (the capture path hands us exactly these
@@ -215,6 +216,11 @@ function createReaderSupervisor(deps) {
       const out = { id: entry.id, display: entry.display, x: entry.x, y: entry.y };
       if (Number.isFinite(entry.w) && entry.w > 0) out.w = entry.w;
       if (Number.isFinite(entry.h) && entry.h > 0) out.h = entry.h;
+      // SENTRY-HUD-Source#70: additive last-known plate colour + Stance
+      // ("hostile" | "ally" | "neutral" | null). { id, display, x, y }
+      // stays the contract; the keys are absent until a readable sample.
+      if (entry.colour) out.colour = entry.colour;
+      if (entry.stance) out.stance = entry.stance;
       return out;
     });
   }
@@ -366,14 +372,32 @@ function createReaderSupervisor(deps) {
       candidateCount = items.length;
       const ocrTags = items
         .filter((it) => it && typeof it === "object")
-        .map((it) => ({
-          handle: String(it.name == null ? "" : it.name).trim(),
-          x: Number(it.x) / Math.max(1, frameW),
-          y: Number(it.y) / Math.max(1, frameH),
-          w: Number(it.w) / Math.max(1, frameW),
-          h: Number(it.h) / Math.max(1, frameH),
-          frameMs: nowMs,
-        }))
+        .map((it) => {
+          const tag = {
+            handle: String(it.name == null ? "" : it.name).trim(),
+            x: Number(it.x) / Math.max(1, frameW),
+            y: Number(it.y) / Math.max(1, frameH),
+            w: Number(it.w) / Math.max(1, frameW),
+            h: Number(it.h) / Math.max(1, frameH),
+            frameMs: nowMs,
+          };
+          // SENTRY-HUD-Source#70: sample the nameplate text colour from the
+          // RGB24 frame (IRIS RowColour thresholds) and attach the classified
+          // colour as colourName (a plain string; confirmFromTags reads a
+          // {hue, saturation} object from tag.colour, so the string must NOT
+          // go there). The plate box height in pixels is the lineHeight.
+          const bx = Number(it.x);
+          const by = Number(it.y);
+          const bwPx = Number(it.w);
+          const bhPx = Number(it.h);
+          if (Number.isFinite(bx) && Number.isFinite(by) && Number.isFinite(bwPx) && Number.isFinite(bhPx)
+            && bwPx > 0 && bhPx > 0 && frameBytes instanceof Uint8Array) {
+            const sampled = plateColor.samplePlateColour(
+              frameBytes, frameW, frameH, { x: bx, y: by, w: bwPx, h: bhPx }, bhPx);
+            if (sampled) tag.colourName = sampled;
+          }
+          return tag;
+        })
         .filter((t) => t.handle && !isContactCode(t.handle) && Number.isFinite(t.x) && Number.isFinite(t.y));
       readNamesCount = ocrTags.length;
       const results = confirm.confirmFromTags(ocrTags, states, policy, nowMs);
@@ -424,6 +448,16 @@ function createReaderSupervisor(deps) {
         const entry = { id, display: String(r.output.name), x, y, lastSeenMs: nowMs };
         if (Number.isFinite(bw) && bw > 0 && bw <= 1) entry.w = bw;
         if (Number.isFinite(bh) && bh > 0 && bh <= 1) entry.h = bh;
+        // SENTRY-HUD-Source#70: carry the sampled colour + Stance. A fresh
+        // readable sample updates both; an unreadable sample (null) keeps
+        // the held plate's last known values.
+        const colour = r.output && typeof r.output.colour === "string" ? r.output.colour : null;
+        if (colour) {
+          entry.colour = colour;
+          entry.stance = plateColor.stanceForColour(colour);
+        } else if (entry.colour) {
+          entry.stance = plateColor.stanceForColour(entry.colour);
+        }
         confirmedRead += 1;
         heldPlates.set(id, entry);
       }
@@ -447,6 +481,12 @@ function createReaderSupervisor(deps) {
             const nh = Number(ocr.h);
             if (Number.isFinite(nw) && nw > 0 && nw <= 1) entry.w = nw;
             if (Number.isFinite(nh) && nh > 0 && nh <= 1) entry.h = nh;
+            // SENTRY-HUD-Source#70: the jitter-matched plate keeps its last
+            // known colour/stance unless the fresh read sampled a colour.
+            if (ocr.colourName) {
+              entry.colour = ocr.colourName;
+              entry.stance = plateColor.stanceForColour(ocr.colourName);
+            }
             entry.lastSeenMs = nowMs;
             seenIds.add(entry.id);
             break;

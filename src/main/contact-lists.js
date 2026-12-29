@@ -346,6 +346,10 @@ const LEGACY_FALLBACK = {
   "player.repScore": "rep",
   "player.conductTags": "conduct",
   "player.playstyleTags": "playstyle",
+  // SENTRY-HUD-Source#70: local nameplate Stance reads from the row's own
+  // stance property when no hydrated map covers the key (grouping, filter
+  // values and rule tests all read through readKey).
+  "player.stance": "stance",
 };
 
 function fieldsMap(row) {
