@@ -1141,6 +1141,9 @@ function mergedRowsForList(list, nowMs) {
         // SENTRY-HUD-Source#71: carry the observed row's local nameplate
         // Stance so Stance filter rules and the Stance column read it from
         // the merged row (the fields map may be null or reset by hydration).
+        // SENTRY-HUD-Source#70: the local nameplate Stance rides the row
+        // into the pool so withStanceField() can merge it onto the fields
+        // map after hydration (the row property is the source of truth).
         stance: typeof r.stance === "string" && r.stance ? r.stance : null,
       });
     } else {
@@ -1151,6 +1154,8 @@ function mergedRowsForList(list, nowMs) {
         existing.fields = { ...r.fields };
       }
       // SENTRY-HUD-Source#71: the observed row's Stance rides along too.
+      // SENTRY-HUD-Source#70: likewise adopt the observed row's local
+      // Stance when the saved contact does not carry one.
       if (existing && typeof existing.stance !== "string" && typeof r.stance === "string" && r.stance) {
         existing.stance = r.stance;
       }
