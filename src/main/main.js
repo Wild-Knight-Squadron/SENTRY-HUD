@@ -2468,7 +2468,19 @@ async function readerCaptureRound() {
 
 function scheduleNextReaderRound() {
   if (!readerEnabled || readerTimer) return;
-  const delay = Math.max(READER_POLL_MS, Number(readerDelayMs) || READER_POLL_MS);
+  // SENTRY-HUD-Source#66: keep the reader loop on a FIXED short cadence
+  // (READER_POLL_MS) even while the supervisor's unchanged-frame backoff has
+  // grown (up to 10 s). Backing the loop off with the supervisor's delayMs
+  // meant a nameplate that appeared DURING that sleep was not looked at until
+  // the sleep ended (the 5-10 s first-detection gap). Each round already does
+  // the cheap change check (grab the frame + frameFingerprint); the expensive
+  // IRIS read stays gated by needRead (picture changed, or a plate is still
+  // unconfirmed, or a detected-but-unread candidate is retrying). So the
+  // supervisor's backoff delayMs is still computed and reported (stats +
+  // reader:state), but it no longer stretches the loop cadence. The capture
+  // keeps reusing the kept-alive stream, so no new portal/screen-share prompt
+  // on Wayland.
+  const delay = READER_POLL_MS;
   const schedule = typeof setTimeout === "function" ? setTimeout : setInterval;
   readerTimer = schedule(() => {
     if (typeof setTimeout !== "function" && readerTimer) { clearInterval(readerTimer); }
