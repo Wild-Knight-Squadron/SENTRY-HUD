@@ -77,13 +77,22 @@ const ENTRY_BODY = {
   const mod = require(path.join(root, "src", "main", "reputation-reports.js"));
 
   // The frozen fallback catalog mirrors the contract's single source of
-  // truth: 28 tags, playstyle never carries a polarity, conduct does.
-  assert.strictEqual(mod.FALLBACK_CATALOG.length, 28, "the frozen catalog must mirror the contract's 28 tags");
+  // truth: every tag has an id and a label, playstyle never carries a
+  // polarity, conduct does. (Issue #73: the catalog may grow - never pin
+  // the total count; assert the required entries and relative order.)
+  const catalogIds = mod.FALLBACK_CATALOG.map((t) => t.tag_id);
+  assert.strictEqual(new Set(catalogIds).size, catalogIds.length, "catalog ids must be unique");
   for (const t of mod.FALLBACK_CATALOG) {
     assert.ok(t.tag_id && t.label, "every catalog tag needs an id and a label");
     if (t.kind === "playstyle") assert.strictEqual(t.polarity, null, "playstyle tags never carry a polarity");
     if (t.kind === "conduct") assert.ok(t.polarity === "positive" || t.polarity === "negative", "conduct tags carry a polarity");
   }
+  // Issue #73: the original 28 tags are the prefix, then no_mercy,
+  // miner and hauler in contract order (asserted by the #73 test file).
+  assert.ok(catalogIds.length >= 28, "the frozen catalog keeps the original 28 tags");
+  assert.ok(catalogIds.includes("no_mercy"), "No Mercy is in the frozen catalog");
+  assert.ok(catalogIds.includes("miner"), "Miner is in the frozen catalog");
+  assert.ok(catalogIds.includes("hauler"), "Hauler is in the frozen catalog");
 
   // Score normalization: null for tags-only, integers 0..100 only.
   assert.strictEqual(mod.normalizeScore(null), null);
@@ -114,9 +123,10 @@ const ENTRY_BODY = {
   assert.strictEqual(mod.classifyOutcome(500, {}, {}).kind, "retry");
 
   // Catalog parsing: junk or empty falls back to the frozen catalog.
-  assert.deepStrictEqual(mod.parseCatalog({ tags: [] }).length, 28);
+  // (Issue #73: the frozen catalog may grow; the fallback mirrors it.)
+  assert.deepStrictEqual(mod.parseCatalog({ tags: [] }).length, mod.FALLBACK_CATALOG.length);
   assert.strictEqual(mod.parseCatalog(CATALOG_BODY).length, 4);
-  assert.strictEqual(mod.parseCatalog(null).length, 28);
+  assert.strictEqual(mod.parseCatalog(null).length, mod.FALLBACK_CATALOG.length);
 
   // Public view parsing.
   const view = mod.parsePublicView({
@@ -378,6 +388,7 @@ const ENTRY_BODY = {
     document: {
       getElementById: (id) => els[id] || null,
       createElement: (tag) => el("created-" + tag),
+      createTextNode: (text) => ({ nodeType: 3, textContent: String(text == null ? "" : text) }),
     },
     Promise,
     console,

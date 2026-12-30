@@ -21,6 +21,7 @@
 "use strict";
 
 const profileViewer = require("../shared/profile-viewer.js");
+const reputationReports = require("./reputation-reports.js");
 
 const ORG_DETAIL_CAP = 12; // org details fetched per citizen profile (paced + cached)
 const STUB_RECHECK_MS = 4000;
@@ -48,6 +49,38 @@ function createProfileLoader(deps) {
     if (res.view && typeof res.view === "object") return res.view;
     if (res.state === "ready" || res.score !== undefined) return res.state && res.state !== "ready" ? null : res;
     return null;
+  }
+
+  // Issue #73 review: conduct definitions for a profile come from the API
+  // tag catalog (looked up by tag_id through the cached catalog client);
+  // the locally stored approved definitions are used only when the catalog
+  // carries no usable description (missing, null, empty or not a string).
+  // Never a network fetch of its own: the catalog client is cached and
+  // paced, and a failure answers the local fallback (or no definition).
+  async function conductDefsFor(conduct) {
+    const list = Array.isArray(conduct) ? conduct : [];
+    if (!list.length) return {};
+    let catalogTags = [];
+    if (d.reputation && typeof d.reputation.catalog === "function") {
+      const res = await safe(() => d.reputation.catalog());
+      if (res && Array.isArray(res.tags)) catalogTags = res.tags;
+    }
+    const byId = new Map();
+    for (const t of catalogTags) {
+      if (t && typeof t === "object") byId.set(String(t.tag_id == null ? "" : t.tag_id).trim(), t);
+    }
+    const out = {};
+    for (const raw of list) {
+      const t = raw && typeof raw === "object" ? raw : null;
+      if (!t) continue;
+      const id = String(t.tag_id == null ? "" : t.tag_id).trim();
+      if (!id) continue;
+      const entry = byId.get(id);
+      const api = entry != null && typeof entry.description === "string" ? entry.description.trim() : "";
+      const def = api || (typeof reputationReports.definitionFor === "function" ? reputationReports.definitionFor(id) : "");
+      if (def) out[id] = def;
+    }
+    return out;
   }
 
   async function intelFor(type, id, cred) {
@@ -117,6 +150,10 @@ function createProfileLoader(deps) {
       handle: confirmed,
       record,
       repView: playerRep,
+      // Issue #73: conduct definitions for the viewer (the API catalog's
+      // description wins; the local approved copy is the fallback); plain
+      // text only.
+      conductDefs: playerRep ? await conductDefsFor(playerRep.conduct) : {},
       orgDetails,
       orgRepViews,
       intel,
@@ -140,7 +177,15 @@ function createProfileLoader(deps) {
       intelFor("organization", sid, cred),
       avatarFor(record.profile && record.profile.avatar_url),
     ]);
-    const profile = profileViewer.shapeOrgProfile({ sid, record, repView: rep, intel, signedIn, avatar });
+    const profile = profileViewer.shapeOrgProfile({
+      sid,
+      record,
+      repView: rep,
+      conductDefs: rep ? await conductDefsFor(rep.conduct) : {},
+      intel,
+      signedIn,
+      avatar,
+    });
     return { state: "ready", kind: "org", id: profile.id || sid, profile };
   }
 

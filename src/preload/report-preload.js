@@ -6,7 +6,11 @@
  * The report window receives these channels only:
  * - hud:report-catalog -> { tags, available, reason }: the tag catalog
  *   (from the contract's catalog route or the frozen fallback) plus the
- *   feature-availability state (flag off -> report actions disabled),
+ *   feature-availability state (flag off -> report actions disabled).
+ *   Each tag carries tag_id, kind, label, polarity and a validated
+ *   plain-text description for conduct tags (null for playstyle tags and
+ *   unknown ids); the description never carries markup and the renderer
+ *   renders it as a text node.
  * - hud:report-account -> { method, signedIn, handle }: the renderer-safe
  *   account state (never a token or key),
  * - hud:report-result -> { ok, state, message }: the outcome of one submit

@@ -168,6 +168,18 @@
     const score = rep.score === null || rep.score === undefined ? "not available" : String(rep.score);
     paragraph(score + (rep.label ? " · " + String(rep.label).slice(0, 80) : ""), "pv-meta");
     tagRow(rep.conduct, false);
+    // Issue #73: plain-text definitions for the recorded conduct tags
+    // (the entry/view description won, else the local copy). Text nodes
+    // only; tags without a definition simply do not appear.
+    if (Array.isArray(rep.conductDefs)) {
+      for (const d of rep.conductDefs) {
+        if (!d || typeof d !== "object") continue;
+        const desc = String(d.description == null ? "" : d.description).trim();
+        if (!desc) continue;
+        const label = String(d.label == null ? d.tag_id == null ? "" : d.tag_id : d.label).slice(0, 160);
+        paragraph((label ? label + ": " : "") + desc.slice(0, 500), "pv-muted");
+      }
+    }
     tagRow(rep.playstyle, false);
   }
 

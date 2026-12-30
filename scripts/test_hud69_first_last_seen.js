@@ -341,6 +341,15 @@ const T0 = Date.UTC(2026, 11, 29, 12, 0, 0);
     selected: "",
   });
 
+  // Use the fixture's time so this check does not age out with the real clock.
+  const fixtureNow = T0 + 120000;
+  class FixtureDate extends Date {
+    constructor(...args) {
+      if (args.length) super(...args);
+      else super(fixtureNow);
+    }
+    static now() { return fixtureNow; }
+  }
   const sandbox = {
     settingsStore: { loadContacts: () => [] },
     listsBook,
@@ -352,7 +361,7 @@ const T0 = Date.UTC(2026, 11, 29, 12, 0, 0);
     hydratedFieldsByHandle: new Map([["synthpilota", { "player.title": "Commander" }]]),
     authAccountPayload: () => ({ signedIn: true }),
     contactLists: cl,
-    Date,
+    Date: FixtureDate,
     console,
   };
   vm.createContext(sandbox);
@@ -423,12 +432,90 @@ const T0 = Date.UTC(2026, 11, 29, 12, 0, 0);
 
 // --- 9. overlay.js: compact rows draw First/Last seen; table passes now --
 {
-  assert.ok(overlaySrc.indexOf("sightTimeText") !== -1,
-    "overlay.js has a sightTimeText helper for compact rows");
-  assert.ok(overlaySrc.indexOf('hasField("player.firstSeen")') !== -1,
-    "compact rows draw First seen when selected");
-  assert.ok(overlaySrc.indexOf('hasField("player.lastSeen")') !== -1,
-    "compact rows draw Last seen when selected");
+  const catalogSrc = fs.readFileSync(path.join(root, "src", "shared", "field-catalog.js"), "utf8");
+  const ltSrc = fs.readFileSync(path.join(root, "src", "shared", "list-table.js"), "utf8");
+  function makeEl(tag) {
+    const el = {
+      tagName: tag, children: [], attrs: {}, dataset: {}, style: {}, listeners: {}, className: "", hidden: false, _text: "",
+      appendChild(c) { this.children.push(c); return c; },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k]; },
+      addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); },
+      removeEventListener() {},
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      get textContent() { return this._text; },
+      set textContent(v) { this._text = String(v); if (v === "") this.children = []; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 20 }; },
+    };
+    return el;
+  }
+  function walk(el, out = []) { for (const c of el.children) { out.push(c); walk(c, out); } return out; }
+
+  function render(mode, payload) {
+    const panel = makeEl("div");
+    const byId = { "hud-lists": panel, "hud-stage": makeEl("div") };
+    const handlers = {};
+    const sent = [];
+    const documentStub = {
+      body: makeEl("body"),
+      getElementById: (id) => byId[id] || null,
+      createElement: (t) => makeEl(t),
+      addEventListener() {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    const win = {
+      SentryOverlayUi: { create: () => ({ render: () => 0 }) },
+      innerWidth: 3440, innerHeight: 1440,
+      sentryHud: {
+        onTags() {}, onWidgetSettings() {},
+        onMode: (cb) => { handlers.mode = cb; },
+        onContactLists: (cb) => { handlers.lists = cb; },
+        setListTableView: (c) => { sent.push(c); return Promise.resolve({ ok: true }); },
+        moveWidget: () => Promise.resolve({}),
+      },
+      addEventListener() {},
+    };
+    Object.assign(win, { document: documentStub, console, setTimeout, clearTimeout });
+    win.window = win;
+    const sandbox = win;
+    sandbox.SentryHudAuth = require(path.join(root, "src", "renderer", "auth-state.js"));
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(catalogSrc, sandbox);
+    vm.runInContext(ltSrc, sandbox);
+    vm.runInContext(overlaySrc, sandbox);
+    if (handlers.mode) handlers.mode(mode);
+    handlers.lists(payload);
+    return { panel, sent };
+  }
+
+  function metaTexts(panel) {
+    return walk(panel).filter((e) => e.className === "overlay-lists-meta").map((e) => e._text);
+  }
+
+  const first = listTable.formatSightTime(T0, Date.now());
+  const last = listTable.formatSightTime(T0 + 60000, Date.now());
+  assert.ok(first && last, "sighting fixtures format as readable times");
+  for (const mode of ["play", "interact"]) {
+    const check = (fields, rowFields, expected) => {
+      const row = { name: "SynthPilotA", handle: "SynthPilotA", org: "WKS", fields: rowFields };
+      const r = render(mode, { overlayLayout: "per-list", lists: [
+        { id: "compact", name: "Compact", fields, tableColumns: [], rows: [row], total: 1 },
+      ] });
+      assert.deepStrictEqual(metaTexts(r.panel), expected ? [expected] : [],
+        mode + ": compact rows draw selected sighting times in order: " + fields.join(","));
+    };
+    const seen = { "player.firstSeen": T0, "player.lastSeen": T0 + 60000 };
+    check(["org", "player.firstSeen", "player.lastSeen"], seen,
+      "WKS · First seen " + first + " · Last seen " + last);
+    check(["player.lastSeen", "org", "player.firstSeen"], seen,
+      "Last seen " + last + " · WKS · First seen " + first);
+    check(["player.firstSeen"], seen, "First seen " + first);
+    check(["player.lastSeen"], seen, "Last seen " + last);
+    check(["org"], seen, "WKS");
+    check(["player.firstSeen", "player.lastSeen"], {}, "");
+  }
   assert.ok(overlaySrc.indexOf("formatSightTime") !== -1,
     "compact rows format through listTable.formatSightTime");
   assert.ok(overlaySrc.indexOf("listTable.cellText(r, c.id, { now: Date.now() })") !== -1,

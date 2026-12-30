@@ -6,6 +6,52 @@ the version numbers follow the SENTRY Overlay release line.
 
 ## [Unreleased]
 
+## [0.1.10 (Development Release)] - 2026-12-30
+
+> **Development release warning.** This build may not be stable and may not
+> have passed a complete security or legal review. It is provided as-is for
+> testing only; debug logging is on by default as documented in the README.
+> Do not treat it as a supported or production-ready release.
+
+Since the last published development release (v0.1.9-dev, December 29, 2026)
+the user-visible changes group as follows:
+
+- **Reorder filter-list fields and columns:** Move up / Move down controls
+  change the order of fields and table columns in each filter list (#72).
+- **Conduct tag definitions:** the report form and profiles explain conduct
+  tags, and the report form adds No Mercy, Miner and Hauler (#73).
+
+### Added
+
+- **Reorder the filter-list fields and table columns (issue #72).** Each
+  filter list in the Filter Lists tab now shows its selected "Shown on each
+  row" fields and its selected "Expanded table columns" in an ordered list
+  with Move up / Move down buttons (the Name Tags pattern). The saved order
+  is what the overlay widget draws: table headers and cells follow the
+  `tableColumns` order, and the compact rows follow the saved `fields` order
+  for the values 0.1.9 already drew (main org, reputation, conduct, playstyle
+  and the two local sighting times) instead of their fixed sequence. Lists whose saved fields are in the default order render unchanged; the player name stays the
+  first column and avatar toggles stay left of the name. No new settings
+  keys and no new persistence path - the order rides the existing
+  `fields` / `tableColumns` arrays and the Save lists button.
+
+- **Conduct tag definitions and three new tags (issue #73).** The reputation
+  report window shows what every conduct tag means before you pick it (the info button, hover
+  or keyboard focus; reading a definition never selects the tag), and a note
+  under the conduct tags states they describe in-game conduct only and point
+  real-world threats at RSI or the relevant platform. The report form and the
+  profile viewer gained the approved negative conduct tag **No Mercy** and the
+  neutral playstyle tags **Miner** and **Hauler**. Definitions come from the
+  catalog's `description` field; when it is missing or unusable the client
+  falls back to its locally stored plain-text copy for known conduct tags.
+  Playstyle tags never carry definitions. The catalog may grow: the client
+  never pins the tag count.
+
+### Fixed
+
+- **First seen / Last seen regression test:** the test now uses a fixed clock
+  and checks the rendered compact-row values, including their selected order.
+
 ## [0.1.9 (Development Release)] - 2026-12-29
 
 > **Development release warning.** This build may not be stable and may not
