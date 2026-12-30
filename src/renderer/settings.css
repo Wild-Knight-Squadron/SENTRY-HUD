@@ -472,6 +472,38 @@ select {
   gap: 6px;
   margin: 2px 0;
 }
+/* SENTRY-HUD-Source#72: ordered "selected" lists (Move up / Move down). */
+.cl-ordered {
+  margin: 4px 0 8px;
+}
+.cl-ordered-list {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0;
+}
+.cl-ordered-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid rgba(0, 180, 216, 0.35);
+  border-radius: 3px;
+  margin: 4px 0;
+  background: rgba(8, 20, 32, 0.55);
+}
+.cl-ordered-name {
+  flex: 1;
+}
+.cl-ordered-empty {
+  color: #9fc6d4;
+  font-style: italic;
+}
+.cl-move {
+  padding: 2px 8px;
+}
+.cl-move:disabled {
+  opacity: 0.4;
+}
 .cl-empty {
   color: #9fc6d4;
   font-style: italic;

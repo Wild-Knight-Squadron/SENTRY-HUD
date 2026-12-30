@@ -553,6 +553,23 @@
     const fieldsHead = document.createElement("h3");
     fieldsHead.textContent = "Shown on each row";
     wrap.appendChild(fieldsHead);
+    // SENTRY-HUD-Source#72: the selected fields draw in their SAVED order
+    // with Move up / Move down controls (the Name Tags pattern). Newly
+    // checked boxes still append to the end of list.fields.
+    const fieldsNote = document.createElement("p");
+    fieldsNote.className = "cl-note";
+    fieldsNote.textContent = "The fields show on each row in this order. Use the arrows to reorder; Save lists keeps the order.";
+    wrap.appendChild(fieldsNote);
+    // The refresh hook keeps the ordered list in sync with the checkboxes
+    // (review finding 1): checking or unchecking a box re-renders the
+    // ordered list immediately, including items added from an empty
+    // selection, so a newly added item can be reordered right away.
+    let refreshFieldsOrder = () => {};
+    const fieldsOrdered = orderedListEditor(list, "fields", "cl-selected-fields", () => {
+      refreshFieldsOrder();
+    });
+    wrap.appendChild(fieldsOrdered.element);
+    refreshFieldsOrder = fieldsOrdered.refresh;
     const fieldList = document.createElement("ul");
     fieldList.className = "cl-fields";
     for (const f of catalog.props) {
@@ -567,6 +584,7 @@
         if (box.checked && i === -1) next.push(f.f);
         if (!box.checked && i !== -1) next.splice(i, 1);
         list.fields = next;
+        refreshFieldsOrder();
       });
       li.appendChild(box);
       const lab = document.createElement("span");
@@ -590,6 +608,7 @@
         if (box.checked && i === -1) next.push(extra.f);
         if (!box.checked && i !== -1) next.splice(i, 1);
         list.fields = next;
+        refreshFieldsOrder();
       });
       li.appendChild(box);
       const lab = document.createElement("span");
@@ -626,6 +645,132 @@
       .map((e) => ({ key: e.key, label: e.label || e.key, group: e.group || "player", auth: e.auth === true }));
   }
 
+  // --- SENTRY-HUD-Source#72: ordered "selected" list with Move up/down ---
+  //
+  // One <ul> per picker showing the currently selected ids of a list's
+  // saved array (list.fields or list.tableColumns) in their SAVED order,
+  // each with a Move up / Move down button (the Name Tags cw-move pattern,
+  // class cl-move). Move up is disabled on the first item and Move down on
+  // the last; the moved item's button keeps keyboard focus so repeated
+  // moves are easy. The order persists through the existing Save lists
+  // button (no new settings keys; normalizeColumns()/columns() keep the
+  // saved order). Newly checked boxes elsewhere still append to the end.
+
+  // The display label of one saved id: the editor's props catalog first
+  // (legacy ids), then the shared list-table labelFor (catalog keys).
+  function selectedLabel(id) {
+    const p = propById(id);
+    if (p) return p.label;
+    const lt = window.SentryHudListTable;
+    if (lt && typeof lt.labelFor === "function") return lt.labelFor(id);
+    return String(id);
+  }
+
+  function orderedListEditor(list, key, className, onExternalChange) {
+    const wrap = document.createElement("div");
+    wrap.className = "cl-ordered " + className;
+    const ul = document.createElement("ul");
+    ul.className = "cl-fields cl-ordered-list";
+    wrap.appendChild(ul);
+    const empty = document.createElement("p");
+    empty.className = "cl-note cl-ordered-empty";
+    empty.textContent = key === "tableColumns"
+      ? "No columns selected. The player name always shows as the first column."
+      : "No fields selected. The row shows the player name only.";
+    wrap.appendChild(empty);
+    // The checkbox handlers call this after they change the saved array, so
+    // the ordered list always mirrors it (review finding 1). The move
+    // handlers call it too; the guard keeps that from recursing.
+    let rendering = false;
+
+    function renderOrdered() {
+      rendering = true;
+      try {
+        renderOrderedBody();
+      } finally {
+        rendering = false;
+      }
+    }
+
+    function renderOrderedBody() {
+      ul.textContent = "";
+      const arr = Array.isArray(list[key]) ? list[key] : [];
+      empty.hidden = arr.length > 0;
+      arr.forEach((id, i) => {
+        const li = document.createElement("li");
+        li.className = "cl-field-item cl-ordered-item";
+        li.setAttribute("data-id", String(id));
+        const name = document.createElement("span");
+        name.className = "cl-ordered-name";
+        name.textContent = " " + selectedLabel(id);
+        li.appendChild(name);
+        const up = document.createElement("button");
+        up.type = "button";
+        up.className = "cl-move cl-move-up";
+        up.textContent = "\u25B2";
+        up.title = "Move up";
+        const label = selectedLabel(id);
+        up.setAttribute("aria-label", "Move " + label + " up");
+        up.disabled = i === 0;
+        const down = document.createElement("button");
+        down.type = "button";
+        down.className = "cl-move cl-move-down";
+        down.textContent = "\u25BC";
+        down.title = "Move down";
+        down.setAttribute("aria-label", "Move " + label + " down");
+        down.disabled = i === arr.length - 1;
+        const move = (delta) => {
+          const cur = Array.isArray(list[key]) ? list[key] : [];
+          const at = cur.indexOf(id);
+          const to = at + delta;
+          if (at < 0 || to < 0 || to >= cur.length) return;
+          const lt = window.SentryHudListTable;
+          if (lt && typeof lt.moveInList === "function") {
+            list[key] = lt.moveInList(cur, id, delta);
+          } else {
+            const next = cur.slice();
+            const tmp = next[at];
+            next[at] = next[to];
+            next[to] = tmp;
+            list[key] = next;
+          }
+          renderOrdered();
+          if (typeof onExternalChange === "function") onExternalChange();
+          // Keep keyboard focus on the moved item's button so repeated
+          // moves are easy: the item moved to index `to`, and the first
+          // child is the label span, so the up button sits at index 1 and
+          // the down button at index 2. At the ends one of those buttons
+          // is now disabled and a disabled button drops focus in a real
+          // browser (review finding 4), so focus the other, still enabled
+          // button instead.
+          const target = ul.children[to];
+          if (target && target.children) {
+            const upBtn = target.children[1];
+            const downBtn = target.children[2];
+            const btn = delta === -1
+              ? (upBtn && upBtn.disabled ? downBtn : upBtn)
+              : (downBtn && downBtn.disabled ? upBtn : downBtn);
+            if (btn && typeof btn.focus === "function") btn.focus();
+          }
+        };
+        up.addEventListener("click", () => { if (i > 0) move(-1); });
+        down.addEventListener("click", () => { if (i < arr.length - 1) move(1); });
+        li.appendChild(up);
+        li.appendChild(down);
+        ul.appendChild(li);
+      });
+    }
+
+    renderOrdered();
+    return {
+      element: wrap,
+      refresh: () => {
+        if (rendering) return;
+        renderOrdered();
+      },
+    };
+  }
+
   function tableColumnsEditor(list) {
     const lt = window.SentryHudListTable || null;
     const box = document.createElement("div");
@@ -639,6 +784,16 @@
     note.className = "cl-note";
     note.textContent = "The player name is always the first column. Chosen columns show on the list widget at all times; use Expand there (interact mode) to show more rows.";
     box.appendChild(note);
+
+    // SENTRY-HUD-Source#72: the selected columns draw in their SAVED order
+    // with Move up / Move down controls. Newly checked boxes still append
+    // to the end of list.tableColumns.
+    let refreshColumnsOrder = () => {};
+    const colsOrdered = orderedListEditor(list, "tableColumns", "cl-selected-columns", () => {
+      refreshColumnsOrder();
+    });
+    box.appendChild(colsOrdered.element);
+    refreshColumnsOrder = colsOrdered.refresh;
 
     const chosen = Array.isArray(list.tableColumns) ? list.tableColumns : [];
     const choices = tableColumnChoices();
@@ -671,6 +826,7 @@
             if (!cb.checked && i !== -1) next.splice(i, 1);
             list.tableColumns = next;
           }
+          refreshColumnsOrder();
         });
         li.appendChild(cb);
         const lab = document.createElement("span");
