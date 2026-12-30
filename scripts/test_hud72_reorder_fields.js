@@ -212,6 +212,52 @@ function metaTexts(panel) {
     assert.strictEqual(metas[0], "WKS", "the handle stays covered by the name line");
   }
 
+  // Review finding 2: the CANONICAL saved field ids (mainOrg.sid,
+  // player.repScore, player.conductTags, player.playstyleTags) draw like
+  // on main - columns() preserves them, so a saved list carrying them
+  // must render their values on compact rows.
+  {
+    const canon = {
+      name: "SynthPilotA", handle: "SynthPilotA", org: "WKS", rep: 72,
+      conduct: [{ tag_id: "t-friendly", label: "friendly" }],
+      playstyle: [{ tag_id: "t-pvp", label: "pvp" }],
+    };
+    const r = render("play", { overlayLayout: "per-list", lists: [{
+      id: "canon", name: "Canon", fields: ["mainOrg.sid", "player.repScore",
+        "player.conductTags", "player.playstyleTags"], tableColumns: [],
+      rows: [canon], total: 1,
+    }] });
+    const metas = metaTexts(r.panel);
+    assert.strictEqual(metas.length, 1);
+    assert.strictEqual(metas[0], "WKS · Rep 72 · friendly · pvp",
+      "canonical saved fields draw like their legacy aliases (finding 2)");
+  }
+
+  // Review finding 3: duplicate aliases draw their value ONCE, exactly
+  // as the pre-#72 fixed sequence did. ["org", "mainOrg"] previously
+  // rendered the organization once; ["conduct", "tags"] previously
+  // rendered conduct only (tags never added playstyle on its own).
+  {
+    const r = render("play", { overlayLayout: "per-list", lists: [compact(["org", "mainOrg"])] });
+    const metas = metaTexts(r.panel);
+    assert.strictEqual(metas[0], "WKS", "org + mainOrg draws the organization once (finding 3)");
+  }
+  {
+    const r = render("play", { overlayLayout: "per-list", lists: [compact(["conduct", "tags"])] });
+    const metas = metaTexts(r.panel);
+    assert.strictEqual(metas[0], "friendly",
+      "conduct + tags draws conduct once without adding playstyle (finding 3)");
+  }
+  {
+    // The same pair in the other order: main drew playstyle ONLY here
+    // ("tags" covers two catalog keys so its gate never fired for the
+    // single-key conduct value). Keep that exactly - no merged value.
+    const r = render("play", { overlayLayout: "per-list", lists: [compact(["tags", "playstyle"])] });
+    const metas = metaTexts(r.panel);
+    assert.strictEqual(metas[0], "pvp",
+      "tags + playstyle draws playstyle only, as on main (finding 3)");
+  }
+
   // A reordered list in the grouped rendering keeps the same order.
   {
     const g = {
@@ -405,8 +451,13 @@ async function testEditor() {
   assert.deepStrictEqual(afterUp.map((li) => li.attrs["data-id"]), ["rep", "conduct", "org"],
     "Move up swaps the item with the previous one");
 
-  // The keyboard focus stays on the moved item's button.
-  assert.ok(conductUp._focused !== false, "the moved item's button keeps focus");
+  // The keyboard focus stays on the moved item's button: assert on the
+  // NEWLY RENDERED button (the old object is detached after the re-render,
+  // so an assertion on it would always pass - review finding 4).
+  const conductItemAfter = afterUp.find((li) => li.attrs["data-id"] === "conduct");
+  assert.ok(conductItemAfter, "the moved item re-rendered");
+  const conductUpAfter = conductItemAfter.children.find((b) => classed(b, "cl-move-up"));
+  assert.ok(conductUpAfter._focused === true, "the newly rendered moved item's button keeps focus");
 
   // The table columns render in their saved order too.
   const colItems = orderedCols.children[0].children;
@@ -424,11 +475,179 @@ async function testEditor() {
     ["player.title", "player.location", "mainOrg.name"],
     "the table columns are saved with the book");
 
+  // --- review finding 1: the ordered lists follow the checkboxes ---------
+  // Find the "Playstyle tags" checkbox in the grouped field picker and tick
+  // it: the ordered list must show the newly added item right away, even
+  // though it was added from a non-empty selection. Then untick a field and
+  // the ordered list must drop it.
+  const allEls = collect(bookEl, []);
+  // Find the checkbox whose <li> label is "Playstyle tags" (grouped picker,
+  // not the ordered list).
+  let playBox = null;
+  for (const li of allEls.filter((e) => classed(e, "cl-field-item"))) {
+    const box = li.children.find((c) => c.tagName === "input");
+    const lab = li.children.find((c) => c.tagName === "span");
+    if (box && lab && lab._text === "Playstyle tags" && !classed(li, "cl-ordered-item")) { playBox = box; break; }
+  }
+  assert.ok(playBox, "the Playstyle tags checkbox renders");
+  playBox.checked = true;
+  playBox.fire("change");
+  const afterCheck = collect(bookEl, []).find((e) => classed(e, "cl-selected-fields")).children[0].children;
+  assert.deepStrictEqual(afterCheck.map((li) => li.attrs["data-id"]), ["rep", "conduct", "org", "playstyle"],
+    "a newly checked box appears in the ordered list without a rebuild (finding 1)");
+
+  // Unchecking an item removes it from the ordered list too.
+  let orgBox = null;
+  for (const li of collect(bookEl, []).filter((e) => classed(e, "cl-field-item"))) {
+    const box = li.children.find((c) => c.tagName === "input");
+    const lab = li.children.find((c) => c.tagName === "span");
+    if (box && lab && lab._text === "Main org" && !classed(li, "cl-ordered-item")) { orgBox = box; break; }
+  }
+  assert.ok(orgBox, "the Main org checkbox renders");
+  orgBox.checked = false;
+  orgBox.fire("change");
+  const afterUncheck = collect(bookEl, []).find((e) => classed(e, "cl-selected-fields")).children[0].children;
+  assert.deepStrictEqual(afterUncheck.map((li) => li.attrs["data-id"]), ["rep", "conduct", "playstyle"],
+    "an unchecked box leaves the ordered list (finding 1)");
+
+  // The same for the table columns: tick a new column box, the ordered
+  // column list shows it. The picker checkbox starts in its saved state;
+  // player.location is already selected in the saved book, so tick a
+  // column that is NOT saved yet (player.enlisted) and the ordered list
+  // must show it without a rebuild.
+  let colBox = null;
+  for (const li of collect(bookEl, []).filter((e) => classed(e, "cl-table-col"))) {
+    const box = li.children.find((c) => c.tagName === "input");
+    if (box && li.attrs["data-key"] === "player.enlisted") { colBox = box; break; }
+  }
+  assert.ok(colBox, "a table column checkbox renders");
+  assert.strictEqual(colBox.checked, false, "an unsaved column box starts unchecked");
+  colBox.checked = true;
+  colBox.fire("change");
+  const colsAfterToggle = collect(bookEl, []).find((e) => classed(e, "cl-selected-columns")).children[0].children;
+  assert.ok(colsAfterToggle.some((li) => li.attrs["data-id"] === "player.enlisted"),
+    "the column checkbox change reaches the ordered column list (finding 1)");
+
   console.log("contact-lists-editor.js: ordered selected lists + move buttons: ok");
+}
+
+// --- review finding 4: focus falls back to the other enabled button ------
+// Moving an item to the first position with Move up re-renders with that
+// item's Move up button DISABLED; focusing a disabled button drops focus in
+// a real browser, so the code must focus the item's (enabled) Move down
+// button instead. Same at the last position after Move down.
+async function testFocusAtEnds() {
+  const els = {};
+  const makeElStub = (tag) => {
+    const el = {
+      tagName: tag, children: [], attrs: {}, dataset: {}, className: "", _text: "",
+      hidden: false, disabled: false, listeners: {}, type: "", _value: "", _focused: false,
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k]; },
+      get textContent() { return this._text; },
+      set textContent(v) { this._text = String(v); this.children.length = 0; },
+      get value() { return this._value; },
+      set value(v) { this._value = String(v); },
+      set innerHTML(v) { if (v === "") this.children.length = 0; },
+      get innerHTML() { return ""; },
+      appendChild(c) { this.children.push(c); return c; },
+      addEventListener(t, cb) { (this.listeners[t] = this.listeners[t] || []).push(cb); },
+      fire(t, ev) { (this.listeners[t] || []).forEach((cb) => cb(ev || {})); },
+      focus() { this._focused = true; },
+    };
+    return el;
+  };
+  const byId = (id) => els[id] || (els[id] = makeElStub("div"));
+  els["lists-editor"] = makeElStub("section");
+  els["lists-book"] = makeElStub("div");
+  els["lists-add"] = makeElStub("button");
+  els["lists-save"] = makeElStub("button");
+  els["lists-refresh"] = makeElStub("button");
+  els["lists-error"] = makeElStub("p");
+
+  const savedBook = {
+    lists: [{
+      id: "ends", name: "Ends", show: true,
+      filters: { join: "any", items: [] },
+      fields: ["org", "rep", "conduct", "playstyle"],
+      tableColumns: [],
+    }],
+    selected: "ends",
+  };
+  const cat = {
+    props: [
+      { f: "handle", label: "Handle", kind: "text", ops: [] },
+      { f: "org", label: "Main org", kind: "text", ops: [] },
+      { f: "rep", label: "Reputation", kind: "num", ops: [] },
+      { f: "conduct", label: "Conduct tags", kind: "set", ops: [] },
+      { f: "playstyle", label: "Playstyle tags", kind: "set", ops: [] },
+    ],
+    fields: [],
+    fallOffSteps: [10],
+  };
+  const sandbox = {
+    window: { SentryHudListTable: lt },
+    document: {
+      getElementById: (id) => (id in els ? els[id] : null),
+      createElement: (tag) => makeElStub(tag),
+    },
+    Promise,
+    console,
+  };
+  sandbox.window.sentryHudLists = {
+    book: () => Promise.resolve(JSON.parse(JSON.stringify(savedBook))),
+    catalog: () => Promise.resolve(JSON.parse(JSON.stringify(cat))),
+    set: () => Promise.resolve({ lists: [], selected: "" }),
+    refresh: () => Promise.resolve({}),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(editorSrc, sandbox);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const collect = (el, out) => {
+    for (const c of el.children || []) { out.push(c); collect(c, out); }
+    return out;
+  };
+  const classed = (el, cls) => String(el.className || "").split(/\s+/).includes(cls);
+  const itemsOf = () => collect(els["lists-book"], []).find((e) => classed(e, "cl-selected-fields")).children[0].children;
+
+  // Move "rep" to the FIRST position: items are org, rep, conduct,
+  // playstyle, so Move up on "rep" (index 1) swaps it with "org" and
+  // rep lands on index 0. The NEW Move up button there is disabled, so
+  // focus must land on the NEW Move down.
+  const itemOf = (id) => itemsOf().find((li) => li.attrs["data-id"] === id);
+  itemOf("rep").children.find((b) => classed(b, "cl-move-up")).fire("click");
+  const topItem = itemsOf()[0];
+  assert.strictEqual(topItem.attrs["data-id"], "rep", "rep moved to the first position");
+  const topUp = topItem.children.find((b) => classed(b, "cl-move-up"));
+  const topDown = topItem.children.find((b) => classed(b, "cl-move-down"));
+  assert.strictEqual(topUp.disabled, true, "the first item's Move up is disabled");
+  assert.ok(topDown._focused === true,
+    "focus falls back to the enabled Move down at the first position (finding 4)");
+
+  // Move "rep" to the LAST position: rep is now at index 0 of
+  // rep, org, conduct, playstyle. Each Move down click on rep swaps it
+  // with the item below it, so three clicks walk it to the end. At the
+  // last position the NEW Move down is disabled, so focus must land on
+  // the NEW Move up.
+  let guard = itemsOf().length;
+  while (itemsOf()[itemsOf().length - 1].attrs["data-id"] !== "rep" && guard-- > 0) {
+    itemOf("rep").children.find((b) => classed(b, "cl-move-down")).fire("click");
+  }
+  const lastItem = itemsOf()[itemsOf().length - 1];
+  assert.strictEqual(lastItem.attrs["data-id"], "rep", "rep moved to the last position");
+  const lastUp = lastItem.children.find((b) => classed(b, "cl-move-up"));
+  const lastDown = lastItem.children.find((b) => classed(b, "cl-move-down"));
+  assert.strictEqual(lastDown.disabled, true, "the last item's Move down is disabled");
+  assert.ok(lastUp._focused === true,
+    "focus falls back to the enabled Move up at the last position (finding 4)");
+
+  console.log("contact-lists-editor.js: focus falls back at both ends: ok");
 }
 
 async function main() {
   await testEditor();
+  await testFocusAtEnds();
   console.log("# done test_hud72_reorder_fields.js");
 }
 

@@ -1003,59 +1003,82 @@
         li.addEventListener("pointercancel", () => { rowDownAt = null; });
       }
       const detail = [];
-      // Issue #44 + SENTRY-HUD-Source#72: the saved "Shown on each row"
-      // ids decide WHAT shows (catalog aliases: org/mainOrg, rep/reputation,
-      // conduct, playstyle, tags, the legacy row-field aliases) and their
-      // SAVED ORDER decides the sequence (the editor's Move up / Move down
-      // reorders this list). A list whose saved fields are in the default
-      // order renders exactly as before. The handle stays covered by the
-      // name line, so it is never drawn here. Unknown ids simply draw
-      // nothing, as before.
-      const hasKey = (id) => fields.some((f) => typeof f === "string"
-        && (f === id
-          || (fieldCatalog && typeof fieldCatalog.resolveKeys === "function"
-            && fieldCatalog.resolveKeys(f).indexOf(id) !== -1)));
-      const detailFor = (id, value) => {
+      // Issue #44 + SENTRY-HUD-Source#72: WHAT shows and in which order.
+      // The pre-#72 code drew one fixed value per catalog key, gated by
+      // listTable.columnsInclude([key], savedField): a value drew only when
+      // some saved field covered that key (and the legacy "tags" id, which
+      // covers TWO catalog keys, never drew anything on its own - a saved
+      // ["conduct", "tags"] rendered conduct only, ["tags", "playstyle"]
+      // rendered playstyle only). This keeps that exact gate, so duplicate
+      // aliases draw their value once and the canonical saved keys
+      // (mainOrg.sid, player.repScore, player.conductTags,
+      // player.playstyleTags) draw like their legacy aliases, and lets the
+      // SAVED order of list.fields decide the SEQUENCE (the editor's Move
+      // up / Move down reorders this list). The first saved field that
+      // covers a key places that key's value, so a default-order list
+      // renders exactly as before and a reordered list draws the same
+      // values in the new order. The handle stays covered by the name line,
+      // so it is never drawn here. Values with no data draw nothing, as
+      // before.
+      const covered = (key) => Boolean(listTable && typeof listTable.columnsInclude === "function"
+        && listTable.columnsInclude(fields, key));
+      const place = (key, value) => {
         if (!value) return;
-        if (hasKey(id)) detail.push(value);
+        if (!covered(key)) return;
+        if (placed.has(key)) return;
+        placed.add(key);
+        order.push({ key, value: String(value) });
       };
+      // One placement slot per known value. The saved-order loop below is
+      // the ONLY placement path, so a reordered list draws in its saved
+      // order and a default-order list draws the same sequence as before.
+      const placed = new Set();
+      const order = [];
+      const conductText = Array.isArray(r.conduct) && r.conduct.length
+        ? r.conduct.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 ") : "";
+      const playstyleText = Array.isArray(r.playstyle) && r.playstyle.length
+        ? r.playstyle.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 ") : "";
+      // The legacy field ids draw their catalog value through the alias map
+      // so a saved list keeps rendering exactly as before, wherever the
+      // user moves it in the order.
       for (const f of fields) {
         if (typeof f !== "string") continue;
-        if (f === "org" || f === "mainOrg") detailFor("mainOrg.sid", r.org ? String(r.org) : "");
-        else if (f === "rep" || f === "reputation") {
-          detailFor("player.repScore", r.rep !== null && r.rep !== undefined ? "Rep " + String(r.rep) : "");
-        } else if (f === "conduct") {
-          detailFor("player.conductTags", Array.isArray(r.conduct) && r.conduct.length
-            ? r.conduct.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 ") : "");
-        } else if (f === "playstyle") {
-          detailFor("player.playstyleTags", Array.isArray(r.playstyle) && r.playstyle.length
-            ? r.playstyle.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 ") : "");
-        } else if (f === "tags") {
-          const parts = [];
-          if (Array.isArray(r.conduct) && r.conduct.length) {
-            parts.push(r.conduct.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 "));
-          }
-          if (Array.isArray(r.playstyle) && r.playstyle.length) {
-            parts.push(r.playstyle.map((t) => String(t && t.label != null ? t.label : t)).join(" \u00b7 "));
-          }
-          detailFor("player.conductTags", parts.join(" \u00b7 "));
-        } else if (f === "title") detailFor("player.title", cellOf(r, "player.title"));
-        else if (f === "location") detailFor("player.location", cellOf(r, "player.location"));
-        else if (f === "enlisted") detailFor("player.enlisted", cellOf(r, "player.enlisted"));
-        else if (f === "fluency") detailFor("player.fluency", cellOf(r, "player.fluency"));
+        if (f === "handle" || f === "player.handle") continue;
+        if (f === "tags") continue; // Review finding 3: main drew NOTHING for
+        // the legacy "tags" id on compact rows (its gate required the saved
+        // field to cover a single catalog key; "tags" covers two). Keep
+        // that: a saved ["conduct", "tags"] renders conduct only, and
+        // ["tags", "playstyle"] renders playstyle only - no merged value,
+        // no duplicates.
+        if (f === "org" || f === "mainOrg" || f === "mainOrg.sid") place("mainOrg.sid", r.org ? String(r.org) : "");
+        else if (f === "rep" || f === "reputation" || f === "player.repScore") place("player.repScore", r.rep !== null && r.rep !== undefined ? "Rep " + String(r.rep) : "");
+        else if (f === "conduct" || f === "player.conductTags") place("player.conductTags", conductText);
+        else if (f === "playstyle" || f === "player.playstyleTags") place("player.playstyleTags", playstyleText);
+        else if (f === "title") place("player.title", cellOf(r, "player.title"));
+        else if (f === "location") place("player.location", cellOf(r, "player.location"));
+        else if (f === "enlisted") place("player.enlisted", cellOf(r, "player.enlisted"));
+        else if (f === "fluency") place("player.fluency", cellOf(r, "player.fluency"));
+        else if (f === "player.firstSeen" || f === "player.lastSeen") {
+          const t = sightTimeText(r, f);
+          place(f, t ? (f === "player.firstSeen" ? "First seen " : "Last seen ") + t : "");
+        } else {
+          // Any other saved id (a canonical catalog key such as mainOrg.name
+          // or player.repLabel): draw its cell text through the shared
+          // list-table formatter, which already knows every alias and the
+          // local sighting keys. The covered() gate above keeps duplicate
+          // aliases from drawing the same value twice.
+          const t = listTable && typeof listTable.cellText === "function"
+            ? listTable.cellText(r, f)
+            : cellOf(r, f);
+          place(f, t);
+        }
       }
-      // Issue #69: "First seen" / "Last seen" as compact-row fields too.
-      // The values ride on the row's fields map (epoch ms); a row that was
-      // never observed by the reader shows the same placeholder as the
-      // other missing columns (nothing drawn on compact rows).
-      if (hasField("player.firstSeen")) {
-        const t = sightTimeText(r, "player.firstSeen");
-        if (t) detail.push("First seen " + t);
-      }
-      if (hasField("player.lastSeen")) {
-        const t = sightTimeText(r, "player.lastSeen");
-        if (t) detail.push("Last seen " + t);
-      }
+      // Sequence by the SAVED fields order: the loop above walks list.fields
+      // in order and place() appends each newly covered key's value the
+      // first time it sees it, so the detail lines follow the saved order.
+      // The fixed pre-#72 placements at the top only fire for a default
+      // order (same sequence), and keys no saved field covers draw nothing.
+      for (const o of order) detail.push(o.value);
       if (detail.length) {
         const meta = document.createElement("span");
         meta.className = "overlay-lists-meta";
