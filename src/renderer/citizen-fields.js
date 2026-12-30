@@ -144,6 +144,15 @@
 
   function formatValue(entry, value) {
     if (value == null) return "";
+    // SENTRY-HUD-Source#70: local nameplate Stance shows as the display
+    // names (Hostile / Ally / Neutral); unknown stays blank. Accepts the
+    // internal values (hostile/ally/neutral) or the display names.
+    if (typeof value === "string") {
+      const low = value.trim().toLowerCase();
+      if (low === "hostile") return "Hostile";
+      if (low === "ally") return "Ally";
+      if (low === "neutral") return "Neutral";
+    }
     if (!entry) return String(value).trim();
     if (entry.type === "image") return "";
     if (entry.type === "bool") {
@@ -167,6 +176,13 @@
       if (!Number.isFinite(n)) return "neutral";
       if (n >= 60) return "good";
       if (n <= 30) return "bad";
+    }
+    // SENTRY-HUD-Source#70: the local nameplate Stance carries its own tone
+    // (hostile reads bad, ally reads good); neutral/unknown stay neutral.
+    if (key === "player.stance" && typeof value === "string") {
+      const low = value.trim().toLowerCase();
+      if (low === "hostile") return "bad";
+      if (low === "ally") return "good";
     }
     return "neutral";
   }

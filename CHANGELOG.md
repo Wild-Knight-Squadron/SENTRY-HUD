@@ -20,6 +20,93 @@ the version numbers follow the SENTRY Overlay release line.
   keys and no new persistence path - the order rides the existing
   `fields` / `tableColumns` arrays and the Save lists button.
 
+## [0.1.9 (Development Release)] - 2026-12-29
+
+> **Development release warning.** This build may not be stable and may not
+> have passed a complete security or legal review. It is provided as-is for
+> testing only; debug logging is on by default as documented in the README.
+> Do not treat it as a supported or production-ready release.
+
+Since the last published development release (v0.1.8-dev, December 28, 2026)
+the user-visible changes group as follows:
+
+- **Faster name detection:** a newly appeared nameplate gets its first read
+  within about 1 second (#66).
+- **Stable player records:** observed players are keyed by their citizen
+  handle, with First seen / Last seen fields and retained local data (#67, #69).
+- **Custom templates:** the Settings Name Tags tab lists available template
+  field names and lets you insert them (#68).
+- **Nameplate Stance:** local nameplate colors identify Hostile, Ally and
+  Neutral players, and filter lists can match on that Stance (#70, #71).
+
+### Added
+
+- **Nameplate Stance (issue #70, Nameplate Stance part 1).** The reader
+  classifies red, green and white nameplates as Hostile, Ally or Neutral.
+  An unknown or ambiguous color gives no stance rather than a guess. Stance
+  is stored on the observed-player record and is available as a local-only
+  list column, grouping field and name-tag template field. This stays local;
+  nothing sends frames, colors or Stance anywhere.
+
+- **Test privacy cleanup.** Replaced a personal identifier in two existing
+  test fixtures with a neutral synthetic handle.
+
+- **Template field-name lookup (issue #68).** The Advanced: custom
+  template section of the Settings Name Tags tab now has an "Available
+  field names" reference: every `%fieldname%` placeholder the template
+  accepts, listed from the shared field catalog (never a hard-coded
+  copy), grouped by category with plain-English labels, legacy aliases
+  in their own group, private-intel fields marked "needs sign-in", and
+  avatar/image keys marked as not usable in templates. A filter box
+  narrows the list by token or name, and clicking a row inserts the
+  exact token at the cursor in the template textarea, previewing and
+  saving it exactly like typing does. No network, no innerHTML, CSP
+  unchanged.
+
+- **First seen / Last seen list fields + retained fall-off data (issue
+  #69).** The overlay filter-list widgets gained two local-only catalog
+  fields, "First seen" and "Last seen": selectable as expanded table
+  columns (drawn at all times) and as compact-row fields, formatted as
+  readable local times (time of day for today, date + time for an earlier
+  day). They read the name reader's session sightings only - selecting
+  them makes no SENTRY-API requests - and a saved contact that was never
+  observed shows the empty placeholder. Falling off a list's fall-off
+  window now only hides the player from that list's view: entries that
+  aged out of every list move to a retained in-memory store (bounded
+  separately, default 2000 handles) instead of being deleted by the
+  200-entry cap, and a returning player comes back with the original
+  first-seen time and all retained org / reputation / field data. The
+  explicit Clear action still clears everything. Observed entries are
+  keyed by the stable citizen handle when known, so a display name that
+  differs from the handle can no longer strand a record (compatible with
+  issue #67's canonical-handle keying).
+
+- **Stance filter-list rules and editor picker (issue #71, Nameplate Stance
+  part 2).** Filter lists can match on the local nameplate Stance
+  (Hostile / Ally / Neutral): "is", "is not", "is one of", "has a value"
+  and "is unknown", plus the ordinary text operators. The rule editor shows
+  Stance in the field menu and offers the three states from a picker (a
+  select for "is"/"is not", checkboxes for "is one of") instead of free
+  text. Stance rules are local only: no sign-in and no SENTRY-API lookups.
+
+### Fixed
+
+- **Initial name detection delay (issue #66).** The reader loop scheduled its
+  next capture round with the supervisor's unchanged-frame backoff delay
+  (up to 10 s), so a nameplate that appeared during that sleep was not looked
+  at until the sleep ended — the 5-10 s first-detection gap. The loop now
+  keeps a fixed ~1 s cadence: every round still does only the cheap change
+  check (grab the frame through the kept-alive capture stream and hash it),
+  and the IRIS read runs only when the picture changed, a plate is still
+  unconfirmed, or a detected-but-unread candidate is retrying. A nameplate
+  that appears during the backoff window now gets its first read within about
+  1 s of appearing and is confirmed within about 3 s. The supervisor's
+  backoff delay is still computed and reported (stats and reader state), and
+  the existing #17 retention, #30 unconfirmed-plate cap and #47
+  unread-candidate retry behavior are unchanged.
+
+- **Observed-player lists show org/field values when the display name differs from the handle (issue #67).** The session book now keys observed-player rows by the stable citizen handle (the lookup record's `profile.handle`) instead of the player's display name, and a row recorded under the display name while a lookup was still pending is folded into the handle key when the lookup confirms, so no duplicate row is created. The enrichment and field-hydration passes key their writes by the same handle, so the overlay filter-list widget and the Observed Players list now show the same org, reputation and selected field values as the name tag. After enrichment updates the observed rows, the overlay filter-list payload is pushed right away (previously it waited up to the 15 s refresh timer). Star Citizen telemetry stays local; nothing here reads or shares telemetry.
+
 ## [0.1.8 (Development Release)] - 2026-12-28
 
 > **Development release warning.** This build may not be stable and may not

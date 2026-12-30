@@ -307,7 +307,7 @@ async function main() {
     vm.createContext(sb);
     vm.runInContext(lookupSrc, sb);
 
-    onRes({ state: "ok", kind: "citizen", rows: [{ label: "Handle", value: "Yuka" }], target: { type: "citizen", id: "Yuka" } });
+    onRes({ state: "ok", kind: "citizen", rows: [{ label: "Handle", value: "EXAMPLE_PILOT" }], target: { type: "citizen", id: "EXAMPLE_PILOT" } });
     assert.ok(els["lk-contact-help"].textContent.includes("no server write"));
     assert.ok(els["lk-contact-help"].textContent.includes("filtered contact lists"));
 

@@ -40,6 +40,11 @@
   const templateHint = $("cw-template-hint");
   const templatePreview = $("cw-template-preview");
   const templateError = $("cw-template-error");
+  // SENTRY-HUD-Source#68: the template field-name lookup. The list is
+  // built from the catalog payload (never a hard-coded key list).
+  const templateRef = $("cw-template-ref");
+  const templateRefSearch = $("cw-template-ref-search");
+  const templateRefList = $("cw-template-ref-list");
   if (!shownList || !availableList || !enabledBox || !gapBox || !anchorBox) return;
 
   // SENTRY-HUD-Source#42: the avatar scale range mirrors the persisted
@@ -183,6 +188,133 @@
     if (templateBox) templateBox.checked = useCustomNameTagTemplate;
     if (templateText) templateText.value = customNameTagTemplate;
     renderTemplatePreview();
+  }
+
+  // --- SENTRY-HUD-Source#68: template field-name reference -----------------
+  //
+  // A lookup of every %fieldname% placeholder the custom template accepts,
+  // built from the catalog loaded by init() (getFieldCatalog -> the shared
+  // src/shared/field-catalog.js over IPC). One group per catalog group in
+  // catalog order, then a "Legacy names" group for the legacy aliases.
+  // Image keys are listed but marked as not usable in templates (avatars
+  // are drawn by the avatar toggles). DOM creation + textContent only,
+  // never innerHTML; CSP untouched. Clicking a usable row inserts the
+  // exact token at the cursor in #cw-template-text, then previews and
+  // saves exactly like typing does.
+
+  function aliasStandsFor(entry) {
+    // What a legacy alias stands for: the labels of the catalog keys it
+    // maps to ("tags" -> conduct + playstyle tags).
+    const keys = Array.isArray(entry.keys) ? entry.keys : [entry.id];
+    const labels = [];
+    for (const k of keys) {
+      const target = catalog.find((e) => e.id === k && !e.legacy);
+      if (target && labels.indexOf(target.label) === -1) labels.push(target.label);
+    }
+    return labels.length ? labels.join(" + ") : "";
+  }
+
+  function makeRefRow(entry, isLegacy) {
+    const li = document.createElement("li");
+    li.className = "cw-template-ref-row";
+    const token = "%" + entry.id + "%";
+    const tokenNode = document.createElement("span");
+    tokenNode.className = "cw-template-ref-token";
+    tokenNode.textContent = token;
+    li.appendChild(tokenNode);
+    const labelNode = document.createElement("span");
+    labelNode.className = "cw-template-ref-label";
+    labelNode.textContent = isLegacy
+      ? (aliasStandsFor(entry) || entry.label || entry.id)
+      : (entry.label || entry.id);
+    li.appendChild(labelNode);
+    let searchText = (token + " " + entry.id + " " + (entry.label || "") + " ").toLowerCase();
+    if (isLegacy) {
+      searchText += (aliasStandsFor(entry) + " legacy").toLowerCase();
+      li.classList.add("cw-template-ref-legacy");
+    }
+    if (entry.type === "image") {
+      // Not a usable placeholder: renderNameTagTemplate never substitutes
+      // image keys. Mark them and offer no insert.
+      const note = document.createElement("span");
+      note.className = "cw-auth-hint";
+      note.textContent = " not available in templates (use the avatar toggles)";
+      li.appendChild(note);
+      li.classList.add("cw-template-ref-image");
+      searchText += " image avatar not available templates";
+      return { node: li, searchText, token: null };
+    }
+    if (entry.auth && !signedIn) {
+      const hint = document.createElement("span");
+      hint.className = "cw-auth-hint";
+      hint.textContent = " needs sign-in";
+      li.appendChild(hint);
+      searchText += " needs sign-in";
+    }
+    li.title = "Insert " + token + " into the template";
+    li.addEventListener("click", () => { insertTemplateToken(token); });
+    return { node: li, searchText, token };
+  }
+
+  function buildTemplateFieldRef() {
+    if (!templateRefList) return;
+    templateRefList.textContent = "";
+    const query = templateRefSearch
+      ? String(templateRefSearch.value || "").trim().toLowerCase()
+      : "";
+    const groups = [];
+    for (const g of GROUP_ORDER) {
+      groups.push({ label: GROUP_LABELS[g] || g, entries: catalog.filter((e) => e.group === g && !e.legacy) });
+    }
+    const legacy = catalog.filter((e) => e.legacy);
+    if (legacy.length) groups.push({ label: "Legacy names", entries: legacy, legacyGroup: true });
+    let shown = 0;
+    for (const group of groups) {
+      if (!group.entries.length) continue;
+      const rows = [];
+      for (const entry of group.entries) {
+        const row = makeRefRow(entry, group.legacyGroup === true);
+        row.group = group;
+        rows.push(row);
+      }
+      const visible = query
+        ? rows.filter((r) => r.searchText.indexOf(query) !== -1)
+        : rows;
+      if (!visible.length) continue;
+      const head = document.createElement("li");
+      head.className = "cw-group cw-template-ref-group";
+      head.textContent = group.label;
+      templateRefList.appendChild(head);
+      for (const row of visible) {
+        templateRefList.appendChild(row.node);
+        shown += 1;
+      }
+    }
+    if (!shown) {
+      const li = document.createElement("li");
+      li.className = "cw-empty";
+      li.textContent = query
+        ? "No field names match the filter."
+        : "No template field names available.";
+      templateRefList.appendChild(li);
+    }
+  }
+
+  // Insert one exact token at the cursor in the template textarea (it
+  // replaces the current selection), keep focus in the textarea, then run
+  // the same live preview + debounced save the typing path uses.
+  function insertTemplateToken(token) {
+    if (!templateText || !token) return;
+    const start = Number.isFinite(templateText.selectionStart) ? templateText.selectionStart : templateText.value.length;
+    const end = Number.isFinite(templateText.selectionEnd) ? templateText.selectionEnd : templateText.value.length;
+    templateText.value = templateText.value.slice(0, start) + token + templateText.value.slice(end);
+    const pos = start + token.length;
+    templateText.focus();
+    try { templateText.setSelectionRange(pos, pos); } catch { /* some stubs lack it */ }
+    customNameTagTemplate = String(templateText.value);
+    renderTemplatePreview();
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => { persistTimer = null; persist({}); }, 400);
   }
 
   function showError(msg) {
@@ -367,6 +499,9 @@
     // SENTRY-HUD-Source#42: the live demo mirrors the current picker state
     // (avatar toggles, layout, shown fields) with the current scale.
     renderAvatarDemo();
+    // SENTRY-HUD-Source#68: keep the template field-name lookup in step
+    // with the catalog, the sign-in state and the search filter.
+    buildTemplateFieldRef();
   }
 
   // --- SENTRY-HUD-Source#42: avatar size live demo ------------------------
@@ -580,6 +715,10 @@
         if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
         persist({});
       });
+    }
+    // SENTRY-HUD-Source#68: the reference search filters the list live.
+    if (templateRefSearch) {
+      templateRefSearch.addEventListener("input", () => { buildTemplateFieldRef(); });
     }
     if (resetBtn) {
       resetBtn.addEventListener("click", () => {

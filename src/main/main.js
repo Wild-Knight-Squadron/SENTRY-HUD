@@ -1114,6 +1114,12 @@ function mergedRowsForList(list, nowMs) {
   const fallOffMin = Number((list && list.fallOffMinutes) || (listsBook && listsBook.defaultFallOffMinutes) || 10);
   const maxAgeMs = fallOffMin * 60 * 1000;
   const byId = new Map();
+  // SENTRY-HUD-Source#69: which merged rows came from the observed book.
+  // The sighting times ride ONLY on observed rows (and on saved contacts
+  // that the observed book matched); a saved contact that was never seen
+  // by the name reader carries no sighting times at all, even if its own
+  // record happens to hold a lastSeenAt-like property.
+  const seenKeys = new Set();
   for (const r of contactRows) {
     if (r && r.id) byId.set(String(r.handle || r.id).toLowerCase(), r);
   }
@@ -1125,6 +1131,13 @@ function mergedRowsForList(list, nowMs) {
     const seen = Number(r.lastSeenAt || 0);
     if (seen > 0 && (now - seen) > maxAgeMs) continue;
     const key = String(r.handle).toLowerCase();
+    // SENTRY-HUD-Source#69: the observed sighting times ride along so the
+    // overlay rows can show First seen / Last seen (player.firstSeen /
+    // player.lastSeen). Only the observed book has them; saved contacts
+    // that never fell in front of the reader simply carry no times.
+    const firstSeenAt = Number(r.firstSeenAt);
+    const lastSeenAt = Number(r.lastSeenAt);
+    seenKeys.add(key);
     if (!byId.has(key)) {
       byId.set(key, {
         id: "obs:" + key,
@@ -1138,6 +1151,16 @@ function mergedRowsForList(list, nowMs) {
         // v0.1.6 (issue #28): carry the hydrated catalog fields map so
         // catalog-key filter rules and grouping work on observed rows too.
         fields: r.fields && typeof r.fields === "object" ? { ...r.fields } : null,
+        // Issue #69: sighting timestamps (epoch ms; 0 = never observed).
+        firstSeenAt: Number.isFinite(firstSeenAt) && firstSeenAt > 0 ? firstSeenAt : 0,
+        lastSeenAt: Number.isFinite(lastSeenAt) && lastSeenAt > 0 ? lastSeenAt : 0,
+        // SENTRY-HUD-Source#71: carry the observed row's local nameplate
+        // Stance so Stance filter rules and the Stance column read it from
+        // the merged row (the fields map may be null or reset by hydration).
+        // SENTRY-HUD-Source#70: the local nameplate Stance rides the row
+        // into the pool so withStanceField() can merge it onto the fields
+        // map after hydration (the row property is the source of truth).
+        stance: typeof r.stance === "string" && r.stance ? r.stance : null,
       });
     } else {
       // A saved contact row already in the map may lack hydration; adopt
@@ -1146,11 +1169,38 @@ function mergedRowsForList(list, nowMs) {
       if (existing && !existing.fields && r.fields && typeof r.fields === "object") {
         existing.fields = { ...r.fields };
       }
+      // Issue #69: when the same player is both a saved contact and an
+      // observed row, the merged row uses the OBSERVED sighting times.
+      if (Number.isFinite(lastSeenAt) && lastSeenAt > 0) {
+        existing.lastSeenAt = lastSeenAt;
+        existing.firstSeenAt = Number.isFinite(firstSeenAt) && firstSeenAt > 0 ? firstSeenAt : lastSeenAt;
+      }
+      // SENTRY-HUD-Source#71: the observed row's Stance rides along too.
+      // SENTRY-HUD-Source#70: likewise adopt the observed row's local
+      // Stance when the saved contact does not carry one.
+      if (existing && typeof existing.stance !== "string" && typeof r.stance === "string" && r.stance) {
+        existing.stance = r.stance;
+      }
     }
   }
   // v0.1.6 (issue #27/#28): every row carries its hydrated catalog map.
+  // SENTRY-HUD-Source#69: rows that came only from the saved-contact book
+  // never carry sighting timestamps - strip any such property so the
+  // payload shaper cannot fabricate a First seen / Last seen value for a
+  // player the name reader never saw (issue AC: a never-observed row shows
+  // the placeholder).
+  // SENTRY-HUD-Source#70: observed rows also merge their local nameplate
+  // Stance into that map (the map itself is not mutated; stance survives a
+  // later hydration pass because it is re-merged from the row every time).
   return Array.from(byId.values()).map((r) => {
-    const f = fieldsForRow(r);
+    if (r.id && !seenKeys.has(String(r.handle || r.id).toLowerCase())
+      && ("firstSeenAt" in r || "lastSeenAt" in r)) {
+      const copy = { ...r };
+      delete copy.firstSeenAt;
+      delete copy.lastSeenAt;
+      r = copy;
+    }
+    const f = withStanceField(r, fieldsForRow(r));
     return f ? { ...r, fields: f } : r;
   });
 }
@@ -1169,6 +1219,17 @@ function fieldsForRow(row) {
   if (row && row.fields && typeof row.fields === "object") return row.fields;
   const hit = hydratedFieldsByHandle.get(handleKeyOf(row));
   return hit && typeof hit === "object" ? hit : null;
+}
+
+// SENTRY-HUD-Source#70: copy a row's local nameplate Stance onto the fields
+// map handed to the list/column code. Stance is stored on the ROW (observed
+// book, supervisor tag), never only inside the hydrated fields map: a later
+// hydration pass replaces that map and hydrateFields resets every catalog
+// key to null. Merging here, after hydration, keeps Stance visible.
+function withStanceField(row, fields) {
+  if (!row || typeof row !== "object" || !fields || typeof fields !== "object") return fields;
+  if (typeof row.stance !== "string" || !row.stance) return fields;
+  return { ...fields, "player.stance": row.stance };
 }
 
 function contactListsPayload() {
@@ -1224,8 +1285,29 @@ function contactListsPayload() {
       // Hydrated catalog values (issue #25) ride along for table columns.
       // Issue #44: columns selected draw them in both modes; #45: an
       // expanded list also hydrates the rows for the table view.
+      // SENTRY-HUD-Source#70: the local nameplate Stance merges in after
+      // hydration so the Stance column always shows a held Stance.
       const rf = (wantsTable || expanded) ? fieldsForRow(r) : null;
-      if (rf) row.fields = { ...rf };
+      if (rf) row.fields = withStanceField(r, rf);
+      // Issue #69: the observed sighting times ride along so the First
+      // seen / Last seen columns (player.firstSeen / player.lastSeen) read
+      // through the row's fields map. Epoch ms; missing stays absent so
+      // the cell shows the empty placeholder, never a raw epoch.
+      // mergedRowsForList strips the timestamps off saved-contact-only
+      // rows, so a player the name reader never saw stays a placeholder
+      // here even when the saved record carries its own properties.
+      if (wantsTable || expanded || Array.isArray(v.fields) && v.fields.length) {
+        const fs = Number(r.firstSeenAt);
+        const ls = Number(r.lastSeenAt);
+        if (Number.isFinite(fs) && fs > 0) {
+          if (!row.fields) row.fields = {};
+          row.fields["player.firstSeen"] = fs;
+        }
+        if (Number.isFinite(ls) && ls > 0) {
+          if (!row.fields) row.fields = {};
+          row.fields["player.lastSeen"] = ls;
+        }
+      }
       return row;
     };
     const rows = orderedRows.slice(0, rowCap).map(shapeRow);
@@ -1352,6 +1434,11 @@ async function enrichTagsForOverlay(tags) {
     const bh = Number(t.h);
     if (Number.isFinite(bw) && bw > 0 && bw <= 1) out.w = bw;
     if (Number.isFinite(bh) && bh > 0 && bh <= 1) out.h = bh;
+    // SENTRY-HUD-Source#70: the local nameplate Stance rides the tag through
+    // enrichment so the supervisor's sampled stance reaches the observed
+    // book and the overlay payload (enrichment copies tags; nothing strips
+    // it). Local screen data only; never sent anywhere.
+    if (typeof t.stance === "string" && t.stance) out.stance = t.stance;
     return out;
   });
   if (!widgetSettings.enabled) return base;
@@ -1391,6 +1478,19 @@ async function enrichTagsForOverlay(tags) {
   // Record confirmed observed players in the session book so the tabbed
   // Observed Players readout stays live even if name-tag widgets are toggled.
   if (typeof observedBook !== "undefined" && observedBook) {
+    // SENTRY-HUD-Source#67: before recording, fold any row this player
+    // already holds under the display name (recorded while the lookup was
+    // still pending) into the confirmed handle key, so the confirmed
+    // sighting updates that record instead of creating a duplicate row.
+    if (typeof observedBook.rekey === "function") {
+      for (const tag of out) {
+        const h = String(tag.repHandle || "").trim();
+        const d = String(tag.display || "").trim();
+        if (h && d && h.toLowerCase() !== d.toLowerCase()) {
+          observedBook.rekey(d, h, h);
+        }
+      }
+    }
     observedBook.recordObserved(out);
   }
   // HUD-6: attach the public reputation view when the user picked the
@@ -1446,7 +1546,12 @@ async function enrichTagsForOverlay(tags) {
   }
   await hydrateListRows();
   if (typeof observedBook !== "undefined" && observedBook) {
-    pushObservedPlayersToControl();
+    // SENTRY-HUD-Source#67: the enrichment just filled org/reputation/field
+    // values on the observed rows, so push the overlay filter-list widget
+    // too - pushContactListsToOverlay() also refreshes the control window's
+    // Observed Players readout - instead of waiting up to the 15 s
+    // fallOffRefreshTimer.
+    pushContactListsToOverlay();
   }
   return out;
 }
@@ -2468,7 +2573,19 @@ async function readerCaptureRound() {
 
 function scheduleNextReaderRound() {
   if (!readerEnabled || readerTimer) return;
-  const delay = Math.max(READER_POLL_MS, Number(readerDelayMs) || READER_POLL_MS);
+  // SENTRY-HUD-Source#66: keep the reader loop on a FIXED short cadence
+  // (READER_POLL_MS) even while the supervisor's unchanged-frame backoff has
+  // grown (up to 10 s). Backing the loop off with the supervisor's delayMs
+  // meant a nameplate that appeared DURING that sleep was not looked at until
+  // the sleep ended (the 5-10 s first-detection gap). Each round already does
+  // the cheap change check (grab the frame + frameFingerprint); the expensive
+  // IRIS read stays gated by needRead (picture changed, or a plate is still
+  // unconfirmed, or a detected-but-unread candidate is retrying). So the
+  // supervisor's backoff delayMs is still computed and reported (stats +
+  // reader:state), but it no longer stretches the loop cadence. The capture
+  // keeps reusing the kept-alive stream, so no new portal/screen-share prompt
+  // on Wayland.
+  const delay = READER_POLL_MS;
   const schedule = typeof setTimeout === "function" ? setTimeout : setInterval;
   readerTimer = schedule(() => {
     if (typeof setTimeout !== "function" && readerTimer) { clearInterval(readerTimer); }
@@ -4042,6 +4159,18 @@ app.whenReady().then(() => {
   // Periodically refresh observed-player / filter-list readouts so names fall off on schedule.
   if (!fallOffRefreshTimer) {
     fallOffRefreshTimer = setInterval(() => {
+      // Issue #69: fall-off only HIDES a player from the list views. Move
+      // entries that aged out of every list's fall-off window into the
+      // retained store (never deleted; they come back with their full
+      // record when the player is seen again) before re-pushing the payload.
+      if (typeof observedBook !== "undefined" && observedBook
+        && typeof observedBook.sweepInactive === "function") {
+        try {
+          if (observedBook.sweepInactive(listsBook, Date.now())) {
+            pushObservedPlayersToControl();
+          }
+        } catch { /* a failed sweep never blocks the refresh */ }
+      }
       if (observedBook.allRows().length > 0) {
         pushContactListsToOverlay();
       }

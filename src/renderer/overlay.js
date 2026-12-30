@@ -723,7 +723,10 @@
       tr.appendChild(nameTd);
       for (const c of cols) {
         const td = document.createElement("td");
-        td.textContent = listTable.cellText(r, c.id);
+        // Issue #69: sighting-time columns format against "now" so a
+        // same-day time shows time only and an earlier day shows date +
+        // time; missing values keep the empty placeholder.
+        td.textContent = listTable.cellText(r, c.id, { now: Date.now() });
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -849,6 +852,18 @@
 
   function fieldsOf(v) {
     return Array.isArray(v && v.fields) ? v.fields : [];
+  }
+
+  // Issue #69: readable local text for one sighting key on a compact row.
+  // The value is an epoch-ms timestamp on the row's fields map; missing or
+  // junk -> "" (the caller draws nothing, matching the other missing
+  // compact fields). Never "Invalid Date" or a raw epoch number.
+  function sightTimeText(r, key) {
+    if (!listTable || typeof listTable.formatSightTime !== "function") return "";
+    const f = r && r.fields && typeof r.fields === "object" ? r.fields : null;
+    const v = f && Object.hasOwn(f, key) ? f[key] : null;
+    if (v == null) return "";
+    return listTable.formatSightTime(v, Date.now()) || "";
   }
 
   // issue #45: one group of a list widget: the header (chevron + group
@@ -1028,6 +1043,18 @@
         else if (f === "location") detailFor("player.location", cellOf(r, "player.location"));
         else if (f === "enlisted") detailFor("player.enlisted", cellOf(r, "player.enlisted"));
         else if (f === "fluency") detailFor("player.fluency", cellOf(r, "player.fluency"));
+      }
+      // Issue #69: "First seen" / "Last seen" as compact-row fields too.
+      // The values ride on the row's fields map (epoch ms); a row that was
+      // never observed by the reader shows the same placeholder as the
+      // other missing columns (nothing drawn on compact rows).
+      if (hasField("player.firstSeen")) {
+        const t = sightTimeText(r, "player.firstSeen");
+        if (t) detail.push("First seen " + t);
+      }
+      if (hasField("player.lastSeen")) {
+        const t = sightTimeText(r, "player.lastSeen");
+        if (t) detail.push("Last seen " + t);
       }
       if (detail.length) {
         const meta = document.createElement("span");

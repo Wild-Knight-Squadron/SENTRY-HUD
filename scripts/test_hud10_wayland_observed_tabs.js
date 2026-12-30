@@ -101,8 +101,8 @@ function mkdtempKeepVisible() {
 
 // 4. auth-state.js: shows handle for both NAVCOM-ID and SENTRY-API key
 {
-  assert.ok(authState.statusText({ signedIn: true, method: "navcom-id", handle: "Yuka" }).includes("Yuka"));
-  assert.ok(authState.statusText({ signedIn: true, method: "api-key", handle: "Yuka" }).includes("Yuka"));
+  assert.ok(authState.statusText({ signedIn: true, method: "navcom-id", handle: "EXAMPLE_PILOT" }).includes("EXAMPLE_PILOT"));
+  assert.ok(authState.statusText({ signedIn: true, method: "api-key", handle: "EXAMPLE_PILOT" }).includes("EXAMPLE_PILOT"));
   console.log("auth-state.js: handle shown for both auth methods: ok");
 }
 
