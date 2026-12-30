@@ -139,6 +139,15 @@ function definitionFor(tagId) {
   return Object.prototype.hasOwnProperty.call(CONDUCT_DEFINITIONS, id) ? CONDUCT_DEFINITIONS[id] : "";
 }
 
+// fallbackCatalog() -> the frozen catalog shaped exactly like parseCatalog
+// output: ids, labels, kinds, polarities plus the locally stored conduct
+// definition on every conduct tag (null on playstyle). Every fallback path
+// (unreachable API, feature flag off, junk answer) returns this, so the
+// report UI always offers the approved definitions even offline.
+function fallbackCatalog() {
+  return FALLBACK_CATALOG.map((t) => ({ ...t, description: t.kind === "conduct" ? definitionFor(t.tag_id) || null : null }));
+}
+
 // normalizeDescription(value) -> trimmed plain text or "" (junk -> "").
 function normalizeDescription(value) {
   if (typeof value !== "string") return "";
@@ -255,7 +264,7 @@ function parseCatalog(data) {
     const description = kind === "conduct" ? conductDescription(t, id) : null;
     out.push({ tag_id: id, kind, label: String(t.label == null ? id : t.label), polarity, description });
   }
-  if (!out.length) return FALLBACK_CATALOG.map((t) => ({ ...t, description: t.kind === "conduct" ? definitionFor(t.tag_id) || null : null }));
+  if (!out.length) return fallbackCatalog();
   return out;
 }
 
@@ -440,14 +449,14 @@ function createReputationReports(deps) {
       method: "GET",
       headers: { Accept: "application/json", "User-Agent": userAgent },
     });
-    if (!res) return { tags: FALLBACK_CATALOG.map((t) => ({ ...t })), source: "fallback" };
+    if (!res) return { tags: fallbackCatalog(), source: "fallback" };
     const decision = classifyOutcome(res.status, res.data, res.headers);
     if (decision.kind === "unavailable") {
       markUnavailable("Public reputation is not available.");
-      return { tags: FALLBACK_CATALOG.map((t) => ({ ...t })), source: "fallback" };
+      return { tags: fallbackCatalog(), source: "fallback" };
     }
     if (decision.kind !== "ok") {
-      return { tags: FALLBACK_CATALOG.map((t) => ({ ...t })), source: "fallback" };
+      return { tags: fallbackCatalog(), source: "fallback" };
     }
     const tags = parseCatalog(res.data);
     catalogCache = { at: now(), tags };
@@ -707,6 +716,7 @@ module.exports = {
   CONDUCT_DEFINITIONS,
   DEFINITION_MAX,
   definitionFor,
+  fallbackCatalog,
   definitionsForEntries,
   MAX_TAGS_PER_ENTRY,
   SCORE_MIN,

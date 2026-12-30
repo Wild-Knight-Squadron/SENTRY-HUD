@@ -5,8 +5,9 @@
  * The report form: a rep value (0..100 or empty for tags-only), conduct
  * tags and playstyle tags from the catalog the main process pushed, and an
  * anonymous checkbox. Conduct tags carry a plain-text definition shown
- * before the user picks a tag (hover or keyboard focus; reading a
- * definition never selects the tag). Submitting calls the main process
+ * before the user picks a tag (an info control on each defined chip,
+ * plus hover and keyboard focus; reading a definition never selects the
+ * tag). Submitting calls the main process
  * (the credential stays there); the outcome arrives over
  * hud:report-result and is shown as a success / error / sign-in-prompt
  * state.
@@ -127,24 +128,46 @@
     }
   }
 
-  // Issue #73: conduct chips also carry their definition through
-  // pointerenter/pointerleave and focus/blur (mouse, keyboard and touch
-  // all reach the definition without selecting the tag). Reading a
-  // definition never changes the selection.
+  // Issue #73 review: every conduct tag with a definition also carries a
+  // dedicated info control (a real <button type="button">) inside its
+  // chip, so mouse, keyboard AND touch users can open every definition
+  // without selecting the tag. The control activates the definition with
+  // stopPropagation, so pressing it never toggles the selection. Hover
+  // and focus on the chip itself keep working as a shortcut.
   function buildConductChips(container, tags) {
     if (!container || typeof container.appendChild !== "function") return;
     container.textContent = "";
     for (const t of tags) {
       const chip = document.createElement("span");
       chip.className = "tag-chip";
-      chip.textContent = t.label || t.tag_id;
+      const hasDef = Boolean(defText(t.tag_id));
+      if (hasDef && typeof document.createElement === "function") {
+        const label = document.createElement("button");
+        label.type = "button";
+        label.className = "tag-def-btn";
+        label.textContent = "i";
+        if (typeof label.setAttribute === "function") {
+          label.setAttribute("data-def-for", t.tag_id);
+          label.setAttribute("aria-label", "What " + (t.label || t.tag_id) + " means");
+        }
+        if (typeof label.addEventListener === "function") {
+          label.addEventListener("click", (ev) => {
+            if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+            showDefinition(t.tag_id);
+          });
+          label.addEventListener("pointerenter", () => showDefinition(t.tag_id));
+          label.addEventListener("focus", () => showDefinition(t.tag_id));
+        }
+        chip.appendChild(label);
+      }
+      chip.appendChild(document.createTextNode(t.label || t.tag_id));
       if (typeof chip.setAttribute === "function") {
         chip.setAttribute("data-tag-id", t.tag_id);
-        if (defText(t.tag_id)) chip.setAttribute("tabindex", "0");
+        if (hasDef) chip.setAttribute("tabindex", "0");
       }
       if (typeof chip.addEventListener === "function") {
         chip.addEventListener("click", () => toggleTag(t.tag_id, chip));
-        if (defText(t.tag_id)) {
+        if (hasDef) {
           chip.addEventListener("pointerenter", () => showDefinition(t.tag_id));
           chip.addEventListener("pointerleave", () => showDefinition(""));
           chip.addEventListener("focus", () => showDefinition(t.tag_id));

@@ -388,6 +388,7 @@ const ENTRY_BODY = {
     document: {
       getElementById: (id) => els[id] || null,
       createElement: (tag) => el("created-" + tag),
+      createTextNode: (text) => ({ nodeType: 3, textContent: String(text == null ? "" : text) }),
     },
     Promise,
     console,
