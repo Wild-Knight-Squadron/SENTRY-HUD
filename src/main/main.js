@@ -1232,8 +1232,15 @@ function withStanceField(row, fields) {
   return { ...fields, "player.stance": row.stance };
 }
 
-function contactListsPayload() {
-  const now = Date.now();
+// SENTRY-HUD-Source#75: nowMs is an optional anchor (epoch ms) for the
+// fall-off decision and the payload timestamp, same seam shape as
+// mergedRowsForList(list, nowMs). Production callers pass nothing and keep
+// reading Date.now(); unit tests anchor a fixture epoch so the check never
+// ages out with the real clock.
+function contactListsPayload(nowMs) {
+  const now = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0
+    ? Number(nowMs)
+    : Date.now();
   // v0.1.6 (issue #28 part 3): the signed-in state is read here (the same
   // module-scope helper pushObservedPlayersToControl uses) so the overlay
   // lists payload can flag private-intel lists with needsSignIn.

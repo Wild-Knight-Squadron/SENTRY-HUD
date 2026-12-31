@@ -205,7 +205,7 @@ const citizenRecord = () => ({
   // must carry the same org (it is merged by the row handle key).
   const poolSlice = mainSrc.indexOf("function mergedRowsForList(list, nowMs)");
   assert.ok(poolSlice > 0, "mergedRowsForList must exist in main.js");
-  const poolEnd = mainSrc.indexOf("function contactListsPayload()", poolSlice);
+  const poolEnd = mainSrc.indexOf("function contactListsPayload(nowMs)", poolSlice);
   assert.ok(poolEnd > poolSlice, "mergedRowsForList region must be found in main.js");
   const poolSandbox = {
     contactRows: [],

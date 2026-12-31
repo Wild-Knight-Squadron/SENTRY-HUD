@@ -489,7 +489,7 @@ const WHITE_FRAME = frameWithPlate([235, 235, 235]);
   // withStanceField lives just after mergedRowsForList; include it.
   const wsStart = mainSrc.indexOf("function withStanceField(row, fields) {");
   assert.ok(wsStart > 0, "withStanceField must be found in main.js");
-  const wsEnd = mainSrc.indexOf("function contactListsPayload() {", wsStart);
+  const wsEnd = mainSrc.indexOf("function contactListsPayload(nowMs) {", wsStart);
   assert.ok(wsEnd > wsStart, "the withStanceField block end must be found");
   const wsBlock = mainSrc.slice(wsStart, wsEnd);
   vm.runInContext(wsBlock, sandbox);

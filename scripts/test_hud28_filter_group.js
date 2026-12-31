@@ -617,7 +617,7 @@ async function testMainSeams() {
   // mergedRowsForList: observed rows carry their hydrated fields map into
   // the merged pool (catalog-key rules work on the overlay path too).
   const mergedStart = mainSrc.indexOf("function mergedRowsForList(list, nowMs)");
-  const mergedEnd = mainSrc.indexOf("function contactListsPayload()");
+  const mergedEnd = mainSrc.indexOf("function contactListsPayload(nowMs)");
   assert.ok(mergedStart > 0 && mergedEnd > mergedStart, "mergedRowsForList block must be found");
   const mergedBlock = mainSrc.slice(mergedStart, mergedEnd);
   const fieldsMap = { "mainOrg.name": "Wing Watch", "player.repScore": 80 };

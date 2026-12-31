@@ -15,6 +15,10 @@
  *   times win for a saved contact + observed row); contactListsPayload()
  *   shapeRow() puts player.firstSeen / player.lastSeen on row.fields for
  *   flat AND grouped rows and for compact-row selections.
+ * - SENTRY-HUD-Source#75: contactListsPayload(nowMs) takes an optional clock
+ *   anchor (same seam shape as mergedRowsForList(list, nowMs)) so the
+ *   fall-off check never ages a fixture epoch out against the real clock;
+ *   block 8b pins the seam (source gate + anchored/unanchored behavior).
  * - list-table: the fields are offered by columnChoices(); cellText()
  *   renders readable local times (time of day today, date + time earlier),
  *   never "Invalid Date"/"0"/raw epoch; sortRows() sorts sighting keys by
@@ -277,7 +281,7 @@ const T0 = Date.UTC(2026, 11, 29, 12, 0, 0);
   // The real withStanceField helper lives just after mergedRowsForList (#70).
   const wsStart = mainSrc.indexOf("function withStanceField(row, fields) {");
   assert.ok(wsStart > 0, "withStanceField must be found in main.js");
-  const wsEnd = mainSrc.indexOf("function contactListsPayload() {", wsStart);
+  const wsEnd = mainSrc.indexOf("function contactListsPayload(nowMs) {", wsStart);
   assert.ok(wsEnd > wsStart, "withStanceField end must be found");
   vm.runInContext(mainSrc.slice(wsStart, wsEnd) + "\nthis.withStanceField = withStanceField;", sandbox);
   // The sliced block's free variables (contactRows, observedBook, listsBook,
@@ -341,15 +345,11 @@ const T0 = Date.UTC(2026, 11, 29, 12, 0, 0);
     selected: "",
   });
 
-  // Use the fixture's time so this check does not age out with the real clock.
+  // SENTRY-HUD-Source#75: anchor the payload clock to the fixture epoch so
+  // this check never ages out with the real clock (the 0.1.9-era version of
+  // this block seeded T0 and read Date.now(), so the 10-minute fall-off
+  // window dropped the observed rows ~10 minutes after the fixture date).
   const fixtureNow = T0 + 120000;
-  class FixtureDate extends Date {
-    constructor(...args) {
-      if (args.length) super(...args);
-      else super(fixtureNow);
-    }
-    static now() { return fixtureNow; }
-  }
   const sandbox = {
     settingsStore: { loadContacts: () => [] },
     listsBook,
@@ -361,13 +361,13 @@ const T0 = Date.UTC(2026, 11, 29, 12, 0, 0);
     hydratedFieldsByHandle: new Map([["synthpilota", { "player.title": "Commander" }]]),
     authAccountPayload: () => ({ signedIn: true }),
     contactLists: cl,
-    Date: FixtureDate,
+    Date,
     console,
   };
   vm.createContext(sandbox);
   vm.runInContext(block, sandbox);
   vm.runInContext("this.contactListsPayload = contactListsPayload;", sandbox);
-  const payload = sandbox.contactListsPayload();
+  const payload = sandbox.contactListsPayload(fixtureNow);
 
   const table = payload.lists.find((l) => l.id === "table");
   const grouped = payload.lists.find((l) => l.id === "grouped");
@@ -394,7 +394,7 @@ const T0 = Date.UTC(2026, 11, 29, 12, 0, 0);
   const contactOnly2 = { id: "c:synthpilotc", handle: "SynthPilotC", org: "WKS", rep: 10,
     conduct: [], playstyle: [], repAvailable: true, fields: null, firstSeenAt: 0, lastSeenAt: 0 };
   vm.runInContext("contactRows = " + JSON.stringify([contactOnly2]) + ";", sandbox);
-  const payload2 = sandbox.contactListsPayload();
+  const payload2 = sandbox.contactListsPayload(fixtureNow);
   const t2 = payload2.lists.find((l) => l.id === "table");
   const tc = t2.rows.find((r) => r.name === "SynthPilotC");
   assert.ok(tc, "the contact-only row is present");
@@ -410,7 +410,7 @@ const T0 = Date.UTC(2026, 11, 29, 12, 0, 0);
     conduct: [], playstyle: [], repAvailable: true, fields: null,
     lastSeenAt: Date.now() };
   vm.runInContext("contactRows = " + JSON.stringify([contactWithProp]) + ";", sandbox);
-  const payload3 = sandbox.contactListsPayload();
+  const payload3 = sandbox.contactListsPayload(fixtureNow);
   const t3 = payload3.lists.find((l) => l.id === "table");
   const td = t3.rows.find((r) => r.name === "SynthPilotD");
   assert.ok(td, "the contact-only row with its own property is present");
@@ -428,6 +428,88 @@ const T0 = Date.UTC(2026, 11, 29, 12, 0, 0);
     "the fall-off refresh sweep calls observedBook.sweepInactive()");
   assert.ok(slice.indexOf("15000") !== -1, "the fall-off refresh stays on its 15 s interval");
   console.log("main.js: the fall-off refresh sweeps inactive entries: ok");
+}
+
+// --- 8b. SENTRY-HUD-Source#75: contactListsPayload takes a nowMs anchor --
+// The 0.1.9-era version of this test seeded the observed book with a fixed
+// epoch (T0) but let contactListsPayload() read Date.now(), so ~10 minutes
+// after the fixture date the fall-off window dropped the observed rows and
+// block 7 failed with "a table row carries row.fields" - under any TZ, the
+// failure was wall-clock aging, not a timezone bug. The fix anchors the
+// payload clock: contactListsPayload(nowMs). This block pins the seam so it
+// cannot regress back to a bare Date.now() read.
+{
+  // Source gate: the function declares the optional anchor parameter.
+  const sig = mainSrc.indexOf("function contactListsPayload(nowMs) {");
+  assert.ok(sig > 0, "contactListsPayload must declare the nowMs anchor (issue #75)");
+  const head = mainSrc.slice(sig, sig + 700);
+  assert.ok(head.indexOf("Date.now()") !== -1,
+    "the no-argument production path still reads Date.now()");
+  assert.ok(head.indexOf("Number(nowMs)") !== -1,
+    "the anchor is validated as a number, not trusted blindly");
+
+  // Behavior: the same fixture book produces the SAME payload shape whether
+  // the real clock is far past the fixture epoch or anchored to it. The
+  // observed rows survive the fall-off window only with the anchor.
+  const start = mainSrc.indexOf("// --- HUD-8: filtered contact lists (ticket 1419) ---");
+  const end = mainSrc.indexOf("function pushContactListsToOverlay()");
+  assert.ok(start > 0 && end > start, "the HUD-8 block must be found in main.js");
+  const block = mainSrc.slice(start, end);
+
+  const fixtureNow = T0 + 120000;
+  function buildSandbox() {
+    const book = observedPlayers.createObservedPlayersBook();
+    book.recordObserved([{ id: "t1", handle: "SynthPilotA", display: "SynthPilotA" }], T0);
+    book.updateEnrichment("SynthPilotA", { org: "WKS", rep: 80, repAvailable: true,
+      fields: { "player.title": "Commander" } }, "ready");
+    const listsBook2 = cl.normalizeContactLists({
+      lists: [
+        { id: "table", name: "Table", show: true,
+          tableColumns: ["player.title", "player.firstSeen", "player.lastSeen"],
+          filters: cl.group("any"), fields: ["mainOrg"] },
+      ],
+      selected: "",
+    });
+    const sb = {
+      settingsStore: { loadContacts: () => [] },
+      listsBook: listsBook2,
+      contactRows: [],
+      contactRowsState: "idle",
+      LIST_PUSH_CAP: 24,
+      listTable,
+      observedBook: book,
+      hydratedFieldsByHandle: new Map([["synthpilota", { "player.title": "Commander" }]]),
+      authAccountPayload: () => ({ signedIn: true }),
+      contactLists: cl,
+      Date,
+      console,
+    };
+    vm.createContext(sb);
+    vm.runInContext(block, sb);
+    vm.runInContext("this.contactListsPayload = contactListsPayload;", sb);
+    return sb;
+  }
+
+  // Anchored: the observed row is inside the fall-off window and carries
+  // its sighting times.
+  const anchored = buildSandbox().contactListsPayload(fixtureNow);
+  const aRow = anchored.lists[0].rows.find((r) => r.name === "SynthPilotA");
+  assert.ok(aRow && aRow.fields, "the anchored payload keeps the observed row");
+  assert.strictEqual(aRow.fields["player.firstSeen"], T0);
+  assert.strictEqual(aRow.fields["player.lastSeen"], T0);
+
+  // Unanchored (production path, real clock far past the fixture epoch):
+  // the fall-off window drops the row - this is exactly the 0.1.9-era test
+  // failure mode, now proven to be clock aging and not a payload bug.
+  const bare = buildSandbox().contactListsPayload();
+  const bRow = bare.lists[0].rows.find((r) => r.name === "SynthPilotA");
+  assert.ok(!bRow, "the unanchored payload ages the fixture row out (Date.now path)");
+
+  // A junk anchor falls back to Date.now() (never NaN-poisons the payload).
+  const junk = buildSandbox().contactListsPayload("junk");
+  assert.ok(Array.isArray(junk.lists) && junk.lists.length === 1,
+    "a junk anchor still produces a valid payload");
+  console.log("main.js: contactListsPayload(nowMs) anchor survives the aging failure: ok");
 }
 
 // --- 9. overlay.js: compact rows draw First/Last seen; table passes now --
